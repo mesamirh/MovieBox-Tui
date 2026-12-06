@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "upstreamRepository": "https://github.com/mesamirh/MovieBox-Tui",
+  "upstreamBranch": "main",
+  "upstreamCommit": "b93f4fc25f1beff202f46aa26c5f7900a4cac756",
+  "upstreamVersion": "0.1.30",
+  "androidVersionName": "0.1.0",
+  "androidApiVersion": "1.0.0",
+  "adapterVersion": "0.1.0",
+  "lastSuccessfulSync": "2026-12-06T14:48:57Z",
+  "compatibilityStatus": "compatible",
+  "notes": "Initial port. Updated automatically by .github/workflows/upstream-sync.yml (see docs/android/upstream-sync.md)."
+}
