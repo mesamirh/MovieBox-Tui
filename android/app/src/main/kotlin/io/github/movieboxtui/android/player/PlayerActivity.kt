@@ -6,7 +6,9 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.annotation.OptIn
@@ -15,13 +17,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material3.Button
@@ -37,8 +44,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +61,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -62,6 +72,7 @@ import io.github.movieboxtui.android.MovieBoxApplication
 import io.github.movieboxtui.android.ui.theme.MovieBoxTheme
 import io.github.movieboxtui.player.MediaItems
 import kotlinx.coroutines.delay
+import kotlin.math.hypot
 
 /**
  * Full-screen Media3 player. Owns the ExoPlayer and MediaSession so they follow the
@@ -74,7 +85,8 @@ class PlayerActivity : ComponentActivity() {
     private var session: MediaSession? = null
     private var loadedVersion = -1
     private val inPip = mutableStateOf(false)
-    private val playerState = mutableStateOf<ExoPlayer?>(null)
+    /** What the UI and media session drive: the ExoPlayer wrapped for episode navigation. */
+    private val playerState = mutableStateOf<Player?>(null)
     private val playbackError = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -155,9 +167,17 @@ class PlayerActivity : ComponentActivity() {
         exo.setMediaItem(MediaItems.build(spec), spec.startPositionMs)
         exo.prepare()
         exo.playWhenReady = true
+        val ui = vm.ui.value
+        val controls = EpisodeAwarePlayer(
+            exo,
+            hasPrevious = ui.previousEpisode != null,
+            hasNext = ui.nextEpisode != null,
+            onPrevious = { ui.previousEpisode?.let { vm.playEpisode(it, exo.currentPosition, exo.duration) } },
+            onNext = { ui.nextEpisode?.let { vm.playEpisode(it, exo.currentPosition, exo.duration) } },
+        )
         player = exo
-        playerState.value = exo
-        session = MediaSession.Builder(this, exo).setId("moviebox-${System.nanoTime()}").build()
+        playerState.value = controls
+        session = MediaSession.Builder(this, controls).setId("moviebox-${System.nanoTime()}").build()
     }
 
     private fun pipParams(autoEnter: Boolean): PictureInPictureParams {
@@ -226,7 +246,7 @@ class PlayerActivity : ComponentActivity() {
 @Composable
 private fun PlayerScreen(
     ui: PlayerUi,
-    player: ExoPlayer?,
+    player: Player?,
     inPip: Boolean,
     playbackError: String?,
     onBack: () -> Unit,
@@ -238,6 +258,11 @@ private fun PlayerScreen(
     onConsumeMessage: () -> Unit,
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
+    val gestures = remember { TapSeekGestures() }
+    var seekFeedback by remember { mutableStateOf<TapSeekGestures.Action.Seek?>(null) }
+    var seekFeedbackKey by remember { mutableIntStateOf(0) }
+    val currentPlayer by rememberUpdatedState(player)
+    val canSeek by rememberUpdatedState(ui.seekable)
     var qualityMenu by remember { mutableStateOf(false) }
     var subtitleMenu by remember { mutableStateOf(false) }
     LaunchedEffect(ui.message) {
@@ -253,6 +278,12 @@ private fun PlayerScreen(
                     keepScreenOn = true
                     setShowSubtitleButton(true)
                     setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility -> controlsVisible = visibility == View.VISIBLE })
+                    handleTaps(
+                        gestures,
+                        player = { currentPlayer },
+                        seekable = { canSeek },
+                        onSeek = { feedback -> seekFeedback = feedback; seekFeedbackKey++ },
+                    )
                 }
             },
             update = { view ->
@@ -263,6 +294,13 @@ private fun PlayerScreen(
             },
             modifier = Modifier.fillMaxSize(),
         )
+        seekFeedback?.takeIf { !inPip }?.let { feedback ->
+            LaunchedEffect(seekFeedbackKey) {
+                delay(gestures.streakWindowMs + 200)
+                seekFeedback = null
+            }
+            SeekIndicator(feedback, Modifier.align(if (feedback.zone == TapSeekGestures.Zone.LEFT) Alignment.CenterStart else Alignment.CenterEnd))
+        }
         if (ui.loading) CircularProgressIndicator(Modifier.align(Alignment.Center))
         val error = ui.error ?: playbackError
         if (error != null && !inPip) {
@@ -322,6 +360,75 @@ private fun PlayerScreen(
         }
         ui.message?.takeIf { !inPip }?.let {
             Text(it, color = Color.White, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp).background(Color.Black.copy(alpha = 0.7f)).padding(10.dp))
+        }
+    }
+}
+
+/**
+ * Routes taps on the video through [TapSeekGestures]: double-tap a side to seek (each further tap
+ * adds 10 s), double-tap the middle to play/pause, single tap to show/hide the controls. Taps on
+ * the controller's own buttons never reach this listener.
+ */
+@OptIn(UnstableApi::class)
+private fun PlayerView.handleTaps(
+    gestures: TapSeekGestures,
+    player: () -> Player?,
+    seekable: () -> Boolean,
+    onSeek: (TapSeekGestures.Action.Seek) -> Unit,
+) {
+    val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    val longPress = ViewConfiguration.getLongPressTimeout().toLong()
+    val singleTap = Runnable { performClick() }
+    var downX = 0f
+    var downY = 0f
+    var downAt = 0L
+    setOnTouchListener { view, event ->
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                downAt = event.eventTime
+            }
+            MotionEvent.ACTION_UP -> {
+                val isTap = event.eventTime - downAt < longPress && hypot(event.x - downX, event.y - downY) < touchSlop
+                if (isTap && view.width > 0 && useController) {
+                    view.removeCallbacks(singleTap)
+                    val p = player()
+                    val canSeek = seekable() && p != null &&
+                        p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) && !p.isCurrentMediaItemLive
+                    val result = gestures.onTap(event.eventTime, event.x / view.width, canSeek)
+                    when (val action = result.action) {
+                        is TapSeekGestures.Action.Seek -> {
+                            p?.let {
+                                val duration = it.duration.takeIf { d -> d != C.TIME_UNSET && d > 0 }
+                                val target = (it.currentPosition + action.deltaMs).coerceAtLeast(0)
+                                it.seekTo(if (duration != null) target.coerceAtMost(duration) else target)
+                            }
+                            onSeek(action)
+                        }
+                        TapSeekGestures.Action.TogglePlayPause -> p?.let { if (it.isPlaying) it.pause() else it.play() }
+                        null -> Unit
+                    }
+                    if (result.scheduleSingleTap) view.postDelayed(singleTap, gestures.doubleTapWindowMs)
+                }
+            }
+        }
+        true
+    }
+}
+
+/** MX Player-style feedback on the side that was tapped: "10 seconds", "20 seconds", … */
+@Composable
+private fun SeekIndicator(feedback: TapSeekGestures.Action.Seek, modifier: Modifier) {
+    val left = feedback.zone == TapSeekGestures.Zone.LEFT
+    val shape = if (left) RoundedCornerShape(topEndPercent = 50, bottomEndPercent = 50) else RoundedCornerShape(topStartPercent = 50, bottomStartPercent = 50)
+    Box(
+        modifier.fillMaxHeight().fillMaxWidth(0.35f).background(Color.White.copy(alpha = 0.12f), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(if (left) Icons.Filled.FastRewind else Icons.Filled.FastForward, contentDescription = null, tint = Color.White, modifier = Modifier.size(40.dp))
+            Text("${feedback.totalMs / 1000} seconds", color = Color.White, style = MaterialTheme.typography.titleMedium)
         }
     }
 }

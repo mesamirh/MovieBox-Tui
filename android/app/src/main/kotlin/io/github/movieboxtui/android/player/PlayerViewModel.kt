@@ -39,6 +39,10 @@ data class PlayerUi(
     val activeSubtitle: SubtitleTrack? = null,
     val message: String? = null,
     val preferences: PlayerPreferences = PlayerPreferences(null, null),
+    /** Neighbouring episodes for the player's previous/next buttons (series only). */
+    val previousEpisode: EpisodeRef? = null,
+    val nextEpisode: EpisodeRef? = null,
+    val autoPlayNext: Boolean = true,
 )
 
 class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequest) : ViewModel() {
@@ -82,9 +86,38 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
                 maxVideoHeight = null,
                 playbackSpeed = settings.defaultPlaybackSpeed,
             )
+            ensureEpisodeList()
             attempt { prepare(settings.defaultQuality.maxHeight, settings.resumePlayback, settings.subtitlesByDefault, settings.subtitleLanguage) }
-                .onSuccess { prepared -> _ui.update { prepared.copy(loading = false, preferences = prefs, version = it.version + 1) } }
+                .onSuccess { prepared ->
+                    _ui.update {
+                        prepared.copy(
+                            loading = false,
+                            preferences = prefs,
+                            version = it.version + 1,
+                            previousEpisode = request.previousEpisode(),
+                            nextEpisode = request.nextEpisode(),
+                            autoPlayNext = settings.autoPlayNextEpisode,
+                        )
+                    }
+                }
                 .onFailure { e -> _ui.update { it.copy(loading = false, error = e.userMessage()) } }
+        }
+    }
+
+    /**
+     * Episodes opened from "Continue watching" carry no episode list; fetch the (cached) series
+     * details so previous/next and auto-play work there too. Best effort: playback does not
+     * depend on it.
+     */
+    private suspend fun ensureEpisodeList() {
+        if (request.kind != PlaybackRequest.Kind.TITLE || !request.series || request.episodes.isNotEmpty()) return
+        val provider = request.provider?.let(::providerFromKey) ?: return
+        val id = request.id ?: return
+        attempt { container.catalog.details(provider, id) }.onSuccess { details ->
+            request = request.copy(
+                episodes = details.seasons.flatMap { s -> s.episodes.map { EpisodeRef(it.season.toInt(), it.number.toInt(), it.title) } },
+                siblingIds = request.siblingIds.ifEmpty { details.siblingIds },
+            )
         }
     }
 
@@ -176,7 +209,11 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
         headers = s.requestHeaders().map { it.name to it.value },
         headerHost = s.headerHost(),
         title = request.title,
-        subtitle = request.subtitle ?: if (request.series && request.episode > 0) "S%02dE%02d".format(request.season, request.episode) else _ui.value.currentStream?.label,
+        subtitle = request.subtitle ?: if (request.series && request.episode > 0) {
+            PlaybackRequest.episodeLabel(request.season, request.episode, request.episodes.firstOrNull { it.season == request.season && it.episode == request.episode }?.title)
+        } else {
+            _ui.value.currentStream?.label
+        },
         subtitles = subtitles,
         startPositionMs = startMs,
     )
@@ -225,13 +262,15 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
     /** Called at the end of a title; returns true when the next episode started loading. */
     fun onEnded(durationMs: Long): Boolean {
         onProgress(durationMs, durationMs, finished = true)
-        val next = request.nextEpisode() ?: return false
-        viewModelScope.launch {
-            if (container.settings.current().autoPlayNextEpisode) {
-                load(request.copy(season = next.season, episode = next.episode, streamHandle = null, subtitle = null))
-            }
-        }
+        val next = request.nextEpisode()?.takeIf { _ui.value.autoPlayNext } ?: return false
+        load(request.atEpisode(next))
         return true
+    }
+
+    /** Previous/next buttons: saves where the current episode was left, then opens [ref]. */
+    fun playEpisode(ref: EpisodeRef, positionMs: Long, durationMs: Long) {
+        onProgress(positionMs, durationMs)
+        load(request.atEpisode(ref))
     }
 
     fun externalIntent() = _ui.value.spec?.let { ExternalPlayer.intent(it.url, it.mimeType, request.title, it.headers) }

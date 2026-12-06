@@ -44,7 +44,7 @@ CI runs all of these except the live-provider tests (see `.github/workflows/andr
 | `:data` (Robolectric) | 12 | Real Room/DataStore on Robolectric; software AES key instead of the Keystore | Migration 1→2 with real rows and schema validation, backup-before-migrate, settings persistence, AES-GCM secrets, FTP passwords never stored in plaintext (database file scanned) |
 | `:player` | 4 | JVM + OkHttp MockWebServer | Auth headers sent only to the stream host, subtitle MIME types, media-item construction |
 | `:downloads` | 3 | JVM | FTP file names cannot escape the download folder |
-| `:app` | 6 | Pure Kotlin, virtual time | Unified search concurrency limit, failure isolation, BDIX skip, cancellation, cross-provider title matching |
+| `:app` | 18 | Pure Kotlin (virtual time) and Robolectric with a real `NavHost` and a real ExoPlayer | Unified search concurrency limit, failure isolation, BDIX skip, cancellation, cross-provider title matching; bottom-bar navigation (Home after Home's search shortcut, per-tab state); double-tap seek streaks; previous/next episode across seasons and the player buttons driving them |
 | Python scripts | 10 | Temporary git repositories | Sync-report categories A–D, signature diffing, release-metadata format shared with the Rust updater |
 | FTP interop (`ftp_probe`) | 22 checks | **Real FTP/FTPS server** (pyftpdlib) on loopback | See [BDIX and FTP](bdix-ftp.md#testing) |
 
@@ -93,7 +93,7 @@ Be clear about these before relying on the app:
 | Upstream `cargo test --all-features --locked` | ✅ 574 passed, 0 failed, 15 ignored |
 | Adapter fmt / clippy `-D warnings` | ✅ pass |
 | Adapter tests | ✅ 51 + 30 passed |
-| Gradle `testDebugUnitTest` | ✅ 32 tests: 31 passed, 1 skipped (live) |
+| Gradle `testDebugUnitTest` | ✅ 44 tests: 43 passed, 1 skipped (live) |
 | Gradle `assembleDebug` / R8 `assembleRelease` | ✅ built |
 | Python script tests | ✅ 10 passed |
 | FTP interop against pyftpdlib | ✅ 22/22 checks, 4 consecutive runs |

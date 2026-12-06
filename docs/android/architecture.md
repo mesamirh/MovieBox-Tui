@@ -95,7 +95,11 @@ current network (see [Network Sources](network-sources.md)).
 loopback URL, subtitle tracks and the content type. `PlayerActivity` builds a Media3 `MediaItem`
 (HLS, DASH, progressive), attaches subtitles, applies the saved speed/quality, supports
 picture-in-picture, and records watch progress back to the upstream history store so the TUI and
-the app share the same "continue watching" rules.
+the app share the same "continue watching" rules. The player holds one episode at a time;
+`EpisodeAwarePlayer` makes the previous/next buttons (and media-session commands) open the
+neighbouring episodes, fetching the series' episode list when playback started from "Continue
+watching". Taps go through `TapSeekGestures`: double-tap left/right seeks 10 s and every further
+tap in the streak adds 10 s (MX Player style), double-tap in the middle plays/pauses.
 
 **Downloads.** `DownloadScheduler` stores the request in Room and enqueues a unique
 `DownloadWorker` (WorkManager, foreground `dataSync` service, optional Wi-Fi-only constraint).

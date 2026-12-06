@@ -41,15 +41,32 @@ data class PlaybackRequest(
 ) {
     enum class Kind { TITLE, URL, FTP, LOCAL }
 
-    fun nextEpisode(): EpisodeRef? {
-        val index = episodes.indexOfFirst { it.season == season && it.episode == episode }
-        return if (index >= 0) episodes.getOrNull(index + 1) else null
-    }
+    private val episodeIndex: Int
+        get() = if (series) episodes.indexOfFirst { it.season == season && it.episode == episode } else -1
+
+    /** The episode after the current one, crossing into the next season. */
+    fun nextEpisode(): EpisodeRef? = episodeIndex.takeIf { it >= 0 }?.let { episodes.getOrNull(it + 1) }
+
+    /** The episode before the current one, crossing back into the previous season. */
+    fun previousEpisode(): EpisodeRef? = episodeIndex.takeIf { it > 0 }?.let { episodes.getOrNull(it - 1) }
+
+    /** The same title at another episode; the stream is resolved again for that episode. */
+    fun atEpisode(ref: EpisodeRef): PlaybackRequest = copy(
+        season = ref.season,
+        episode = ref.episode,
+        streamHandle = null,
+        subtitle = episodeLabel(ref.season, ref.episode, ref.title),
+    )
 
     fun toIntent(context: Context): Intent =
         Intent(context, PlayerActivity::class.java).putExtra(EXTRA, json.encodeToString(serializer(), this))
 
     companion object {
+        fun episodeLabel(season: Int, episode: Int, title: String?): String {
+            val code = "S%02dE%02d".format(season, episode)
+            return title?.takeIf { it.isNotBlank() && !it.equals("Episode $episode", ignoreCase = true) }?.let { "$code · $it" } ?: code
+        }
+
         private const val EXTRA = "playback_request"
         private val json = Json { ignoreUnknownKeys = true }
 
