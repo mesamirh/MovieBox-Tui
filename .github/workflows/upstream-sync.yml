@@ -1,0 +1,256 @@
+name: Upstream Sync
+
+# Keeps a fork that carries the Android port current with mesamirh/MovieBox-Tui
+# (docs/android/upstream-sync.md). It never merges into the integration branch by itself,
+# never force-pushes and never touches upstream: each sync becomes a new
+# sync/upstream-YYYYMMDD branch and a pull request carrying a change report and test
+# results. Merge conflicts it cannot resolve safely are reported in an issue instead, leaving
+# the last known working Android implementation untouched.
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Upstream branch or tag to sync from
+        default: main
+      allow_parallel:
+        description: Create a new sync PR even if an earlier one is still open
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: mesamirh/MovieBox-Tui
+  UPSTREAM_REF: ${{ inputs.upstream_ref || 'main' }}
+  INTEGRATION_BRANCH: ${{ vars.ANDROID_INTEGRATION_BRANCH || 'feat/native-android-app' }}
+  RUST_TOOLCHAIN: "1.90.0"
+  NDK_VERSION: "29.0.14206865"
+  CARGO_NDK_VERSION: "4.1.2"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  detect:
+    name: Detect upstream changes
+    # In the upstream repository itself there is nothing to sync from.
+    if: github.repository != 'mesamirh/MovieBox-Tui'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.detect.outputs.changed }}
+      upstream_sha: ${{ steps.detect.outputs.upstream_sha }}
+      base_sha: ${{ steps.detect.outputs.base_sha }}
+      branch: ${{ steps.detect.outputs.branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.INTEGRATION_BRANCH }}
+          fetch-depth: 0
+      - id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_PARALLEL: ${{ inputs.allow_parallel || false }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags "https://github.com/${UPSTREAM_REPO}.git" "$UPSTREAM_REF"
+          upstream=$(git rev-parse FETCH_HEAD)
+          base=$(python3 -c "import json; print(json.load(open('android/upstream-version.json'))['upstreamCommit'])")
+          echo "upstream_sha=$upstream" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$base" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$upstream" HEAD; then
+            echo "Already based on upstream ${upstream:0:12}; nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          open=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base "$INTEGRATION_BRANCH" \
+            --json number,headRefName --jq '[.[] | select(.headRefName | startswith("sync/upstream-"))] | .[0].number // empty')
+          if [ -n "$open" ] && [ "$ALLOW_PARALLEL" != "true" ]; then
+            echo "Sync PR #$open is still open; review or close it first (or run manually with allow_parallel)." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          branch="sync/upstream-$(date -u +%Y%m%d)"
+          n=1
+          while git ls-remote --exit-code --heads origin "$branch" > /dev/null; do
+            n=$((n + 1)); branch="sync/upstream-$(date -u +%Y%m%d)-$n"
+          done
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+  sync:
+    name: Merge, test and report
+    needs: detect
+    if: needs.detect.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      UPSTREAM_SHA: ${{ needs.detect.outputs.upstream_sha }}
+      BASE_SHA: ${{ needs.detect.outputs.base_sha }}
+      BRANCH: ${{ needs.detect.outputs.branch }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Free disk space (desktop and Android builds share this runner)
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.INTEGRATION_BRANCH }}
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            android/rust -> target
+          prefix-key: upstream-sync
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+      - uses: android-actions/setup-android@v4
+      - name: Install SDK platform, build tools and NDK
+        run: sdkmanager --install "platforms;android-37.2" "build-tools;36.0.0" "ndk;${NDK_VERSION}" > /dev/null
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Merge upstream into a sync branch
+        id: merge
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --tags "https://github.com/${UPSTREAM_REPO}.git" "$UPSTREAM_REF" || git fetch --no-tags "https://github.com/${UPSTREAM_REPO}.git" "$UPSTREAM_REF"
+          git switch -c "$BRANCH"
+          message="chore(sync): merge upstream ${UPSTREAM_REPO}@${UPSTREAM_SHA:0:12}"
+          if git merge --no-ff --no-edit -m "$message" "$UPSTREAM_SHA"; then
+            echo "result=clean" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          conflicts=$(git diff --name-only --diff-filter=U)
+          echo "$conflicts" > "$RUNNER_TEMP/conflicts.txt"
+          # The only conflict resolved automatically is the root lockfile: take upstream's and
+          # let Cargo re-resolve. Anything else needs a human.
+          if [ "$conflicts" = "Cargo.lock" ]; then
+            git checkout --theirs Cargo.lock
+            cargo metadata --format-version 1 > /dev/null
+            git add Cargo.lock
+            git commit --no-edit -m "$message" -m "Cargo.lock conflict resolved by taking upstream's lockfile and re-resolving."
+            echo "result=clean" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git merge --abort
+          echo "result=conflicts" >> "$GITHUB_OUTPUT"
+
+      - name: Report merge conflicts
+        if: steps.merge.outputs.result == 'conflicts'
+        run: |
+          set -euo pipefail
+          args=()
+          while read -r f; do [ -n "$f" ] && args+=(--conflict "$f"); done < "$RUNNER_TEMP/conflicts.txt"
+          python3 android/scripts/upstream_sync_report.py analyze --base "$BASE_SHA" --head "$UPSTREAM_SHA" \
+            --merge conflicts "${args[@]}" --markdown report.md
+          echo "" >> report.md
+          echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> report.md
+          title="Upstream sync needs manual conflict resolution (${UPSTREAM_SHA:0:12})"
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"Upstream sync needs manual conflict resolution\"" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file report.md
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file report.md
+          fi
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Refresh the Android adapter lockfile
+        if: steps.merge.outputs.result == 'clean'
+        working-directory: android/rust
+        run: cargo metadata --format-version 1 > /dev/null
+
+      - name: Upstream checks (fmt, clippy, tests)
+        id: upstream
+        if: steps.merge.outputs.result == 'clean'
+        continue-on-error: true
+        env:
+          MOVIEBOX_CONFIG_DIR: ${{ runner.temp }}/mb_config
+          MOVIEBOX_DATA_DIR: ${{ runner.temp }}/mb_data
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --all-features --locked -- -D warnings
+          cargo test --all-features --locked
+
+      - name: Android adapter checks
+        id: adapter
+        if: steps.merge.outputs.result == 'clean'
+        continue-on-error: true
+        working-directory: android/rust
+        run: |
+          cargo clippy --workspace --all-targets --features moviebox-ftp/mock-server -- -D warnings
+          cargo test --workspace --features moviebox-ftp/mock-server
+
+      - name: Android build and unit tests
+        id: android
+        if: steps.merge.outputs.result == 'clean'
+        continue-on-error: true
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+
+      - name: Record, report and open the pull request
+        if: steps.merge.outputs.result == 'clean'
+        env:
+          UPSTREAM_RESULT: ${{ steps.upstream.outcome }}
+          ADAPTER_RESULT: ${{ steps.adapter.outcome }}
+          ANDROID_RESULT: ${{ steps.android.outcome }}
+        run: |
+          set -euo pipefail
+          result() { [ "$1" = "success" ] && echo pass || echo fail; }
+          checks=(--check "Upstream fmt/clippy/tests=$(result "$UPSTREAM_RESULT")"
+                  --check "Android adapter clippy/tests=$(result "$ADAPTER_RESULT")"
+                  --check "Android build + unit tests=$(result "$ANDROID_RESULT")")
+          python3 android/scripts/upstream_sync_report.py analyze --base "$BASE_SHA" --head "$UPSTREAM_SHA" \
+            --merge clean "${checks[@]}" --markdown report.md --json report.json
+          overall=$(python3 -c "import json; print(json.load(open('report.json'))['overall'])")
+          all_passed=false
+          [ "$UPSTREAM_RESULT$ADAPTER_RESULT$ANDROID_RESULT" = "successsuccesssuccess" ] && all_passed=true
+          case "$overall" in
+            A|D) status=compatible ;;
+            B) status=needs-review ;;
+            *) status=adapter-update-required ;;
+          esac
+          [ "$all_passed" = true ] || status=broken
+          record=(--head "$UPSTREAM_SHA" --status "$status")
+          [ "$all_passed" = true ] && record+=(--synced)
+          python3 android/scripts/upstream_sync_report.py record "${record[@]}"
+          git add android/upstream-version.json android/rust/Cargo.lock
+          git commit -m "chore(sync): record upstream ${UPSTREAM_SHA:0:12} (${status})"
+          git push origin "$BRANCH"
+          {
+            echo ""
+            echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } >> report.md
+          flags=()
+          [ "$all_passed" = true ] && [ "$overall" != C ] || flags+=(--draft)
+          gh pr create --repo "$GITHUB_REPOSITORY" --base "$INTEGRATION_BRANCH" --head "$BRANCH" \
+            --title "chore(sync): upstream ${UPSTREAM_SHA:0:12} — category ${overall}" --body-file report.md "${flags[@]}"
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: upstream-sync-report
+          path: |
+            report.md
+            report.json
+          if-no-files-found: ignore
+          retention-days: 30
