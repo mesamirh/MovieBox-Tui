@@ -44,7 +44,7 @@ CI runs all of these except the live-provider tests (see `.github/workflows/andr
 | `:data` (Robolectric) | 12 | Real Room/DataStore on Robolectric; software AES key instead of the Keystore | Migration 1→2 with real rows and schema validation, backup-before-migrate, settings persistence, AES-GCM secrets, FTP passwords never stored in plaintext (database file scanned) |
 | `:player` | 4 | JVM + OkHttp MockWebServer | Auth headers sent only to the stream host, subtitle MIME types, media-item construction |
 | `:downloads` | 3 | JVM | FTP file names cannot escape the download folder |
-| `:app` | 24 | Pure Kotlin (virtual time) and Robolectric with a real `NavHost`, a real ExoPlayer, a real Activity window and Compose UI | Unified search concurrency limit, failure isolation, BDIX skip, cancellation, cross-provider title matching; bottom-bar navigation (Home after Home's search shortcut, per-tab state); double-tap seek streaks; previous/next episode across seasons and the player buttons driving them; keep-screen-on rules and window flag; ordered progress saves that survive the player closing; the screen lock blocking touches until Unlock; subtitle menu labels; keyframe seeking |
+| `:app` | 33 | Pure Kotlin (virtual time) and Robolectric with a real `NavHost`, a real ExoPlayer, a real Activity window and Compose UI | Unified search concurrency limit, failure isolation, BDIX skip, cancellation, cross-provider title matching; bottom-bar navigation (Home after Home's search shortcut, per-tab state); double-tap seek streaks; previous/next episode across seasons and the player buttons driving them; keep-screen-on rules and window flag; ordered progress saves that survive the player closing; the screen lock blocking touches until Unlock; subtitle menu labels; keyframe seeking; swipe/pinch rules, player-window brightness and media volume, Fit/Stretch/Crop cycling; downloads multi-select, delete selected, delete all and cancel |
 | Python scripts | 10 | Temporary git repositories | Sync-report categories A–D, signature diffing, release-metadata format shared with the Rust updater |
 | FTP interop (`ftp_probe`) | 22 checks | **Real FTP/FTPS server** (pyftpdlib) on loopback | See [BDIX and FTP](bdix-ftp.md#testing) |
 
@@ -93,7 +93,7 @@ Be clear about these before relying on the app:
 | Upstream `cargo test --all-features --locked` | ✅ 574 passed, 0 failed, 15 ignored |
 | Adapter fmt / clippy `-D warnings` | ✅ pass |
 | Adapter tests | ✅ 53 + 30 passed |
-| Gradle `testDebugUnitTest` | ✅ 50 tests: 49 passed, 1 skipped (live) |
+| Gradle `testDebugUnitTest` | ✅ 59 tests: 58 passed, 1 skipped (live) |
 | Gradle `assembleDebug` / R8 `assembleRelease` | ✅ built |
 | Python script tests | ✅ 10 passed |
 | FTP interop against pyftpdlib | ✅ 22/22 checks, 4 consecutive runs |

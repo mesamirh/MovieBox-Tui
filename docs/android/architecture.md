@@ -104,7 +104,10 @@ button puts a `LockedOverlay` on top that blocks every touch and the Back gestur
 is tapped. `KeepScreenOn` sets the window's keep-screen-on flag only while playing or buffering.
 Progress saves go through the app-scoped `ProgressWriter` (in order, never cancelled when the
 player closes), including one right after every seek; resuming reads the exact title's entry
-first and only then the newest same-name entry.
+first and only then the newest same-name entry. `VideoGestures` adds MX-style swipes (left half:
+brightness of the player window only, right half: media volume; swipes starting at the top or
+bottom edge are left to the system) and pinch to switch Fit ↔ Crop; the size button cycles
+Fit / Stretch / Crop and the choice is remembered in settings.
 
 **Downloads.** `DownloadScheduler` stores the request in Room and enqueues a unique
 `DownloadWorker` (WorkManager, foreground `dataSync` service, optional Wi-Fi-only constraint).

@@ -33,6 +33,18 @@ enum class DownloadLocation {
 
 enum class UpdateChannel { STABLE, BETA }
 
+/** How the video fills the screen (MX Player style). */
+enum class VideoFit {
+    /** Whole picture visible, black bars where the shapes differ. */
+    FIT,
+
+    /** Fills the screen, picture stretched to its shape. */
+    STRETCH,
+
+    /** Fills the screen, edges cropped, proportions kept. */
+    CROP,
+}
+
 /** Android-only preferences. Settings shared with the TUI live in the Rust `config.json`. */
 data class AppSettings(
     val defaultQuality: QualityPreference = QualityPreference.P1080,
@@ -52,6 +64,7 @@ data class AppSettings(
     val lastUpdateCheckMillis: Long = 0,
     val skippedUpdateVersion: String? = null,
     val autoProbeBdix: Boolean = true,
+    val videoFit: VideoFit = VideoFit.FIT,
 )
 
 private val Context.settingsStore: DataStore<Preferences> by preferencesDataStore(name = "app_settings")
@@ -91,6 +104,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
                 prefs.remove(Keys.skippedVersion)
             }
             prefs[Keys.autoProbeBdix] = updated.autoProbeBdix
+            prefs[Keys.videoFit] = updated.videoFit.name
         }
     }
 
@@ -114,6 +128,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
             lastUpdateCheckMillis = prefs[Keys.lastUpdateCheck] ?: defaults.lastUpdateCheckMillis,
             skippedUpdateVersion = prefs[Keys.skippedVersion],
             autoProbeBdix = prefs[Keys.autoProbeBdix] ?: defaults.autoProbeBdix,
+            videoFit = enumOr(prefs[Keys.videoFit], defaults.videoFit),
         )
     }
 
@@ -138,5 +153,6 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         val lastUpdateCheck = longPreferencesKey("last_update_check")
         val skippedVersion = stringPreferencesKey("skipped_update_version")
         val autoProbeBdix = booleanPreferencesKey("auto_probe_bdix")
+        val videoFit = stringPreferencesKey("video_fit")
     }
 }

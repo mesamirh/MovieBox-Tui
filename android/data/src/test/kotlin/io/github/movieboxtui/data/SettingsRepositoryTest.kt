@@ -6,6 +6,7 @@ import io.github.movieboxtui.data.settings.AppSettings
 import io.github.movieboxtui.data.settings.DownloadLocation
 import io.github.movieboxtui.data.settings.QualityPreference
 import io.github.movieboxtui.data.settings.SettingsRepository
+import io.github.movieboxtui.data.settings.VideoFit
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -34,5 +35,10 @@ class SettingsRepositoryTest {
 
         repo.update { it.copy(customDownloadTreeUri = null) }
         assertEquals(null, repo.current().customDownloadTreeUri)
+
+        // The player's video size choice is remembered (Fit by default).
+        assertEquals(VideoFit.FIT, repo.current().videoFit)
+        repo.update { it.copy(videoFit = VideoFit.CROP) }
+        assertEquals(VideoFit.CROP, repo.current().videoFit)
     }
 }

@@ -1,5 +1,6 @@
 package io.github.movieboxtui.android.player
 
+import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.ActivityNotFoundException
 import android.content.res.Configuration
@@ -7,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import androidx.activity.ComponentActivity
@@ -22,10 +24,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
@@ -38,10 +44,12 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -68,12 +77,15 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import io.github.movieboxtui.android.MovieBoxApplication
 import io.github.movieboxtui.android.ui.theme.MovieBoxTheme
 import io.github.movieboxtui.player.MediaItems
 import kotlinx.coroutines.delay
+import io.github.movieboxtui.data.settings.VideoFit
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * Full-screen Media3 player. Owns the ExoPlayer and MediaSession so they follow the
@@ -125,6 +137,7 @@ class PlayerActivity : ComponentActivity() {
                     onSubtitle = { track -> vm.selectSubtitle(track, player?.currentPosition ?: 0) },
                     onRetry = { playbackError.value = null; vm.load(vm.request) },
                     onConsumeMessage = vm::consumeMessage,
+                    onFit = vm::setVideoFit,
                 )
             }
         }
@@ -265,8 +278,23 @@ private fun PlayerScreen(
     onSubtitle: (io.github.movieboxtui.core.ffi.SubtitleTrack?) -> Unit,
     onRetry: () -> Unit,
     onConsumeMessage: () -> Unit,
+    onFit: (VideoFit) -> Unit,
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
+    val context = LocalContext.current
+    val levels = remember(context) { (context as? Activity)?.let(::PlayerLevels) }
+    DisposableEffect(levels) { onDispose { levels?.resetBrightness() } }
+    var levelFeedback by remember { mutableStateOf<Pair<VideoGestures.Level, Float>?>(null) }
+    var levelFeedbackKey by remember { mutableIntStateOf(0) }
+    var fitLabel by remember { mutableStateOf<String?>(null) }
+    var fitLabelKey by remember { mutableIntStateOf(0) }
+    val currentFit by rememberUpdatedState(ui.videoFit)
+    val changeFit: (VideoFit) -> Unit = { fit ->
+        onFit(fit)
+        fitLabel = VideoGestures.label(fit)
+        fitLabelKey++
+    }
+    val currentChangeFit by rememberUpdatedState(changeFit)
     var locked by remember { mutableStateOf(false) }
     val gestures = remember { TapSeekGestures() }
     var seekFeedback by remember { mutableStateOf<TapSeekGestures.Action.Seek?>(null) }
@@ -286,16 +314,25 @@ private fun PlayerScreen(
             factory = { context ->
                 PlayerView(context).apply {
                     setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility -> controlsVisible = visibility == View.VISIBLE })
-                    handleTaps(
+                    handleGestures(
                         gestures,
                         player = { currentPlayer },
                         seekable = { canSeek },
                         onSeek = { feedback -> seekFeedback = feedback; seekFeedbackKey++ },
+                        levels = levels,
+                        onLevel = { level, value -> levelFeedback = level to value; levelFeedbackKey++ },
+                        fit = { currentFit },
+                        onFit = { fit -> currentChangeFit(fit) },
                     )
                 }
             },
             update = { view ->
                 view.player = player
+                view.resizeMode = when (ui.videoFit) {
+                    VideoFit.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    VideoFit.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    VideoFit.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                }
                 if (locked) view.hideController()
                 view.useController = !inPip && !locked
                 view.setShowFastForwardButton(ui.seekable)
@@ -312,6 +349,20 @@ private fun PlayerScreen(
                 seekFeedback = null
             }
             SeekIndicator(feedback, Modifier.align(if (feedback.zone == TapSeekGestures.Zone.LEFT) Alignment.CenterStart else Alignment.CenterEnd))
+        }
+        levelFeedback?.takeIf { !inPip }?.let { (level, value) ->
+            LaunchedEffect(levelFeedbackKey) {
+                delay(800)
+                levelFeedback = null
+            }
+            LevelIndicator(level, value, Modifier.align(Alignment.TopCenter).padding(top = 72.dp))
+        }
+        fitLabel?.takeIf { !inPip }?.let { label ->
+            LaunchedEffect(fitLabelKey) {
+                delay(1_200)
+                fitLabel = null
+            }
+            Text(label, color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(horizontal = 16.dp, vertical = 8.dp))
         }
         if (ui.loading) CircularProgressIndicator(Modifier.align(Alignment.Center))
         val error = ui.error ?: playbackError
@@ -371,6 +422,9 @@ private fun PlayerScreen(
                         }
                     }
                 }
+                IconButton(onClick = { changeFit(VideoGestures.nextFit(ui.videoFit)) }) {
+                    Icon(Icons.Filled.AspectRatio, "Video size: ${VideoGestures.label(ui.videoFit)}", tint = Color.White)
+                }
                 IconButton(onClick = onExternal) { Icon(Icons.AutoMirrored.Filled.OpenInNew, "Open in external player", tint = Color.White) }
                 IconButton(onClick = onPip) { Icon(Icons.Filled.PictureInPictureAlt, "Picture in picture", tint = Color.White) }
             }
@@ -382,32 +436,93 @@ private fun PlayerScreen(
 }
 
 /**
- * Routes taps on the video through [TapSeekGestures]: double-tap a side to seek (each further tap
- * adds 10 s), double-tap the middle to play/pause, single tap to show/hide the controls. Taps on
- * the controller's own buttons never reach this listener.
+ * Touch handling for the video surface (taps on the controller's own buttons and seek bar never
+ * reach it):
+ *
+ * * taps go through [TapSeekGestures] — double-tap a side to seek (each further tap adds 10 s),
+ *   double-tap the middle to play/pause, single tap to show/hide the controls;
+ * * vertical swipes change brightness (left half) or volume (right half), see [VideoGestures];
+ * * pinching switches between Fit and Crop.
+ *
+ * Nothing reacts while the controller is disabled (screen lock, picture-in-picture).
  */
 @OptIn(UnstableApi::class)
-private fun PlayerView.handleTaps(
+private fun PlayerView.handleGestures(
     gestures: TapSeekGestures,
     player: () -> Player?,
     seekable: () -> Boolean,
     onSeek: (TapSeekGestures.Action.Seek) -> Unit,
+    levels: PlayerLevels?,
+    onLevel: (VideoGestures.Level, Float) -> Unit,
+    fit: () -> VideoFit,
+    onFit: (VideoFit) -> Unit,
 ) {
-    val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     val longPress = ViewConfiguration.getLongPressTimeout().toLong()
     val singleTap = Runnable { performClick() }
     var downX = 0f
     var downY = 0f
     var downAt = 0L
+    var multiTouch = false
+    var swipe: VideoGestures.Level? = null
+    var swipeAnchorY = 0f
+    var swipeStart = 0f
+    var pinchScale = 1f
+    val pinch = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                pinchScale = 1f
+                return useController
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                pinchScale *= detector.scaleFactor
+                return true
+            }
+
+            override fun onScaleEnd(detector: ScaleGestureDetector) {
+                val next = VideoGestures.fitAfterPinch(fit(), pinchScale)
+                if (next != fit()) onFit(next)
+            }
+        },
+    )
     setOnTouchListener { view, event ->
+        pinch.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
                 downAt = event.eventTime
+                multiTouch = false
+                swipe = null
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                multiTouch = true
+                swipe = null
+                view.removeCallbacks(singleTap)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!multiTouch && useController && levels != null && view.height > 0) {
+                    val active = swipe
+                    if (active == null) {
+                        if (VideoGestures.isLevelSwipe(event.x - downX, event.y - downY, touchSlop, downY / view.height)) {
+                            val level = VideoGestures.levelFor(downX / view.width.coerceAtLeast(1))
+                            swipe = level
+                            swipeAnchorY = event.y
+                            swipeStart = levels.get(level)
+                            view.removeCallbacks(singleTap)
+                        }
+                    } else {
+                        val value = levels.set(active, VideoGestures.level(swipeStart, event.y - swipeAnchorY, view.height))
+                        onLevel(active, value)
+                    }
+                }
             }
             MotionEvent.ACTION_UP -> {
-                val isTap = event.eventTime - downAt < longPress && hypot(event.x - downX, event.y - downY) < touchSlop
+                val wasGesture = multiTouch || swipe != null
+                swipe = null
+                val isTap = !wasGesture && event.eventTime - downAt < longPress && hypot(event.x - downX, event.y - downY) < touchSlop
                 if (isTap && view.width > 0 && useController) {
                     view.removeCallbacks(singleTap)
                     val p = player()
@@ -429,8 +544,30 @@ private fun PlayerView.handleTaps(
                     if (result.scheduleSingleTap) view.postDelayed(singleTap, gestures.doubleTapWindowMs)
                 }
             }
+            MotionEvent.ACTION_CANCEL -> {
+                swipe = null
+                multiTouch = false
+            }
         }
         true
+    }
+}
+
+/** Brightness / volume level while swiping. */
+@Composable
+private fun LevelIndicator(level: VideoGestures.Level, value: Float, modifier: Modifier) {
+    Row(
+        modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(24.dp)).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            if (level == VideoGestures.Level.VOLUME) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.BrightnessMedium,
+            contentDescription = if (level == VideoGestures.Level.VOLUME) "Volume" else "Brightness",
+            tint = Color.White,
+        )
+        LinearProgressIndicator(progress = { value }, modifier = Modifier.width(140.dp), color = Color.White, trackColor = Color.White.copy(alpha = 0.3f))
+        Text("${(value * 100).roundToInt()}%", color = Color.White, style = MaterialTheme.typography.labelLarge)
     }
 }
 

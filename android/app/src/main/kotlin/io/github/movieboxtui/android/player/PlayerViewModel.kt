@@ -15,6 +15,7 @@ import io.github.movieboxtui.core.ffi.providerFromKey
 import io.github.movieboxtui.data.repo.CatalogRepository
 import io.github.movieboxtui.data.repo.attempt
 import io.github.movieboxtui.data.repo.userMessage
+import io.github.movieboxtui.data.settings.VideoFit
 import io.github.movieboxtui.player.ExternalPlayer
 import io.github.movieboxtui.player.LocalSubtitle
 import io.github.movieboxtui.player.PlaybackSpec
@@ -45,6 +46,7 @@ data class PlayerUi(
     val previousEpisode: EpisodeRef? = null,
     val nextEpisode: EpisodeRef? = null,
     val autoPlayNext: Boolean = true,
+    val videoFit: VideoFit = VideoFit.FIT,
 )
 
 class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequest) : ViewModel() {
@@ -99,6 +101,7 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
                             previousEpisode = request.previousEpisode(),
                             nextEpisode = request.nextEpisode(),
                             autoPlayNext = settings.autoPlayNextEpisode,
+                            videoFit = settings.videoFit,
                         )
                     }
                 }
@@ -306,6 +309,12 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
     fun externalIntent() = _ui.value.spec?.let { ExternalPlayer.intent(it.url, it.mimeType, request.title, it.headers) }
 
     fun consumeMessage() = _ui.update { it.copy(message = null) }
+
+    /** Fit / Stretch / Crop; remembered for the next videos too. */
+    fun setVideoFit(fit: VideoFit) {
+        _ui.update { it.copy(videoFit = fit) }
+        container.appScope.launch { attempt { container.settings.update { it.copy(videoFit = fit) } } }
+    }
 
     companion object {
         /** Menu labels for subtitle tracks; repeated names get a number ("English", "English 2"). */

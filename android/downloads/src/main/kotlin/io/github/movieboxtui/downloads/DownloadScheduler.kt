@@ -146,6 +146,22 @@ class DownloadScheduler(
         discardPartial(row)
     }
 
+    /**
+     * Deletes several downloads with their files, one after another (running ones are
+     * cancelled first). One failure does not stop the rest.
+     */
+    suspend fun deleteAll(ids: Collection<Long>) {
+        for (id in ids) {
+            try {
+                delete(id, deleteFiles = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep going; the entry stays in the list and can be removed again.
+            }
+        }
+    }
+
     /** Removes the row and, when asked, the downloaded file and its subtitle. */
     suspend fun delete(id: Long, deleteFiles: Boolean) {
         val row = repo.get(id) ?: return
