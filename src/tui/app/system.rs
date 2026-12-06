@@ -925,25 +925,14 @@ impl App {
             Action::CheckBdixNetwork => {
                 let sender = self.action_sender.clone();
                 tokio::spawn(async move {
-                    let timeout = std::time::Duration::from_secs(3);
-                    let (circleftp, dhakaflix) = tokio::join!(
-                        crate::net::probe_url(
-                            crate::providers::bdix::circleftp::client::POSTS_URL,
-                            timeout,
-                        ),
-                        async {
-                            for (server, _) in crate::providers::bdix::dhakaflix::client::SERVERS {
-                                if crate::net::probe_url(server, timeout).await {
-                                    return true;
-                                }
-                            }
-                            false
-                        }
-                    );
+                    let reachability = crate::providers::bdix::probe_reachability(
+                        std::time::Duration::from_secs(3),
+                    )
+                    .await;
                     sender
                         .send(Action::BdixProbeResult {
-                            circleftp,
-                            dhakaflix,
+                            circleftp: reachability.circleftp,
+                            dhakaflix: reachability.dhakaflix,
                         })
                         .ok();
                 });
