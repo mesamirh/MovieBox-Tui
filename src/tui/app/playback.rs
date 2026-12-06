@@ -17,15 +17,8 @@ pub(super) enum PlaybackResolution {
 }
 
 impl App {
-    pub(super) fn resolve_playback_player(
-        &self,
-        source: &crate::providers::models::PlaybackSource,
-    ) -> PlaybackResolution {
-        if self.state.available_players.is_empty() {
-            return PlaybackResolution::NoPlayersInstalled;
-        }
-
-        let preferred = std::env::var(crate::player::ENV_MOVIEBOX_PLAYER)
+    pub(super) fn preferred_player(&self) -> Option<crate::tui::state::PlayerKind> {
+        std::env::var(crate::player::ENV_MOVIEBOX_PLAYER)
             .ok()
             .and_then(|value| crate::tui::state::PlayerKind::parse(&value))
             .or_else(|| {
@@ -47,7 +40,18 @@ impl App {
                 } else {
                     configured
                 }
-            });
+            })
+    }
+
+    pub(super) fn resolve_playback_player(
+        &self,
+        source: &crate::providers::models::PlaybackSource,
+    ) -> PlaybackResolution {
+        if self.state.available_players.is_empty() {
+            return PlaybackResolution::NoPlayersInstalled;
+        }
+
+        let preferred = self.preferred_player();
 
         if let Some(chosen) = preferred {
             if self.state.available_players.contains(&chosen) {
@@ -1463,7 +1467,10 @@ mod tests {
             max_height: None,
         };
 
-        let resolution = app.resolve_playback_player(&source);
+        let resolution = {
+            let _lock = crate::player::tests::ENV_MUTEX.lock().unwrap();
+            app.resolve_playback_player(&source)
+        };
         assert_eq!(
             resolution,
             super::PlaybackResolution::Available(crate::tui::state::PlayerKind::AndroidIntent)

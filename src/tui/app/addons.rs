@@ -4,6 +4,54 @@ use crate::tui::action::Action;
 use crate::tui::overlay::NotificationKind;
 
 impl App {
+    fn spawn_manifest_sync(
+        &self,
+        manifest_url: String,
+        force_refresh: bool,
+        preserve_enabled: Option<bool>,
+    ) {
+        let client = self.service.addon_client.clone();
+        let sender = self.action_sender.clone();
+        let action_label = if force_refresh { "refresh" } else { "install" };
+
+        tokio::spawn(async move {
+            match client
+                .fetch_manifest_with_options(&manifest_url, force_refresh)
+                .await
+            {
+                Ok(manifest) => {
+                    let mut installed = InstalledAddon::from_manifest(manifest_url, &manifest);
+                    if let Some(enabled) = preserve_enabled {
+                        installed.enabled = enabled;
+                    }
+                    let installed_for_save = installed.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let mut addons = crate::config::load_addons();
+                        if let Some(existing) = addons.iter_mut().find(|existing| {
+                            existing.manifest_url == installed_for_save.manifest_url
+                        }) {
+                            *existing = installed_for_save;
+                        } else {
+                            addons.push(installed_for_save);
+                        }
+                        crate::config::save_addons(&addons);
+                    })
+                    .await;
+                    sender
+                        .send(Action::AddonManifestInstalled(Box::new(installed)))
+                        .ok();
+                }
+                Err(err) => {
+                    sender
+                        .send(Action::SetStatus(format!(
+                            "Error: Addon {action_label} failed: {err}"
+                        )))
+                        .ok();
+                }
+            }
+        });
+    }
+
     pub(super) async fn handle_addons(&mut self, action: Action) -> Option<()> {
         match action {
             Action::SwitchToStreamingMode => {
@@ -37,40 +85,41 @@ impl App {
                     self.persist_config();
                 }
                 self.state.set_status_long("Verifying addon manifest...");
-                let client = self.service.addon_client.clone();
-                let sender = self.action_sender.clone();
+                self.spawn_manifest_sync(url, false, None);
+            }
 
-                tokio::spawn(async move {
-                    match client.fetch_manifest(&url).await {
-                        Ok(manifest) => {
-                            let installed = InstalledAddon::from_manifest(url.clone(), &manifest);
-                            sender
-                                .send(Action::SetStatus(format!(
-                                    "Installed {} v{}",
-                                    installed.name,
-                                    installed.version.as_deref().unwrap_or("1.0.0")
-                                )))
-                                .ok();
-                            let _ = tokio::task::spawn_blocking(move || {
-                                let mut addons = crate::config::load_addons();
-                                addons.retain(|existing| {
-                                    existing.manifest_url != installed.manifest_url
-                                });
-                                addons.push(installed);
-                                crate::config::save_addons(&addons);
-                            })
-                            .await;
-                            sender.send(Action::ShowAddonManager).ok();
-                        }
-                        Err(err) => {
-                            sender
-                                .send(Action::SetStatus(format!(
-                                    "Error: Addon install failed: {err}"
-                                )))
-                                .ok();
-                        }
-                    }
-                });
+            Action::AddonManifestInstalled(installed) => {
+                let installed = *installed;
+                let version = installed.version.as_deref().unwrap_or("1.0.0").to_string();
+                let name = installed.name.clone();
+                let target_idx = if let Some(idx) = self
+                    .state
+                    .installed_addons
+                    .iter()
+                    .position(|existing| existing.manifest_url == installed.manifest_url)
+                {
+                    self.state.installed_addons[idx] = installed;
+                    idx
+                } else {
+                    self.state.installed_addons.push(installed);
+                    self.state.installed_addons.len() - 1
+                };
+                if self.state.addon_manager_popup {
+                    self.state.addon_manager_selected = target_idx;
+                    self.state.addon_input_active = false;
+                    self.state.addon_input_buffer.clear();
+                }
+                let summary = format!("Installed {name} v{version}");
+                self.state.set_status_default(summary.clone());
+                self.state
+                    .notify(NotificationKind::Info, "Addon Ready", summary);
+            }
+
+            Action::AddonRefresh(index) => {
+                let addon = self.state.installed_addons.get(index).cloned()?;
+                self.state
+                    .set_status_long(format!("Refreshing {} manifest...", addon.name));
+                self.spawn_manifest_sync(addon.manifest_url, true, Some(addon.enabled));
             }
 
             Action::AddonToggleEnabled(index) => {

@@ -14,11 +14,17 @@ impl App {
         }
         if self.state.show_help {
             match key.code {
-                KeyCode::Up => {
+                KeyCode::Up | KeyCode::Char('k') => {
                     self.state.help_scroll = self.state.help_scroll.saturating_sub(1);
                 }
-                KeyCode::Down => {
+                KeyCode::Down | KeyCode::Char('j') => {
                     self.state.help_scroll = self.state.help_scroll.saturating_add(1);
+                }
+                KeyCode::Home => {
+                    self.state.help_scroll = 0;
+                }
+                KeyCode::End => {
+                    self.state.help_scroll = usize::MAX;
                 }
                 KeyCode::PageUp => {
                     let rows = crossterm::terminal::size().map(|(_, r)| r).unwrap_or(24);
@@ -748,6 +754,17 @@ impl App {
                                     .copied()
                                 {
                                     self.action_sender.send(Action::AddonRemove(index)).ok();
+                                }
+                            }
+                            KeyCode::Char('r') | KeyCode::Char('R') => {
+                                use crate::tui::state::AddonManagerRow;
+                                if let Some(AddonManagerRow::Addon(index)) = self
+                                    .state
+                                    .addon_manager_rows()
+                                    .get(self.state.addon_manager_selected)
+                                    .copied()
+                                {
+                                    self.action_sender.send(Action::AddonRefresh(index)).ok();
                                 }
                             }
                             KeyCode::Enter | KeyCode::Char(' ') => {

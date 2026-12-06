@@ -52,14 +52,23 @@ impl AddonClient {
     }
 
     pub async fn fetch_manifest(&self, manifest_url: &str) -> Result<AddonManifest, String> {
+        self.fetch_manifest_with_options(manifest_url, false).await
+    }
+
+    pub async fn fetch_manifest_with_options(
+        &self,
+        manifest_url: &str,
+        force_refresh: bool,
+    ) -> Result<AddonManifest, String> {
         let url = Self::normalize_manifest_url(manifest_url);
-        let url_clone = url.clone();
-        if let Ok(Some(manifest)) = tokio::task::spawn_blocking(move || {
-            crate::cache::get_addon_manifest_cache_typed(&url_clone)
-        })
-        .await
-        {
-            if !manifest.name.trim().is_empty() {
+        if !force_refresh {
+            let url_clone = url.clone();
+            if let Ok(Some(manifest)) = tokio::task::spawn_blocking(move || {
+                crate::cache::get_addon_manifest_cache_typed(&url_clone)
+            })
+            .await
+                && !manifest.name.trim().is_empty()
+            {
                 return Ok(manifest);
             }
         }

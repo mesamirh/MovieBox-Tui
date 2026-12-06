@@ -381,6 +381,7 @@ mod tests {
 
     #[test]
     fn detects_scoop_managed_environment() {
+        let _lock = crate::player::tests::ENV_MUTEX.lock().unwrap();
         let win_path =
             Path::new("C:\\Users\\user\\scoop\\apps\\moviebox-tui\\0.1.23\\moviebox-tui.exe");
         assert!(is_scoop_managed(win_path));
