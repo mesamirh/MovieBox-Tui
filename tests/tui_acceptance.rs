@@ -207,6 +207,34 @@ async fn test_help_overlay_scrolls_with_keys() {
     )))
     .await;
     assert!(app.state().show_help, "unrelated keys are swallowed");
+
+    app.handle_action(Action::Key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('j'),
+        crossterm::event::KeyModifiers::empty(),
+    )))
+    .await;
+    assert_eq!(app.state().help_scroll, 1);
+
+    app.handle_action(Action::Key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('k'),
+        crossterm::event::KeyModifiers::empty(),
+    )))
+    .await;
+    assert_eq!(app.state().help_scroll, 0);
+
+    app.handle_action(Action::Key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::End,
+        crossterm::event::KeyModifiers::empty(),
+    )))
+    .await;
+    assert_eq!(app.state().help_scroll, usize::MAX);
+
+    app.handle_action(Action::Key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Home,
+        crossterm::event::KeyModifiers::empty(),
+    )))
+    .await;
+    assert_eq!(app.state().help_scroll, 0);
 }
 
 #[tokio::test]

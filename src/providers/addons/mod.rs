@@ -44,22 +44,55 @@ impl Provider for AddonClient {
             ));
         }
 
-        let mut combined = Vec::new();
-        for addon in catalog_addons {
+        let search_tasks = catalog_addons.iter().map(|addon| {
+            let client = self.clone();
             let base_url = Self::base_addon_url(&addon.manifest_url);
-            let (movies_res, series_res) = tokio::join!(
-                self.fetch_catalog_search(&base_url, "movie", "top", query),
-                self.fetch_catalog_search(&base_url, "series", "top", query),
-            );
-            if let Ok(movies) = movies_res {
-                combined.extend(movies);
+            let search_movies = addon.types.is_empty()
+                || addon.types.iter().any(|t| t.eq_ignore_ascii_case("movie"));
+            let search_series = addon.types.is_empty()
+                || addon.types.iter().any(|t| t.eq_ignore_ascii_case("series"));
+            let query = query.to_string();
+
+            async move {
+                let movie_fut = async {
+                    if search_movies {
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            client.fetch_catalog_search(&base_url, "movie", "top", &query),
+                        )
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    }
+                };
+                let series_fut = async {
+                    if search_series {
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            client.fetch_catalog_search(&base_url, "series", "top", &query),
+                        )
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    }
+                };
+
+                let (movies, series) = tokio::join!(movie_fut, series_fut);
+                let mut items = movies;
+                items.extend(series);
+                items
             }
-            if let Ok(series) = series_res {
-                combined.extend(series);
-            }
-            if !combined.is_empty() {
-                break;
-            }
+        });
+
+        let mut combined = Vec::new();
+        for items in futures::future::join_all(search_tasks).await {
+            combined.extend(items);
         }
 
         let mut seen = std::collections::HashSet::new();

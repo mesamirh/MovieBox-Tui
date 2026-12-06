@@ -53,11 +53,12 @@ impl App {
         self.state.available_players = crate::tui::player::detect();
         if crate::player::has_graphical_display()
             && std::env::var(crate::player::ENV_MOVIEBOX_PLAYER).is_err()
-            && self.state.default_player.as_deref().is_some_and(|p| {
-                p.eq_ignore_ascii_case("android")
-                    || p.eq_ignore_ascii_case("androidintent")
-                    || p.eq_ignore_ascii_case("android-intent")
-            })
+            && self
+                .state
+                .default_player
+                .as_deref()
+                .and_then(crate::tui::state::PlayerKind::parse)
+                == Some(crate::tui::state::PlayerKind::AndroidIntent)
             && self
                 .state
                 .available_players
@@ -67,17 +68,7 @@ impl App {
             self.state.default_player = None;
             self.persist_config();
         }
-        let preferred = std::env::var(crate::player::ENV_MOVIEBOX_PLAYER)
-            .ok()
-            .and_then(|value| crate::tui::state::PlayerKind::parse(&value))
-            .or_else(|| {
-                self.state
-                    .default_player
-                    .as_deref()
-                    .filter(|p| !p.eq_ignore_ascii_case("auto"))
-                    .and_then(crate::tui::state::PlayerKind::parse)
-            });
-        if let Some(preferred) = preferred
+        if let Some(preferred) = self.preferred_player()
             && let Some(index) = self
                 .state
                 .available_players
@@ -425,6 +416,8 @@ impl App {
             Action::SwitchToStreamingMode
             | Action::ShowAddonManager
             | Action::AddonAddManifest(..)
+            | Action::AddonManifestInstalled(..)
+            | Action::AddonRefresh(..)
             | Action::AddonToggleEnabled(..)
             | Action::AddonRemove(..)
             | Action::AddonInputToggle(..) => {
@@ -537,7 +530,7 @@ impl App {
         }
 
         if self.state.show_help {
-            crate::tui::screens::help::draw(frame, main_area, &self.state, &self.theme);
+            crate::tui::screens::help::draw(frame, main_area, &mut self.state, &self.theme);
         }
 
         self.draw_download_gauge(frame, download_area);

@@ -424,3 +424,72 @@ async fn test_addon_enable_disable_and_removal_lifecycle() {
         .await;
     assert_eq!(app.state().installed_addons.len(), initial_count);
 }
+
+#[tokio::test]
+async fn test_addon_manifest_installed_preserves_overlay_focus_and_upserts() {
+    let mut app = moviebox_tui::tui::app::App::new();
+    let initial_count = app.state().installed_addons.len();
+    app.state_mut().addon_manager_popup = false;
+    app.state_mut().show_settings_popup = true;
+
+    let addon_v1 = InstalledAddon {
+        manifest_url: "https://example.test/upsert/manifest.json".to_string(),
+        name: "Upsert Addon".to_string(),
+        version: Some("1.0.0".to_string()),
+        description: None,
+        enabled: true,
+        provides_catalog: true,
+        provides_meta: false,
+        provides_stream: true,
+        id_prefixes: vec![],
+        types: vec!["movie".to_string()],
+    };
+
+    app.handle_action(moviebox_tui::tui::action::Action::AddonManifestInstalled(
+        Box::new(addon_v1),
+    ))
+    .await;
+
+    assert!(
+        !app.state().addon_manager_popup,
+        "background install should not force-open addon manager"
+    );
+    assert!(
+        app.state().show_settings_popup,
+        "background install should not close active settings overlay"
+    );
+    assert_eq!(app.state().installed_addons.len(), initial_count + 1);
+    assert_eq!(
+        app.state().notifications.back().map(|n| n.title.as_str()),
+        Some("Addon Ready")
+    );
+
+    app.state_mut().show_settings_popup = false;
+    app.state_mut().addon_manager_popup = true;
+    let addon_v2 = InstalledAddon {
+        manifest_url: "https://example.test/upsert/manifest.json".to_string(),
+        name: "Upsert Addon".to_string(),
+        version: Some("2.0.0".to_string()),
+        description: None,
+        enabled: false,
+        provides_catalog: true,
+        provides_meta: false,
+        provides_stream: true,
+        id_prefixes: vec![],
+        types: vec!["movie".to_string()],
+    };
+
+    app.handle_action(moviebox_tui::tui::action::Action::AddonManifestInstalled(
+        Box::new(addon_v2),
+    ))
+    .await;
+
+    assert_eq!(app.state().installed_addons.len(), initial_count + 1);
+    assert_eq!(
+        app.state().installed_addons[initial_count]
+            .version
+            .as_deref(),
+        Some("2.0.0")
+    );
+    assert_eq!(app.state().addon_manager_selected, initial_count);
+}

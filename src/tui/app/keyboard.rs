@@ -14,11 +14,17 @@ impl App {
         }
         if self.state.show_help {
             match key.code {
-                KeyCode::Up => {
+                KeyCode::Up | KeyCode::Char('k') => {
                     self.state.help_scroll = self.state.help_scroll.saturating_sub(1);
                 }
-                KeyCode::Down => {
+                KeyCode::Down | KeyCode::Char('j') => {
                     self.state.help_scroll = self.state.help_scroll.saturating_add(1);
+                }
+                KeyCode::Home => {
+                    self.state.help_scroll = 0;
+                }
+                KeyCode::End => {
+                    self.state.help_scroll = usize::MAX;
                 }
                 KeyCode::PageUp => {
                     let rows = crossterm::terminal::size().map(|(_, r)| r).unwrap_or(24);
@@ -30,7 +36,11 @@ impl App {
                     let page_size = rows.saturating_sub(6).max(4) as usize;
                     self.state.help_scroll = self.state.help_scroll.saturating_add(page_size);
                 }
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
+                KeyCode::Esc
+                | KeyCode::Char('q')
+                | KeyCode::Char('?')
+                | KeyCode::Char('b')
+                | KeyCode::Char('B') => {
                     self.state.show_help = false;
                     self.state.help_scroll = 0;
                 }
@@ -746,6 +756,17 @@ impl App {
                                     self.action_sender.send(Action::AddonRemove(index)).ok();
                                 }
                             }
+                            KeyCode::Char('r') | KeyCode::Char('R') => {
+                                use crate::tui::state::AddonManagerRow;
+                                if let Some(AddonManagerRow::Addon(index)) = self
+                                    .state
+                                    .addon_manager_rows()
+                                    .get(self.state.addon_manager_selected)
+                                    .copied()
+                                {
+                                    self.action_sender.send(Action::AddonRefresh(index)).ok();
+                                }
+                            }
                             KeyCode::Enter | KeyCode::Char(' ') => {
                                 self.addon_manager_activate();
                             }
@@ -823,7 +844,7 @@ impl App {
                         return None;
                     }
                     match key.code {
-                        KeyCode::Esc => {
+                        KeyCode::Esc | KeyCode::Char('b') | KeyCode::Char('B') => {
                             self.action_sender.send(Action::GoBack).ok();
                         }
                         KeyCode::Up => {
@@ -1150,7 +1171,11 @@ impl App {
                                 self.action_sender.send(Action::BackTabPane).ok();
                             }
                         }
-                        KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
+                        KeyCode::Esc
+                        | KeyCode::Char('q')
+                        | KeyCode::Char('Q')
+                        | KeyCode::Char('b')
+                        | KeyCode::Char('B') => {
                             self.action_sender.send(Action::GoBack).ok();
                         }
                         KeyCode::Char(' ') | KeyCode::Char('p') | KeyCode::Char('P') => {

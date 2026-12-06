@@ -45,7 +45,7 @@ pub fn build_help_columns(
         "Scroll search results / pages",
         theme,
     ));
-    left.push(help_row("Esc", "Go back or dismiss popups", theme));
+    left.push(help_row("Esc / b", "Go back or dismiss popups", theme));
     left.push(help_row("c", "Clear search query (Home)", theme));
     left.push(help_row("Ctrl+U", "Clear entire search input", theme));
     left.push(Line::from(""));
@@ -62,6 +62,7 @@ pub fn build_help_columns(
         left.push(help_row("d", "Download episode / season", theme));
         left.push(help_row("Del", "Remove from history", theme));
         left.push(help_row("f", "Favorite / unfavorite title", theme));
+        left.push(help_row("x", "Cancel active download", theme));
         left.push(help_row(
             "Ctrl+P",
             &format!("Cycle provider ({})", state.active_provider.label()),
@@ -103,7 +104,7 @@ pub fn build_help_columns(
     (left, right)
 }
 
-pub fn draw(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
+pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) {
     let mode_title = if state.is_tv_mode {
         "Live TV"
     } else {
@@ -128,6 +129,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
     if !two_columns && all_lines.len() > capacity {
         let max_scroll = all_lines.len().saturating_sub(capacity);
         let scroll = state.help_scroll.min(max_scroll);
+        state.help_scroll = scroll;
         let end = (scroll + capacity).min(all_lines.len());
         let window: Vec<Line> = all_lines[scroll..end].to_vec();
         let position = if max_scroll > 0 {
@@ -176,6 +178,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
             chunks[1],
         );
     } else {
+        state.help_scroll = 0;
         let p = Paragraph::new(all_lines).alignment(Alignment::Left);
         frame.render_widget(p, inner);
     }
@@ -246,12 +249,12 @@ mod tests {
     fn test_help_modal_renders_two_columns_without_panic() {
         let backend = ratatui::backend::TestBackend::new(100, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        let state = AppState::default();
+        let mut state = AppState::default();
         let theme = Theme::mocha();
 
         terminal
             .draw(|frame| {
-                draw(frame, frame.area(), &state, &theme);
+                draw(frame, frame.area(), &mut state, &theme);
             })
             .unwrap();
 
@@ -266,5 +269,25 @@ mod tests {
         assert!(content.contains("Navigation"));
         assert!(content.contains("Streaming Actions"));
         assert!(content.contains("Commands & Shortcuts"));
+    }
+
+    #[test]
+    fn test_help_modal_clamps_overflowing_scroll() {
+        let backend = ratatui::backend::TestBackend::new(60, 14);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mut state = AppState {
+            help_scroll: 999,
+            ..Default::default()
+        };
+        let theme = Theme::mocha();
+
+        terminal
+            .draw(|frame| {
+                draw(frame, frame.area(), &mut state, &theme);
+            })
+            .unwrap();
+
+        assert!(state.help_scroll < 999);
+        assert!(state.help_scroll > 0);
     }
 }

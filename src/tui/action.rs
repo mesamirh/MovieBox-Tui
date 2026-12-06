@@ -20,6 +20,8 @@ pub enum Action {
     TvInputToggle(bool),
     ShowAddonManager,
     AddonAddManifest(String),
+    AddonManifestInstalled(Box<crate::providers::addons::models::InstalledAddon>),
+    AddonRefresh(usize),
     AddonToggleEnabled(usize),
     AddonRemove(usize),
     AddonInputToggle(bool),

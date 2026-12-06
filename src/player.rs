@@ -1569,7 +1569,7 @@ pub fn format_mpv_script_opts(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
@@ -1695,7 +1695,7 @@ mod tests {
         assert!(args.contains(&"--http-header-fields=Cookie: session=abc, token=123".to_string()));
         assert!(args.contains(&"--http-header-fields=Accept: text/html, */*".to_string()));
     }
-    static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn test_android_intent_commands_fallback_order() {
