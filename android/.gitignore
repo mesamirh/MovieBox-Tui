@@ -17,3 +17,6 @@ captures/
 *.keystore
 keystore.properties
 signing.properties
+
+# Python bytecode from android/scripts
+__pycache__/

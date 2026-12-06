@@ -16,6 +16,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.BeforeClass
 import org.junit.Test
 import java.io.File
@@ -117,7 +118,7 @@ class NativeCoreJvmTest {
 
     @Test
     fun liveSearchReturnsResults() = runTest {
-        if (System.getProperty("moviebox.liveTests") != "true") return@runTest
+        assumeTrue("live provider tests need -Pmoviebox.liveTests=true", System.getProperty("moviebox.liveTests") == "true")
         val results = core.search(ProviderId.MOVIE_BOX, "Inception", 1u)
         assertNotNull(results.firstOrNull())
     }

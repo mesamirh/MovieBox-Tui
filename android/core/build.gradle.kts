@@ -176,6 +176,10 @@ tasks.withType<Test>().configureEach {
     dependsOn(cargoBuildHostCore)
     val hostLibDir = cargoBuildHostCore.flatMap { it.outputDir }.map { it.asFile.absolutePath }
     jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Djna.library.path=${hostLibDir.get()}") })
+    // Tests that contact real providers run only with -Pmoviebox.liveTests=true (they are reported as skipped otherwise).
+    val liveTests = providers.gradleProperty("moviebox.liveTests").orElse("false")
+    inputs.property("moviebox.liveTests", liveTests)
+    systemProperty("moviebox.liveTests", liveTests.get())
 }
 
 dependencies {
