@@ -473,6 +473,7 @@ fn initialise_process(config: &CoreConfig) -> Result<(), CoreError> {
     if config.file_logging {
         moviebox_tui::logging::init();
     }
+    cap_log_level();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log::error!("panic in native core: {info}");
@@ -480,6 +481,12 @@ fn initialise_process(config: &CoreConfig) -> Result<(), CoreError> {
         previous(info);
     }));
     Ok(())
+}
+
+/// Never lets trace output reach the shareable log file, whatever MOVIEBOX_LOG says:
+/// suppaftp traces raw control-channel commands, including `PASS <password>`.
+fn cap_log_level() {
+    log::set_max_level(log::max_level().min(log::LevelFilter::Debug));
 }
 
 fn provider_enabled(config: &Config, kind: ProviderKind) -> bool {
@@ -571,6 +578,16 @@ mod tests {
         let redacted = redact_error(raw);
         assert!(!redacted.contains("SECRET"));
         assert!(redacted.contains("error sending request"));
+    }
+
+    #[test]
+    fn trace_logging_is_always_capped() {
+        log::set_max_level(log::LevelFilter::Trace);
+        cap_log_level();
+        assert_eq!(log::max_level(), log::LevelFilter::Debug);
+        log::set_max_level(log::LevelFilter::Warn);
+        cap_log_level();
+        assert_eq!(log::max_level(), log::LevelFilter::Warn);
     }
 
     #[test]
