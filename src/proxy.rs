@@ -163,15 +163,21 @@ pub fn spawn_sidecar(
             format!("proxy sidecar returned unexpected output: {line:?}")
         })?;
 
-    let proxy_path = if let Some(rest) = target_url.strip_prefix("https://") {
+    let proxy_path = relay_path(target_url);
+
+    Ok((format!("http://127.0.0.1:{port}{proxy_path}"), child))
+}
+
+/// Path under which StreamRelay serves `target_url` (`/https/<host>/<path>` or
+/// `/http/<host>/<path>`). Players resolve relative DASH segment URLs against it.
+pub fn relay_path(target_url: &str) -> String {
+    if let Some(rest) = target_url.strip_prefix("https://") {
         format!("/https/{rest}")
     } else if let Some(rest) = target_url.strip_prefix("http://") {
         format!("/http/{rest}")
     } else {
         format!("/https/{target_url}")
-    };
-
-    Ok((format!("http://127.0.0.1:{port}{proxy_path}"), child))
+    }
 }
 
 pub async fn run_sidecar(
@@ -180,12 +186,7 @@ pub async fn run_sidecar(
     subtitle_url: Option<String>,
     max_height: Option<u64>,
 ) {
-    let client = crate::net::http_client_builder_base()
-        .http1_only()
-        .pool_max_idle_per_host(16)
-        .connect_timeout(Duration::from_secs(15))
-        .build()
-        .unwrap_or_default();
+    let client = relay_client();
 
     let listener = match TcpListener::bind("127.0.0.1:0").await {
         Ok(l) => l,
@@ -201,11 +202,10 @@ pub async fn run_sidecar(
     use std::io::Write;
     let _ = std::io::stdout().flush();
 
-    let active_connections = Arc::new(AtomicUsize::new(0));
-    let last_activity = Arc::new(Mutex::new(Instant::now()));
+    let activity = RelayActivity::default();
 
-    let watchdog_conns = Arc::clone(&active_connections);
-    let watchdog_activity = Arc::clone(&last_activity);
+    let watchdog_conns = Arc::clone(&activity.connections);
+    let watchdog_activity = Arc::clone(&activity.last_activity);
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
@@ -220,17 +220,124 @@ pub async fn run_sidecar(
         }
     });
 
-    let ctx = ProxyContext {
+    let ctx = relay_context(port, client, &target_url, headers, subtitle_url, max_height);
+    serve_relay(listener, ctx, target_url, activity, None).await;
+}
+
+/// A StreamRelay instance running inside the caller's tokio runtime.
+///
+/// Front ends that cannot re-execute the binary as a sidecar process (for example the
+/// Android app, whose executable is the platform's `app_process`) use this instead of
+/// [`spawn_sidecar`]. It serves exactly the same routes with the same host allow-list,
+/// header scoping, DASH manifest rewriting and chunked segment fetching, but it never exits
+/// the process: it stops when [`StreamRelay::shutdown`] is called or the handle is dropped.
+pub struct StreamRelay {
+    port: u16,
+    shutdown: tokio::sync::watch::Sender<bool>,
+}
+
+impl StreamRelay {
+    /// Binds `127.0.0.1:0` and starts serving `target_url`. Must be called from within a
+    /// tokio runtime.
+    pub async fn start(
+        target_url: &str,
+        headers: Vec<(String, String)>,
+        subtitle_url: Option<String>,
+        max_height: Option<u64>,
+    ) -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+        let ctx = relay_context(
+            port,
+            relay_client(),
+            target_url,
+            headers,
+            subtitle_url,
+            max_height,
+        );
+        tokio::spawn(serve_relay(
+            listener,
+            ctx,
+            target_url.to_string(),
+            RelayActivity::default(),
+            Some(shutdown_rx),
+        ));
+        Ok(Self { port, shutdown })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Loopback URL a player should open instead of `target_url`.
+    pub fn local_url(&self, target_url: &str) -> String {
+        format!("http://127.0.0.1:{}{}", self.port, relay_path(target_url))
+    }
+
+    /// Stops accepting connections and closes open ones. Idempotent.
+    pub fn shutdown(&self) {
+        let _ = self.shutdown.send(true);
+    }
+}
+
+impl Drop for StreamRelay {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[derive(Clone)]
+struct RelayActivity {
+    connections: Arc<AtomicUsize>,
+    last_activity: Arc<Mutex<Instant>>,
+}
+
+impl Default for RelayActivity {
+    fn default() -> Self {
+        Self {
+            connections: Arc::new(AtomicUsize::new(0)),
+            last_activity: Arc::new(Mutex::new(Instant::now())),
+        }
+    }
+}
+
+fn relay_client() -> reqwest::Client {
+    crate::net::http_client_builder_base()
+        .http1_only()
+        .pool_max_idle_per_host(16)
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+        .unwrap_or_default()
+}
+
+fn relay_context(
+    port: u16,
+    client: reqwest::Client,
+    target_url: &str,
+    headers: Vec<(String, String)>,
+    subtitle_url: Option<String>,
+    max_height: Option<u64>,
+) -> ProxyContext {
+    ProxyContext {
         proxy_port: port,
         client,
         auth_headers: Arc::new(headers),
-        target_host: extract_host_authority(&target_url),
+        target_host: extract_host_authority(target_url),
         subtitle_url,
         max_height,
         segment_cache: Arc::new(SegmentCache::default()),
         manifest_cache: Arc::new(Mutex::new(None)),
-    };
+    }
+}
 
+async fn serve_relay(
+    listener: TcpListener,
+    ctx: ProxyContext,
+    target_url: String,
+    activity: RelayActivity,
+    mut shutdown: Option<tokio::sync::watch::Receiver<bool>>,
+) {
     if crate::player::is_dash_url(&target_url) {
         let warm_ctx = ctx.clone();
         let warm_url = target_url.clone();
@@ -239,7 +346,14 @@ pub async fn run_sidecar(
         });
     }
     loop {
-        let (stream, _) = match listener.accept().await {
+        let accepted = match shutdown.as_mut() {
+            Some(signal) => tokio::select! {
+                accepted = listener.accept() => accepted,
+                _ = signal.changed() => break,
+            },
+            None => listener.accept().await,
+        };
+        let (stream, _) = match accepted {
             Ok(conn) => {
                 let _ = conn.0.set_nodelay(true);
                 conn
@@ -251,12 +365,13 @@ pub async fn run_sidecar(
             }
         };
         let conn_ctx = ctx.clone();
-        let active_conns = Arc::clone(&active_connections);
-        let activity = Arc::clone(&last_activity);
+        let active_conns = Arc::clone(&activity.connections);
+        let last_activity = Arc::clone(&activity.last_activity);
+        let mut conn_shutdown = shutdown.clone();
 
         active_conns.fetch_add(1, Ordering::Relaxed);
         {
-            if let Ok(mut lock) = activity.lock() {
+            if let Ok(mut lock) = last_activity.lock() {
                 *lock = Instant::now();
             }
         }
@@ -264,9 +379,19 @@ pub async fn run_sidecar(
         tokio::spawn(async move {
             let _guard = ConnectionGuard {
                 conns: active_conns,
-                activity,
+                activity: last_activity,
             };
-            let _ = handle_connection(stream, &conn_ctx).await;
+            match conn_shutdown.as_mut() {
+                Some(signal) => {
+                    tokio::select! {
+                        _ = handle_connection(stream, &conn_ctx) => {}
+                        _ = signal.changed() => {}
+                    }
+                }
+                None => {
+                    let _ = handle_connection(stream, &conn_ctx).await;
+                }
+            }
         });
     }
 }
@@ -1502,5 +1627,142 @@ mod tests {
                 .is_some()
         );
         server.abort();
+    }
+
+    async fn spawn_recording_origin(
+        body: &'static [u8],
+    ) -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let srv_seen = Arc::clone(&seen);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen = Arc::clone(&srv_seen);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    seen.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(hdr.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                });
+            }
+        });
+        (port, seen, server)
+    }
+
+    fn local_test_client() -> reqwest::Client {
+        crate::net::http_client_builder_base()
+            .no_proxy()
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_in_process_relay_forwards_auth_headers_to_target_host() {
+        let (origin_port, seen, server) = spawn_recording_origin(b"hello-relay").await;
+        let target = format!("http://127.0.0.1:{origin_port}/media/file.mp4");
+        let relay = StreamRelay::start(
+            &target,
+            vec![
+                ("Cookie".to_string(), "session=abc".to_string()),
+                ("User-Agent".to_string(), "Relay-Test-UA".to_string()),
+            ],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let local = relay.local_url(&target);
+        assert_eq!(
+            local,
+            format!(
+                "http://127.0.0.1:{}/http/127.0.0.1:{origin_port}/media/file.mp4",
+                relay.port()
+            )
+        );
+
+        let response = local_test_client().get(&local).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(&response.bytes().await.unwrap()[..], b"hello-relay");
+
+        let requests = seen.lock().unwrap().join("\n").to_ascii_lowercase();
+        assert!(requests.contains("get /media/file.mp4 "));
+        assert!(requests.contains("cookie: session=abc"));
+        assert!(requests.contains("user-agent: relay-test-ua"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_in_process_relay_rejects_hosts_other_than_target() {
+        let relay = StreamRelay::start("http://127.0.0.1:9/never.mp4", Vec::new(), None, None)
+            .await
+            .unwrap();
+        let response = local_test_client()
+            .get(format!(
+                "http://127.0.0.1:{}/https/attacker.example/steal",
+                relay.port()
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn test_in_process_relay_closes_listener_on_shutdown() {
+        let relay = StreamRelay::start("http://127.0.0.1:9/never.mp4", Vec::new(), None, None)
+            .await
+            .unwrap();
+        let port = relay.port();
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_ok()
+        );
+
+        drop(relay);
+        let mut closed = false;
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_err()
+            {
+                closed = true;
+                break;
+            }
+        }
+        assert!(closed, "relay listener should stop after shutdown");
+    }
+
+    #[test]
+    fn test_relay_path_matches_sidecar_routing() {
+        assert_eq!(
+            relay_path("https://cdn.example/a/b.mpd"),
+            "/https/cdn.example/a/b.mpd"
+        );
+        assert_eq!(
+            relay_path("http://10.0.0.1:8080/x.mkv"),
+            "/http/10.0.0.1:8080/x.mkv"
+        );
+        assert_eq!(
+            extract_target_url(&relay_path("https://cdn.example/a/b.mpd?sig=1")),
+            Some("https://cdn.example/a/b.mpd?sig=1".to_string())
+        );
     }
 }
