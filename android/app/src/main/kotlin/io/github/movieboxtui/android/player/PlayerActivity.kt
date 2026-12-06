@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,6 +89,7 @@ class PlayerActivity : ComponentActivity() {
     /** What the UI and media session drive: the ExoPlayer wrapped for episode navigation. */
     private val playerState = mutableStateOf<Player?>(null)
     private val playbackError = mutableStateOf<String?>(null)
+    private val screenOn by lazy { KeepScreenOn(window) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -133,7 +135,13 @@ class PlayerActivity : ComponentActivity() {
         val container = (application as MovieBoxApplication).container
         releasePlayer(saveProgress = false)
         val exo = container.playerFactory.create(spec, prefs)
+        exo.addListener(screenOn)
         exo.addListener(object : Player.Listener {
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                // Save right after a seek, so skipping ahead and leaving keeps the new position.
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) vm.onProgress(newPosition.positionMs, exo.duration)
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) {
                     val handled = vm.onEnded(exo.duration)
@@ -234,6 +242,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun releasePlayer(saveProgress: Boolean) {
         player?.let { if (saveProgress) vm.onProgress(it.currentPosition, it.duration) }
+        screenOn.apply(false)
         session?.release()
         session = null
         player?.release()
@@ -258,6 +267,7 @@ private fun PlayerScreen(
     onConsumeMessage: () -> Unit,
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
+    var locked by remember { mutableStateOf(false) }
     val gestures = remember { TapSeekGestures() }
     var seekFeedback by remember { mutableStateOf<TapSeekGestures.Action.Seek?>(null) }
     var seekFeedbackKey by remember { mutableIntStateOf(0) }
@@ -275,8 +285,6 @@ private fun PlayerScreen(
         AndroidView(
             factory = { context ->
                 PlayerView(context).apply {
-                    keepScreenOn = true
-                    setShowSubtitleButton(true)
                     setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility -> controlsVisible = visibility == View.VISIBLE })
                     handleTaps(
                         gestures,
@@ -288,9 +296,13 @@ private fun PlayerScreen(
             },
             update = { view ->
                 view.player = player
-                view.useController = !inPip
+                if (locked) view.hideController()
+                view.useController = !inPip && !locked
                 view.setShowFastForwardButton(ui.seekable)
                 view.setShowRewindButton(ui.seekable)
+                // One subtitle button only: the top bar's menu when the provider offers
+                // subtitles, otherwise the player's own button for subtitles inside the file.
+                view.setShowSubtitleButton(ui.subtitles.isEmpty())
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -317,12 +329,16 @@ private fun PlayerScreen(
                 }
             }
         }
-        if (controlsVisible && !inPip) {
+        if (locked && !inPip) {
+            LockedOverlay(onUnlock = { locked = false })
+        }
+        if (controlsVisible && !inPip && !locked) {
             Row(
                 Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
+                IconButton(onClick = { locked = true }) { Icon(Icons.Filled.Lock, "Lock screen", tint = Color.White) }
                 Column(Modifier.weight(1f)) {
                     Text(ui.spec?.title ?: "", color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     ui.spec?.subtitle?.let { Text(it, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall, maxLines = 1) }
@@ -332,9 +348,10 @@ private fun PlayerScreen(
                         IconButton(onClick = { subtitleMenu = true }) { Icon(Icons.Filled.ClosedCaption, "Subtitles", tint = Color.White) }
                         DropdownMenu(expanded = subtitleMenu, onDismissRequest = { subtitleMenu = false }) {
                             DropdownMenuItem(text = { Text("Off") }, onClick = { subtitleMenu = false; onSubtitle(null) })
-                            ui.subtitles.forEach { track ->
+                            val labels = PlayerViewModel.menuLabels(ui.subtitles.map { it.label })
+                            ui.subtitles.forEachIndexed { index, track ->
                                 DropdownMenuItem(
-                                    text = { Text(track.label + if (track == ui.activeSubtitle) "  ✓" else "") },
+                                    text = { Text(labels[index] + if (track == ui.activeSubtitle) "  ✓" else "") },
                                     onClick = { subtitleMenu = false; onSubtitle(track) },
                                 )
                             }

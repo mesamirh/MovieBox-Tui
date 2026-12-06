@@ -99,7 +99,12 @@ the app share the same "continue watching" rules. The player holds one episode a
 `EpisodeAwarePlayer` makes the previous/next buttons (and media-session commands) open the
 neighbouring episodes, fetching the series' episode list when playback started from "Continue
 watching". Taps go through `TapSeekGestures`: double-tap left/right seeks 10 s and every further
-tap in the streak adds 10 s (MX Player style), double-tap in the middle plays/pauses.
+tap in the streak adds 10 s (MX Player style), double-tap in the middle plays/pauses. The lock
+button puts a `LockedOverlay` on top that blocks every touch and the Back gesture until Unlock
+is tapped. `KeepScreenOn` sets the window's keep-screen-on flag only while playing or buffering.
+Progress saves go through the app-scoped `ProgressWriter` (in order, never cancelled when the
+player closes), including one right after every seek; resuming reads the exact title's entry
+first and only then the newest same-name entry.
 
 **Downloads.** `DownloadScheduler` stores the request in Room and enqueues a unique
 `DownloadWorker` (WorkManager, foreground `dataSync` service, optional Wi-Fi-only constraint).

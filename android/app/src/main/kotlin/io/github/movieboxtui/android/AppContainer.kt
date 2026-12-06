@@ -2,6 +2,7 @@ package io.github.movieboxtui.android
 
 import android.content.Context
 import io.github.movieboxtui.android.network.NetworkMonitor
+import io.github.movieboxtui.android.player.ProgressWriter
 import io.github.movieboxtui.android.update.UpdateManager
 import io.github.movieboxtui.core.NativeCore
 import io.github.movieboxtui.core.ffi.MovieBoxCore
@@ -52,6 +53,9 @@ class AppContainer(private val context: Context) : DownloadEnvironment {
     override val downloads by lazy { DownloadRepository(database.downloads()) }
     val downloadScheduler by lazy { DownloadScheduler(context, downloads, settings, core) }
     val playerFactory by lazy { PlayerFactory(context, okHttp) }
+
+    /** Watch-progress saves outlive the player screen and run strictly in order. */
+    val progressWriter by lazy { ProgressWriter(appScope) }
     val network by lazy { NetworkMonitor(context, core, settings, catalog, appScope) }
     val updates by lazy { UpdateManager(context, core, settings) }
 }

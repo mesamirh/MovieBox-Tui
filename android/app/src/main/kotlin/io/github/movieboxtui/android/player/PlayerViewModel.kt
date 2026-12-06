@@ -19,6 +19,8 @@ import io.github.movieboxtui.player.ExternalPlayer
 import io.github.movieboxtui.player.LocalSubtitle
 import io.github.movieboxtui.player.PlaybackSpec
 import io.github.movieboxtui.player.PlayerPreferences
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -145,13 +147,45 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
             val subs = request.localSubtitle?.takeIf { !it.startsWith("content:") && File(it).exists() }?.let {
                 listOf(LocalSubtitle(it, "Subtitles", null, isDefault = subtitlesOn))
             }.orEmpty()
-            val start = if (resume) target?.let { container.library.resumePosition(it) } ?: 0L else 0L
-            target?.let { container.library.recordStart(it, start) }
+            val start = resumeSeconds(resume)
+            recordStart(start)
             PlayerUi(spec = PlaybackSpec(url, null, emptyList(), null, request.title, request.subtitle, subs, start * 1000))
         }
     }
 
-    private suspend fun prepareTitle(preferredHeight: Int?, resume: Boolean, subtitlesOn: Boolean, language: String): PlayerUi {
+    private data class SubtitleChoice(
+        val tracks: List<SubtitleTrack> = emptyList(),
+        val active: SubtitleTrack? = null,
+        val loaded: List<LocalSubtitle> = emptyList(),
+    )
+
+    /** Provider subtitles for [stream], with the preferred language already downloaded. */
+    private suspend fun loadSubtitles(stream: StreamOption, subtitlesOn: Boolean, language: String): SubtitleChoice {
+        if (!stream.hasExternalSubtitles) return SubtitleChoice()
+        val tracks = attempt { container.catalog.subtitles(stream.handle) }.getOrDefault(emptyList()).distinctBy { it.url }
+        if (!subtitlesOn) return SubtitleChoice(tracks)
+        val wanted = tracks.firstOrNull { it.languageCode == language }
+            ?: tracks.firstOrNull { it.languageCode == "en" }?.takeIf { language == "en" }
+            ?: return SubtitleChoice(tracks)
+        val path = attempt { fetchSubtitle(stream, wanted) }.getOrNull() ?: return SubtitleChoice(tracks)
+        return SubtitleChoice(tracks, wanted, listOf(LocalSubtitle(path, wanted.label, wanted.languageCode, isDefault = true)))
+    }
+
+    /** Where to start: waits for pending progress saves so the latest position is read. */
+    private suspend fun resumeSeconds(resume: Boolean): Long {
+        if (!resume) return 0L
+        val t = target ?: return 0L
+        container.progressWriter.flush()
+        return container.library.resumePosition(t) ?: 0L
+    }
+
+    private fun recordStart(startSecs: Long) {
+        val t = target ?: return
+        val library = container.library
+        container.progressWriter.enqueue { library.recordStart(t, startSecs) }
+    }
+
+    private suspend fun prepareTitle(preferredHeight: Int?, resume: Boolean, subtitlesOn: Boolean, language: String): PlayerUi = coroutineScope {
         val provider = request.provider?.let(::providerFromKey) ?: error("Unknown provider.")
         val query = StreamQuery(
             provider = provider,
@@ -166,37 +200,31 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
         var chosen = request.streamHandle?.let { h -> streams.firstOrNull { it.handle == h } }
             ?: CatalogRepository.pickStream(streams, preferredHeight)
             ?: throw CoreException.NotFound("No playable stream was found.")
+        // Opening the stream, finding the resume position and fetching subtitles are
+        // independent: run them together so playback starts sooner.
+        val startAt = async { resumeSeconds(resume) }
+        val firstChoice = chosen
+        var subtitles = async { loadSubtitles(firstChoice, subtitlesOn, language) }
         val s = try {
             container.catalog.openPlayback(chosen.handle)
         } catch (e: CoreException.NotFound) {
             streams = container.catalog.streams(query.copy(forceRefresh = true))
             chosen = CatalogRepository.pickStream(streams, chosen.height?.toInt() ?: preferredHeight) ?: throw e
+            subtitles.cancel()
+            val refreshed = chosen
+            subtitles = async { loadSubtitles(refreshed, subtitlesOn, language) }
             container.catalog.openPlayback(chosen.handle)
         }
         replaceSession(s)
-        val start = if (resume) target?.let { container.library.resumePosition(it) } ?: 0L else 0L
-        target?.let { container.library.recordStart(it, start) }
-
-        var subtitles = emptyList<SubtitleTrack>()
-        var active: SubtitleTrack? = null
-        val local = mutableListOf<LocalSubtitle>()
-        if (chosen.hasExternalSubtitles) {
-            subtitles = attempt { container.catalog.subtitles(chosen.handle) }.getOrDefault(emptyList())
-            if (subtitlesOn) {
-                active = subtitles.firstOrNull { it.languageCode == language } ?: subtitles.firstOrNull { it.languageCode == "en" }?.takeIf { language == "en" }
-                active?.let { track ->
-                    attempt { fetchSubtitle(chosen, track) }.onSuccess { path ->
-                        local += LocalSubtitle(path, track.label, track.languageCode, isDefault = true)
-                    }
-                }
-            }
-        }
-        return PlayerUi(
-            spec = spec(s, local, start * 1000),
+        val start = startAt.await()
+        recordStart(start)
+        val subs = subtitles.await()
+        PlayerUi(
+            spec = spec(s, subs.loaded, start * 1000),
             streams = streams,
             currentStream = chosen,
-            subtitles = subtitles,
-            activeSubtitle = active,
+            subtitles = subs.tracks,
+            activeSubtitle = subs.active,
         )
     }
 
@@ -251,11 +279,13 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
         }
     }
 
+    /** Queues a progress save; it completes even if this screen is closing. */
     fun onProgress(positionMs: Long, durationMs: Long, finished: Boolean = false) {
         val t = target ?: return
         if (positionMs <= 0 && !finished) return
-        viewModelScope.launch {
-            attempt { container.library.recordProgress(t, positionMs / 1000, durationMs.takeIf { it > 0 }?.div(1000), finished) }
+        val library = container.library
+        container.progressWriter.enqueue {
+            library.recordProgress(t, positionMs / 1000, durationMs.takeIf { it > 0 }?.div(1000), finished)
         }
     }
 
@@ -276,6 +306,18 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
     fun externalIntent() = _ui.value.spec?.let { ExternalPlayer.intent(it.url, it.mimeType, request.title, it.headers) }
 
     fun consumeMessage() = _ui.update { it.copy(message = null) }
+
+    companion object {
+        /** Menu labels for subtitle tracks; repeated names get a number ("English", "English 2"). */
+        fun menuLabels(labels: List<String>): List<String> {
+            val seen = mutableMapOf<String, Int>()
+            return labels.map { label ->
+                val count = (seen[label] ?: 0) + 1
+                seen[label] = count
+                if (count == 1) label else "$label $count"
+            }
+        }
+    }
 
     private fun replaceSession(next: PlaybackSession?) {
         session?.let {

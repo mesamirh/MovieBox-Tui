@@ -10,6 +10,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import okhttp3.OkHttpClient
@@ -23,8 +24,8 @@ data class PlayerPreferences(
 
 /**
  * Builds ExoPlayer instances for one playback session: OkHttp networking (shared connection
- * pool) with per-session scoped headers, larger buffers for high-bitrate VOD, decoder
- * fallback for devices with partial HEVC support, and audio-focus handling.
+ * pool) with per-session scoped headers, a quick-start buffer sized for phones, keyframe
+ * seeking, decoder fallback for devices with partial HEVC support, and audio-focus handling.
  */
 @OptIn(UnstableApi::class)
 class PlayerFactory(
@@ -49,8 +50,10 @@ class PlayerFactory(
             )
         }
 
+        // Start after 1.5 s of media (3 s after a stall) and keep 20–60 s ahead: quicker starts
+        // and seeks, and far less memory than a two-minute buffer of a 4K stream.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 120_000, 2_500, 5_000)
+            .setBufferDurationsMs(MIN_BUFFER_MS, MAX_BUFFER_MS, START_BUFFER_MS, REBUFFER_MS)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -73,6 +76,18 @@ class PlayerFactory(
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
-            .apply { setPlaybackSpeed(preferences.playbackSpeed) }
+            .apply {
+                setPlaybackSpeed(preferences.playbackSpeed)
+                // Seek to the nearest keyframe: much faster than decoding up to the exact frame,
+                // especially for HEVC with long keyframe intervals.
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            }
+    }
+
+    companion object {
+        const val MIN_BUFFER_MS = 20_000
+        const val MAX_BUFFER_MS = 60_000
+        const val START_BUFFER_MS = 1_500
+        const val REBUFFER_MS = 3_000
     }
 }

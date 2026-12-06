@@ -200,21 +200,17 @@ impl MovieBoxCore {
     }
 
     /// Where to resume `target`, if it was left part-way through.
+    ///
+    /// Prefers the entry for exactly this title (provider + id + kind, and season/episode for
+    /// series). Only when there is none does it fall back to a same-name entry (e.g. another
+    /// language variant of the title), and then to the most recently watched one. Upstream's
+    /// `get_item` returns the *oldest* entry whose cleaned title matches, which can resume an
+    /// old position after a newer one was saved under a different id.
     pub fn resume_position(&self, target: WatchTarget) -> Option<u64> {
-        let key = target.provider.kind().cache_key();
         let history = self.history.lock().unwrap_or_else(|p| p.into_inner());
-        let item = history.get_item(
-            key,
-            &target.id,
-            target.season as usize,
-            target.episode as usize,
-            Some(&target.title),
-        )?;
-        let same_episode = item.stype == 1
-            || (item.season == target.season as usize && item.episode == target.episode as usize);
+        let item = resume_candidate(&history.recent, &target)?;
         let finished = is_completed(item.progress_seconds, item.duration_seconds, item.completed);
-        (same_episode && !finished && item.progress_seconds >= MIN_RESUME_SECS)
-            .then_some(item.progress_seconds)
+        (!finished && item.progress_seconds >= MIN_RESUME_SECS).then_some(item.progress_seconds)
     }
 
     /// Records that playback started at `position_secs`.
@@ -277,9 +273,172 @@ impl MovieBoxCore {
     }
 }
 
+/// The history entry to resume `target` from; see [`MovieBoxCore::resume_position`].
+fn resume_candidate<'a>(
+    recent: &'a [WatchHistoryItem],
+    target: &WatchTarget,
+) -> Option<&'a WatchHistoryItem> {
+    let provider = target.provider.kind();
+    let stype = target.kind.stype();
+    let same_spot = |i: &WatchHistoryItem| {
+        i.stype == stype
+            && (stype == 1
+                || (i.season == target.season as usize && i.episode == target.episode as usize))
+    };
+    let exact = recent
+        .iter()
+        .filter(|i| ProviderKind::parse(&i.provider) == Some(provider) && i.subject_id == target.id)
+        .filter(|i| same_spot(i))
+        .max_by_key(|i| i.timestamp);
+    exact.or_else(|| {
+        let wanted = moviebox_tui::providers::moviebox::clean_moviebox_title(&target.title);
+        if wanted.trim().is_empty() {
+            return None;
+        }
+        recent
+            .iter()
+            .filter(|i| ProviderKind::parse(&i.provider) == Some(provider))
+            .filter(|i| same_spot(i))
+            .filter(|i| {
+                moviebox_tui::providers::moviebox::clean_moviebox_title(&i.title)
+                    .eq_ignore_ascii_case(wanted)
+            })
+            .max_by_key(|i| i.timestamp)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Continue watching" across three sessions: leave at 30 min, resume, leave at 50 min,
+    /// resume again — the second resume must start at 50 min, not 30.
+    #[test]
+    fn resume_follows_the_latest_progress_across_sessions() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let core = crate::core::MovieBoxCore::new(crate::core::CoreConfig {
+            config_dir: dir.join("c").to_string_lossy().into(),
+            data_dir: dir.join("d").to_string_lossy().into(),
+            cache_dir: dir.join("k").to_string_lossy().into(),
+            file_logging: false,
+        })
+        .unwrap();
+        let target = |season: u32, episode: u32, file: Option<&str>| WatchTarget {
+            provider: ProviderId::MovieBox,
+            id: format!("resume-test-{season}"),
+            title: "Resume Test".into(),
+            kind: if season == 0 {
+                MediaKind::Movie
+            } else {
+                MediaKind::Series
+            },
+            year: Some("2024".into()),
+            poster_url: None,
+            season,
+            episode,
+            stream_filename: file.map(str::to_string),
+        };
+        for (season, episode) in [(0, 0), (1, 2)] {
+            // Session 1: starts at 0, leaves at 30 min (the stream file is known by then).
+            core.record_playback_start(target(season, episode, None), 0);
+            core.record_playback_progress(
+                target(season, episode, Some("a.mp4")),
+                1_800,
+                Some(7_200),
+                false,
+            );
+            assert_eq!(
+                core.resume_position(target(season, episode, None)),
+                Some(1_800)
+            );
+            // Session 2: resumes at 30 min, skips to 50 min, leaves.
+            core.record_playback_start(target(season, episode, None), 1_800);
+            core.record_playback_progress(
+                target(season, episode, Some("a.mp4")),
+                1_810,
+                Some(7_200),
+                false,
+            );
+            core.record_playback_progress(
+                target(season, episode, Some("a.mp4")),
+                3_000,
+                Some(7_200),
+                false,
+            );
+            assert_eq!(
+                core.resume_position(target(season, episode, None)),
+                Some(3_000),
+                "s{season}e{episode}"
+            );
+            // A stale save arriving late must not move it back.
+            core.record_playback_progress(
+                target(season, episode, Some("a.mp4")),
+                1_820,
+                Some(7_200),
+                false,
+            );
+            assert_eq!(
+                core.resume_position(target(season, episode, None)),
+                Some(3_000)
+            );
+        }
+    }
+
+    #[test]
+    fn resume_prefers_this_title_then_the_newest_same_name_entry() {
+        let item =
+            |id: &str, title: &str, stype: i64, progress: u64, timestamp: u64| WatchHistoryItem {
+                provider: "moviebox".into(),
+                subject_id: id.into(),
+                title: title.into(),
+                cover_url: None,
+                stype,
+                release_year: "2024".into(),
+                season: 0,
+                episode: 0,
+                timestamp,
+                duration_seconds: Some(7_200),
+                progress_seconds: progress,
+                completed: false,
+                stream_filename: None,
+            };
+        let target = |id: &str| WatchTarget {
+            provider: ProviderId::MovieBox,
+            id: id.into(),
+            title: "Dune".into(),
+            kind: MediaKind::Movie,
+            year: None,
+            poster_url: None,
+            season: 0,
+            episode: 0,
+            stream_filename: None,
+        };
+        // An older entry for the Hindi variant comes first in the list, as upstream stores it.
+        let recent = vec![
+            item("hindi", "Dune [Hindi]", 1, 1_800, 100),
+            item("original", "Dune", 1, 3_000, 200),
+            item("show", "Dune", 2, 900, 300),
+        ];
+        assert_eq!(
+            resume_candidate(&recent, &target("original"))
+                .unwrap()
+                .progress_seconds,
+            3_000
+        );
+        assert_eq!(
+            resume_candidate(&recent, &target("hindi"))
+                .unwrap()
+                .progress_seconds,
+            1_800
+        );
+        // No entry for this id: the newest same-name *movie* wins, never the series.
+        assert_eq!(
+            resume_candidate(&recent, &target("unknown"))
+                .unwrap()
+                .progress_seconds,
+            3_000
+        );
+    }
 
     #[test]
     fn completion_follows_the_ninety_percent_rule() {
