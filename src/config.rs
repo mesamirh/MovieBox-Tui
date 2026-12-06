@@ -75,6 +75,35 @@ static TEST_SANDBOX_DIR: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyL
 pub fn is_test_environment() -> bool {
     TEST_SANDBOX_DIR.is_some()
 }
+
+/// Explicit storage locations supplied by an embedding front end.
+///
+/// Embedders such as the Android app run in a sandbox without a usable `$HOME` or XDG
+/// variables, and cannot safely mutate the process environment once other threads exist.
+/// Fields left as `None` keep the normal platform discovery.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DirectoryOverrides {
+    pub config_dir: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
+    pub cache_dir: Option<PathBuf>,
+}
+
+static DIRECTORY_OVERRIDES: std::sync::OnceLock<DirectoryOverrides> = std::sync::OnceLock::new();
+
+/// Pins the config/data/cache directories for the rest of the process lifetime.
+///
+/// Call this once, before any other function in this module. Returns `false` (and leaves
+/// the first value in place) if overrides were already installed. The terminal UI never
+/// calls it, so desktop and Termux behaviour is unchanged.
+pub fn set_directory_overrides(overrides: DirectoryOverrides) -> bool {
+    DIRECTORY_OVERRIDES.set(overrides).is_ok()
+}
+
+fn directory_override(select: fn(&DirectoryOverrides) -> &Option<PathBuf>) -> Option<PathBuf> {
+    DIRECTORY_OVERRIDES
+        .get()
+        .and_then(|overrides| select(overrides).clone())
+}
 pub const TERMUX_PREFIX_USR: &str = "/data/data/com.termux/files/usr";
 
 pub fn is_termux_environment() -> bool {
@@ -85,6 +114,9 @@ pub fn is_termux_environment() -> bool {
 }
 
 pub fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = directory_override(|o| &o.config_dir) {
+        return Some(dir);
+    }
     if let Some(sandbox) = TEST_SANDBOX_DIR.as_ref() {
         return Some(sandbox.join("config").join(APP_NAME));
     }
@@ -118,6 +150,9 @@ pub fn config_dir() -> Option<PathBuf> {
 }
 
 pub fn data_dir() -> Option<PathBuf> {
+    if let Some(dir) = directory_override(|o| &o.data_dir) {
+        return Some(dir);
+    }
     if let Some(sandbox) = TEST_SANDBOX_DIR.as_ref() {
         return Some(sandbox.join("data").join(APP_NAME));
     }
@@ -151,6 +186,9 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 pub fn cache_dir() -> PathBuf {
+    if let Some(dir) = directory_override(|o| &o.cache_dir) {
+        return dir;
+    }
     if let Some(sandbox) = TEST_SANDBOX_DIR.as_ref() {
         return sandbox.join("cache").join(APP_NAME);
     }
@@ -337,6 +375,61 @@ pub fn save_addons(addons: &[InstalledAddon]) {
     }
 }
 
+/// Loads the Live TV playlist sources stored in `tv_config.json`: a JSON array of remote
+/// `http(s)` URLs or local file paths. Entries are trimmed and de-duplicated in order; an
+/// unparsable file is rotated to `*.corrupt.<timestamp>` instead of being overwritten.
+pub fn load_tv_playlists() -> Vec<String> {
+    tv_path()
+        .map(|path| load_tv_playlists_from(&path))
+        .unwrap_or_default()
+}
+
+/// Persists the Live TV playlist sources atomically. A missing config directory is created.
+pub fn save_tv_playlists(playlists: &[String]) -> std::io::Result<()> {
+    match tv_path() {
+        Some(path) => save_tv_playlists_to(&path, playlists),
+        None => Ok(()),
+    }
+}
+
+fn load_tv_playlists_from(path: &std::path::Path) -> Vec<String> {
+    if !path.exists() {
+        return Vec::new();
+    }
+    match std::fs::read_to_string(path) {
+        Ok(content) => match serde_json::from_str::<Vec<String>>(&content) {
+            Ok(list) => normalize_tv_playlists(list),
+            Err(e) => {
+                rotate_corrupt_file(path, &format!("tv playlists ({e})"));
+                Vec::new()
+            }
+        },
+        Err(e) => {
+            log::warn!(
+                "failed to read tv playlists from {}: {e}",
+                crate::logging::sanitize_path(path)
+            );
+            Vec::new()
+        }
+    }
+}
+
+fn save_tv_playlists_to(path: &std::path::Path, playlists: &[String]) -> std::io::Result<()> {
+    if let Some(app_dir) = path.parent() {
+        std::fs::create_dir_all(app_dir)?;
+    }
+    let json = serde_json::to_string_pretty(playlists).map_err(std::io::Error::other)?;
+    crate::cache::atomic_write_file(path, json.as_bytes())
+}
+
+fn normalize_tv_playlists(list: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    list.into_iter()
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty() && seen.insert(item.clone()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,5 +443,52 @@ mod tests {
         let json = serde_json::to_string(&config).expect("serialize");
         let deserialized: Config = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(deserialized.active_mode, config.active_mode);
+    }
+
+    #[test]
+    fn tv_playlists_are_trimmed_and_deduplicated_in_order() {
+        let normalized = normalize_tv_playlists(vec![
+            "  https://example.com/a.m3u ".to_string(),
+            String::new(),
+            "/sdcard/local.m3u".to_string(),
+            "https://example.com/a.m3u".to_string(),
+            "   ".to_string(),
+        ]);
+        assert_eq!(
+            normalized,
+            vec![
+                "https://example.com/a.m3u".to_string(),
+                "/sdcard/local.m3u".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn tv_playlists_roundtrip_through_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("nested").join("tv_config.json");
+        assert!(load_tv_playlists_from(&path).is_empty());
+
+        let playlists = vec![
+            "https://example.com/tv.m3u".to_string(),
+            "/tmp/local.m3u".to_string(),
+        ];
+        save_tv_playlists_to(&path, &playlists).expect("save playlists");
+        assert_eq!(load_tv_playlists_from(&path), playlists);
+    }
+
+    #[test]
+    fn corrupt_tv_playlists_are_rotated_not_overwritten() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("tv_config.json");
+        std::fs::write(&path, b"{not json").expect("write corrupt file");
+
+        assert!(load_tv_playlists_from(&path).is_empty());
+        assert!(!path.exists(), "corrupt file should be moved aside");
+        let rotated = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().contains("corrupt"));
+        assert!(rotated, "corrupt file should be preserved for inspection");
     }
 }
