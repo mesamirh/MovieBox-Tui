@@ -22,4 +22,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "MovieBoxTui"
 
-include(":core", ":data")
+include(":core", ":data", ":player")
