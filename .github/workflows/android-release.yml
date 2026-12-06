@@ -216,7 +216,7 @@ jobs:
             echo "_Draft created by the Android Release workflow — edit these notes before publishing._"
             echo
             echo "### Install"
-            echo "Download the APK for your device (most phones: \`arm64-v8a\`) and open it. Installed copies update in place from **Settings → About → Check for updates**; never uninstall first, that deletes your library."
+            echo "Download the APK for your device (most phones: \`arm64-v8a\`) and open it. Installed copies update in place from **Settings → About → Check now**; never uninstall first, that deletes your library."
             echo
             echo "### Verify"
             echo "\`sha256sum -c SHA256SUMS\` — release certificate SHA-256: \`${{ steps.verify.outputs.cert }}\`"

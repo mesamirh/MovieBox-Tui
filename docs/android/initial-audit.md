@@ -263,3 +263,19 @@ Live probing of the shared engine from the same host (tool:
 6. **Upstream synchronisation** is automated by a workflow that merges `upstream/main` into a
    dated `sync/upstream-YYYYMMDD` branch, classifies the changed files, and runs the Rust and
    Android gates before anything reaches the integration branch.
+
+---
+
+## 11. Outcome of the blockers (updated after implementation)
+
+| Blocker | Resolution |
+| --- | --- |
+| 6.1 Directory resolution | `config::set_directory_overrides()` (consulted before env vars; unused by the TUI) |
+| 6.2 StreamRelay process model | `proxy::StreamRelay` runs in-process with a shutdown handle; the sidecar keeps working for desktop players |
+| 6.3 Stream resolution in the TUI | Typed `service::episode_streams_typed` / `resolve_playback` used by the adapter |
+| 6.4 DASH downloads | The adapter downloads DASH segments itself (resumable) and muxes a seekable fragmented MP4 with a `sidx` index — no ffmpeg or desktop binary. Validated on a real 58-minute title with `ffprobe` and seeks at 0/30/58 minutes |
+| 6.5 Home feed sections | `providers::moviebox::adapt::moviebox_homepage_json_to_sections` + `service::homepage_sections` |
+| 6.6 TV playlist persistence | `config::load_tv_playlists` / `save_tv_playlists`, used by both front ends |
+
+See [Architecture](architecture.md) for the full list of shared-code changes and
+[Testing](testing.md) for what has been verified.
