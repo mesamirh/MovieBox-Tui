@@ -222,6 +222,179 @@ pub fn moviebox_homepage_json_to_catalog(
     (items, metrics_map)
 }
 
+/// How a MovieBox home-feed group is meant to be presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum HomepageSectionKind {
+    /// Featured carousel (`BANNER`); entries usually carry a wide backdrop image.
+    Featured,
+    /// One category of a ranked list (`RANKING_LIST*`), e.g. "Anime" in "Trending TV Series".
+    Ranking,
+    /// Titles announced but not playable yet (`APPOINTMENT_LIST`).
+    Upcoming,
+    /// Any other row of titles (`SUBJECTS_MOVIE`, `CUSTOM`, ...).
+    Row,
+}
+
+/// A title inside a home-feed section, with the presentation hints MovieBox provides.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HomepageEntry {
+    pub item: CatalogItem,
+    pub backdrop_url: Option<String>,
+    pub genre: Option<String>,
+    pub rating: Option<String>,
+    pub has_resource: Option<bool>,
+}
+
+/// A titled group of the MovieBox home feed.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HomepageSection {
+    pub title: String,
+    /// Parent group title for ranking categories (e.g. "Trending TV Series").
+    pub group_title: Option<String>,
+    pub kind: HomepageSectionKind,
+    pub entries: Vec<HomepageEntry>,
+}
+
+/// Groups the home feed into titled sections, keeping the order MovieBox returns.
+///
+/// Unlike [`moviebox_homepage_json_to_catalog`], which flattens and de-duplicates the feed
+/// for list browsing, this keeps group titles, expands ranking lists into one section per
+/// category, and only keeps movie (`subjectType` 1) and series (2) entries so rows never
+/// contain people or non-video items. Empty groups are dropped.
+pub fn moviebox_homepage_json_to_sections(payload: &serde_json::Value) -> Vec<HomepageSection> {
+    let groups = payload
+        .get("items")
+        .and_then(|i| i.as_array())
+        .or_else(|| payload.as_array());
+    let Some(groups) = groups else {
+        return Vec::new();
+    };
+
+    let mut sections = Vec::new();
+    for group in groups {
+        let group_type = group.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        let group_title = homepage_title(group.get("title"));
+
+        if group_type.starts_with("RANKING_LIST") {
+            let categories = group
+                .get("rankingListData")
+                .and_then(|r| r.get("items"))
+                .and_then(|i| i.as_array());
+            for category in categories.into_iter().flatten() {
+                let subjects = category
+                    .get("subjects")
+                    .and_then(|s| s.as_array())
+                    .map(|arr| arr.iter().map(|s| (s, None)).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                push_homepage_section(
+                    &mut sections,
+                    homepage_title(category.get("title")).or_else(|| group_title.clone()),
+                    group_title.clone(),
+                    HomepageSectionKind::Ranking,
+                    subjects,
+                );
+            }
+            continue;
+        }
+
+        let mut subjects: Vec<(&serde_json::Value, Option<&serde_json::Value>)> = Vec::new();
+        if let Some(banners) = group
+            .get("banner")
+            .and_then(|b| b.get("banners"))
+            .and_then(|b| b.as_array())
+        {
+            for banner in banners {
+                if let Some(subject) = banner.get("subject") {
+                    subjects.push((subject, banner.get("image")));
+                }
+            }
+        }
+        if let Some(custom) = group
+            .get("customData")
+            .and_then(|c| c.get("items"))
+            .and_then(|i| i.as_array())
+        {
+            for entry in custom {
+                if let Some(subject) = entry.get("subject") {
+                    subjects.push((subject, None));
+                }
+            }
+        }
+        if let Some(list) = group.get("subjects").and_then(|s| s.as_array()) {
+            subjects.extend(list.iter().map(|s| (s, None)));
+        }
+
+        let kind = match group_type {
+            "BANNER" => HomepageSectionKind::Featured,
+            "APPOINTMENT_LIST" => HomepageSectionKind::Upcoming,
+            _ => HomepageSectionKind::Row,
+        };
+        push_homepage_section(&mut sections, group_title, None, kind, subjects);
+    }
+    sections
+}
+
+fn homepage_title(value: Option<&serde_json::Value>) -> Option<String> {
+    value
+        .and_then(|v| v.as_str())
+        .map(crate::providers::models::clean_stream_text)
+        .filter(|t| !t.is_empty())
+}
+
+fn push_homepage_section(
+    sections: &mut Vec<HomepageSection>,
+    title: Option<String>,
+    group_title: Option<String>,
+    kind: HomepageSectionKind,
+    subjects: Vec<(&serde_json::Value, Option<&serde_json::Value>)>,
+) {
+    let mut seen = std::collections::HashSet::new();
+    let entries: Vec<HomepageEntry> = subjects
+        .into_iter()
+        .filter(|(subject, _)| {
+            matches!(
+                subject.get("subjectType").and_then(|t| t.as_i64()),
+                Some(1) | Some(2)
+            )
+        })
+        .filter_map(|(subject, image)| {
+            let item = moviebox_subject_json_to_catalog_item(subject)?;
+            if !seen.insert(item.id.value.clone()) {
+                return None;
+            }
+            let text = |key: &str| {
+                subject
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            };
+            Some(HomepageEntry {
+                backdrop_url: image
+                    .and_then(|img| img.get("url"))
+                    .and_then(|u| u.as_str())
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_string),
+                genre: text("genre"),
+                rating: text("imdbRatingValue").or_else(|| text("imdbRate")),
+                has_resource: subject.get("hasResource").and_then(|v| v.as_bool()),
+                item,
+            })
+        })
+        .collect();
+    if let Some(title) = title
+        && !entries.is_empty()
+    {
+        sections.push(HomepageSection {
+            title,
+            group_title,
+            kind,
+            entries,
+        });
+    }
+}
+
 pub fn moviebox_suggest_json_to_strings(payload: &serde_json::Value) -> Vec<String> {
     let items = moviebox_search_json_to_catalog(payload);
     items.into_iter().map(|item| item.title).collect()
@@ -945,6 +1118,129 @@ pub fn moviebox_resource_json_to_releases(payload: &serde_json::Value) -> Vec<Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn homepage_sections_fixture() -> serde_json::Value {
+        serde_json::json!({
+            "items": [
+                {
+                    "type": "BANNER",
+                    "title": "IN Banner",
+                    "banner": { "banners": [
+                        {
+                            "image": { "url": "https://img.example/wide-1.webp" },
+                            "subject": { "subjectId": "101", "subjectType": 1, "title": "Feature One",
+                                         "genre": "Action, Drama", "cover": { "url": "https://img.example/p1.jpg" } }
+                        },
+                        {
+                            "image": { "url": "" },
+                            "subject": { "subjectId": "102", "subjectType": 2, "title": "Feature Two" }
+                        }
+                    ]}
+                },
+                { "type": "SPORT_LIVE", "title": "Football Live", "subjects": [] },
+                {
+                    "type": "RANKING_LIST_MULTI_TAB",
+                    "title": "Trending TV Series",
+                    "rankingListData": { "items": [
+                        { "title": "Top Series", "subjects": [
+                            { "subjectId": "201", "subjectType": 2, "title": "Series A", "imdbRatingValue": "8.1", "hasResource": true }
+                        ]},
+                        { "title": "Anime", "subjects": [
+                            { "subjectId": "202", "subjectType": 2, "title": "Anime A" },
+                            { "subjectId": "202", "subjectType": 2, "title": "Anime A duplicate" }
+                        ]},
+                        { "title": "Empty", "subjects": [] }
+                    ]}
+                },
+                {
+                    "type": "SUBJECTS_MOVIE",
+                    "title": "\u{1F525}Trending Now",
+                    "subjects": [
+                        { "subjectId": "301", "subjectType": 1, "title": "Movie A" },
+                        { "subjectId": "302", "subjectType": 7, "title": "Short drama" }
+                    ]
+                },
+                {
+                    "type": "CUSTOM",
+                    "title": "Indian Stars",
+                    "customData": { "items": [ { "subject": { "subjectId": "901", "title": "An Actor" } } ] }
+                },
+                {
+                    "type": "APPOINTMENT_LIST",
+                    "title": "Coming Soon",
+                    "subjects": [ { "subjectId": "401", "subjectType": 2, "title": "Upcoming", "hasResource": false } ]
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn homepage_sections_keep_titles_order_and_kinds() {
+        let sections = moviebox_homepage_json_to_sections(&homepage_sections_fixture());
+        let titles: Vec<&str> = sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "IN Banner",
+                "Top Series",
+                "Anime",
+                "Trending Now",
+                "Coming Soon"
+            ]
+        );
+        assert_eq!(sections[0].kind, HomepageSectionKind::Featured);
+        assert_eq!(sections[1].kind, HomepageSectionKind::Ranking);
+        assert_eq!(
+            sections[1].group_title.as_deref(),
+            Some("Trending TV Series")
+        );
+        assert_eq!(sections[3].kind, HomepageSectionKind::Row);
+        assert_eq!(sections[4].kind, HomepageSectionKind::Upcoming);
+    }
+
+    #[test]
+    fn homepage_sections_carry_presentation_hints_and_filter_non_titles() {
+        let sections = moviebox_homepage_json_to_sections(&homepage_sections_fixture());
+        let featured = &sections[0].entries;
+        assert_eq!(featured.len(), 2);
+        assert_eq!(
+            featured[0].backdrop_url.as_deref(),
+            Some("https://img.example/wide-1.webp")
+        );
+        assert_eq!(featured[0].genre.as_deref(), Some("Action, Drama"));
+        assert_eq!(
+            featured[1].backdrop_url, None,
+            "empty image urls are dropped"
+        );
+        assert_eq!(featured[1].item.media_type, MediaType::Series);
+
+        let top = &sections[1].entries[0];
+        assert_eq!(top.rating.as_deref(), Some("8.1"));
+        assert_eq!(top.has_resource, Some(true));
+
+        assert_eq!(sections[2].entries.len(), 1, "duplicates are removed");
+        assert_eq!(
+            sections[3].entries.len(),
+            1,
+            "non movie/series subjects are skipped"
+        );
+        assert!(
+            !sections.iter().any(|s| s.title == "Indian Stars"),
+            "groups without playable titles are dropped"
+        );
+    }
+
+    #[test]
+    fn homepage_sections_tolerate_unexpected_payloads() {
+        assert!(moviebox_homepage_json_to_sections(&serde_json::json!({})).is_empty());
+        assert!(moviebox_homepage_json_to_sections(&serde_json::json!({"items": "x"})).is_empty());
+        assert!(
+            moviebox_homepage_json_to_sections(
+                &serde_json::json!({"items": [{"type": "RANKING_LIST", "rankingListData": 5}]})
+            )
+            .is_empty()
+        );
+    }
     use serde_json::json;
 
     #[test]

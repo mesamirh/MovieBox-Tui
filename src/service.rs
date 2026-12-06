@@ -6,7 +6,11 @@ use crate::providers::Provider;
 use crate::providers::bdix::circleftp::CircleFtpClient;
 use crate::providers::bdix::dhakaflix::client::DhakaFlixClient;
 use crate::providers::fourkhdhub::FourKHdHubClient;
-use crate::providers::models::{CatalogItem, MediaDetails, ProviderError, ProviderKind};
+use crate::providers::models::{
+    CatalogItem, MediaDetails, PlaybackSource, ProviderError, ProviderKind, Release,
+    ResolutionIntent,
+};
+use crate::providers::moviebox::adapt::HomepageSection;
 use crate::providers::moviebox::client::MovieBoxClient;
 
 #[derive(Clone)]
@@ -178,6 +182,120 @@ impl MovieBoxService {
             .await
             .map_err(|e| e.to_string())?;
         Ok(crate::providers::moviebox::adapt::moviebox_homepage_json_to_catalog(&payload))
+    }
+
+    /// Home feed grouped into titled sections (see
+    /// [`crate::providers::moviebox::adapt::moviebox_homepage_json_to_sections`]).
+    pub async fn homepage_sections(
+        &self,
+        tab_id: &str,
+        page: usize,
+    ) -> Result<Vec<HomepageSection>, String> {
+        let payload = self
+            .client
+            .get_homepage(tab_id, page)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(crate::providers::moviebox::adapt::moviebox_homepage_json_to_sections(&payload))
+    }
+
+    /// Lists the releases a provider offers for a movie (`season = episode = 0`) or an
+    /// episode.
+    ///
+    /// Headless counterpart of the provider dispatch in the TUI's episode-stream request
+    /// handler, for front ends that do not run the TUI. Addon streams are aggregated across
+    /// the enabled addons in `addons_config.json`; torrent-only addons are skipped.
+    pub async fn episode_streams_typed(
+        &self,
+        provider: ProviderKind,
+        subject_id: &str,
+        season: usize,
+        episode: usize,
+    ) -> Result<Vec<Release>, ProviderError> {
+        use crate::providers::ReleaseProvider;
+        match provider {
+            ProviderKind::MovieBox => {
+                ReleaseProvider::episode_streams(&self.client, subject_id, season, episode).await
+            }
+            ProviderKind::FourKHdHub => {
+                let fourk = self.fourk_client.as_ref().ok_or_else(|| {
+                    ProviderError::Unavailable("4KHDHub is unavailable".to_string())
+                })?;
+                ReleaseProvider::episode_streams(fourk, subject_id, season, episode).await
+            }
+            ProviderKind::Dramachi => {
+                ReleaseProvider::episode_streams(&self.dramachi_client, subject_id, season, episode)
+                    .await
+            }
+            ProviderKind::BdixCircleFtp => {
+                ReleaseProvider::episode_streams(
+                    &self.circleftp_client,
+                    subject_id,
+                    season,
+                    episode,
+                )
+                .await
+            }
+            ProviderKind::BdixDhakaFlix => {
+                ReleaseProvider::episode_streams(
+                    &self.dhakaflix_client,
+                    subject_id,
+                    season,
+                    episode,
+                )
+                .await
+            }
+            ProviderKind::Addons => {
+                let addons = tokio::task::spawn_blocking(crate::config::load_addons)
+                    .await
+                    .unwrap_or_default();
+                let is_series = season > 0 || episode > 0;
+                let (releases, _torrent_only) = crate::providers::addons::aggregate_streams(
+                    &self.addon_client,
+                    &addons,
+                    subject_id,
+                    season,
+                    episode,
+                    is_series,
+                )
+                .await;
+                Ok(releases)
+            }
+        }
+    }
+
+    /// Turns the release a user picked into a concrete [`PlaybackSource`].
+    ///
+    /// Headless counterpart of the TUI's play/download resolution: 4KHDHub mirrors are
+    /// resolved through their file hosts for the given `intent`; every other provider uses
+    /// its first mirror directly, with the release resolution as `max_height` so StreamRelay
+    /// can prune higher DASH tiers.
+    pub async fn resolve_playback(
+        &self,
+        release: &Release,
+        intent: ResolutionIntent,
+    ) -> Result<PlaybackSource, ProviderError> {
+        if release.provider == ProviderKind::FourKHdHub {
+            let fourk = self
+                .fourk_client
+                .as_ref()
+                .ok_or_else(|| ProviderError::Unavailable("4KHDHub is unavailable".to_string()))?;
+            return fourk
+                .resolve_release(release, intent)
+                .await
+                .map_err(ProviderError::from);
+        }
+        let mirror = release.mirrors.first().ok_or_else(|| {
+            ProviderError::Unavailable("no playable mirror for this release".to_string())
+        })?;
+        Ok(PlaybackSource {
+            provider: release.provider,
+            url: mirror.resolver_url.clone(),
+            headers: mirror.headers.clone(),
+            subtitle: None,
+            source_label: mirror.label.clone(),
+            max_height: Some(release.resolution_u64()).filter(|&h| h > 0),
+        })
     }
 
     pub async fn fetch_collection_resolutions(&self, subject_id: &str) -> Result<Vec<u32>, String> {
@@ -624,6 +742,71 @@ mod tests {
         assert!(decoded.height() <= 512);
         assert_eq!(decoded.width(), 512);
         assert_eq!(decoded.height(), 384);
+    }
+
+    fn sample_release(provider: ProviderKind, quality: Option<&str>) -> Release {
+        Release {
+            provider,
+            filename: "Sample.mkv".to_string(),
+            quality: quality.map(str::to_string),
+            codec: None,
+            language: None,
+            size_bytes: None,
+            season: None,
+            episode: None,
+            mirrors: vec![crate::providers::models::SourceMirror {
+                label: "Mirror".to_string(),
+                resolver_url: "https://cdn.example/sample.mkv".to_string(),
+                headers: vec![("Referer".to_string(), "https://cdn.example/".to_string())],
+                direct_file: true,
+            }],
+            resource_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_resolve_playback_uses_first_mirror_and_release_height() {
+        let service = MovieBoxService::new();
+        let source = service
+            .resolve_playback(
+                &sample_release(ProviderKind::Dramachi, Some("720p")),
+                ResolutionIntent::Playback,
+            )
+            .await
+            .expect("direct release resolves");
+        assert_eq!(source.provider, ProviderKind::Dramachi);
+        assert_eq!(source.url, "https://cdn.example/sample.mkv");
+        assert_eq!(source.source_label, "Mirror");
+        assert_eq!(source.max_height, Some(720));
+        assert_eq!(source.headers.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_playback_without_mirrors_is_an_error() {
+        let service = MovieBoxService::new();
+        let mut release = sample_release(ProviderKind::MovieBox, None);
+        release.mirrors.clear();
+        let error = service
+            .resolve_playback(&release, ResolutionIntent::Playback)
+            .await
+            .expect_err("no mirror");
+        assert!(matches!(error, ProviderError::Unavailable(_)));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_playback_fourkhdhub_rejects_invalid_mirror_url() {
+        let service = MovieBoxService::new();
+        if service.fourk_client.is_none() {
+            return;
+        }
+        let mut release = sample_release(ProviderKind::FourKHdHub, Some("1080p"));
+        release.mirrors[0].resolver_url = "not a url".to_string();
+        assert!(
+            service
+                .resolve_playback(&release, ResolutionIntent::Playback)
+                .await
+                .is_err()
+        );
     }
 
     #[test]
