@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "applicationId": "io.github.movieboxtui.android",
+  "versionName": "0.2.0",
+  "versionCode": 2000,
+  "minSdk": 26,
+  "signingCertSha256": [
+    "abababababababababababababababababababababababababababababababab"
+  ],
+  "apks": [
+    {
+      "abi": "arm64-v8a",
+      "name": "MovieBox-Tui-android-0.2.0-arm64-v8a.apk",
+      "sha256": "88b5372524001f2899f88327dcb8a619a33bbadf605d6ca9ffe185379e26b191",
+      "size": 15
+    },
+    {
+      "abi": "x86_64",
+      "name": "MovieBox-Tui-android-0.2.0-x86_64.apk",
+      "sha256": "d2cf4206147f9ede7f3dd250d71c2f6d3e334ebc902fb10a54082d99ec3bd11d",
+      "size": 16
+    }
+  ],
+  "upstream": {
+    "version": "0.1.30",
+    "commit": "b93f4fc25f1beff202f46aa26c5f7900a4cac756",
+    "androidApiVersion": "1.0.0"
+  }
+}

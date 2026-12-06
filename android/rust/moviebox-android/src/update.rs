@@ -440,6 +440,25 @@ mod tests {
         );
     }
 
+    /// The file android/scripts/release_metadata.py produces (its test regenerates it), so the
+    /// release workflow and the updater agree on one format.
+    #[test]
+    fn release_script_output_is_accepted() {
+        let m = metadata(include_str!(
+            "../../../scripts/testdata/android-release.sample.json"
+        ));
+        assert!(validate_metadata(&m, "io.github.movieboxtui.android", 1000, 26).is_ok());
+        assert_eq!(m.version_name, "0.2.0");
+        assert_eq!(
+            m.upstream.as_ref().and_then(|u| u.version.as_deref()),
+            Some("0.1.30")
+        );
+        let arm = pick_apk(&m, "arm64-v8a").unwrap();
+        assert_eq!(arm.name, "MovieBox-Tui-android-0.2.0-arm64-v8a.apk");
+        assert_eq!(arm.size, 15);
+        assert!(pick_apk(&m, "armeabi-v7a").is_none());
+    }
+
     #[test]
     fn apk_selection_falls_back_to_universal() {
         let m = metadata(META);

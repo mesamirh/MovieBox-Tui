@@ -1,0 +1,234 @@
+name: Android Release
+
+# Builds signed APKs and creates a DRAFT GitHub release (tag android-v<versionName>) for a
+# maintainer to review and publish. Nothing is published automatically, and the in-app
+# updater ignores drafts. See docs/android/release-process.md.
+#
+# One-time setup (repository owner):
+#   - Environment "android-release" with required reviewers and these secrets:
+#       ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+#   - Repository variable ANDROID_SIGNING_CERT_SHA256: SHA-256 of the release certificate.
+#     Every release must be signed with it, or installed apps could not update.
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Pre-release (offered only to users on the beta update channel)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: "1.90.0"
+  NDK_VERSION: "29.0.14206865"
+  CARGO_NDK_VERSION: "4.1.2"
+  BUILD_TOOLS: "36.0.0"
+  APPLICATION_ID: io.github.movieboxtui.android
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^versionName=//p' android/version.properties)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::android/version.properties has an invalid versionName: '$version'"; exit 1
+          fi
+          tag="android-v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::Release $tag already exists. Bump versionName in android/version.properties."; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: Android CI
+    needs: prepare
+    uses: ./.github/workflows/android-build.yml
+
+  build:
+    name: Build ${{ matrix.abi }}
+    needs: [prepare, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - abi: arm64-v8a
+            rust-target: aarch64-linux-android
+          - abi: armeabi-v7a
+            rust-target: armv7-linux-androideabi
+          - abi: x86_64
+            rust-target: x86_64-linux-android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.rust-target }}
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+      - uses: android-actions/setup-android@v4
+      - name: Install SDK platform, build tools and NDK
+        run: sdkmanager --install "platforms;android-37.2" "build-tools;${BUILD_TOOLS}" "ndk;${NDK_VERSION}" > /dev/null
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+      - name: Build the unsigned release APK (Rust release profile, R8)
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleRelease -Pmoviebox.abis=${{ matrix.abi }} -Pmoviebox.rustProfile=release
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk \
+            "dist/MovieBox-Tui-android-${{ needs.prepare.outputs.version }}-${{ matrix.abi }}.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-${{ matrix.abi }}
+          path: dist/*.apk
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    name: Sign and create draft release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: android-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: unsigned-*
+          merge-multiple: true
+          path: unsigned
+      - uses: android-actions/setup-android@v4
+      - name: Install build tools
+        run: sdkmanager --install "build-tools;${BUILD_TOOLS}" > /dev/null
+      - name: Sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Release signing secrets are not configured on the android-release environment."; exit 1
+          fi
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          keystore="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$keystore"' EXIT
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$keystore"
+          mkdir -p dist
+          for apk in unsigned/*.apk; do
+            aligned="$RUNNER_TEMP/$(basename "$apk")"
+            "$tools/zipalign" -f -P 16 4 "$apk" "$aligned"
+            "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:KS_PASS --key-pass env:KEY_PASS \
+              --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
+              --out "dist/$(basename "$apk")" "$aligned"
+          done
+      - name: Verify signer, package identity and version
+        id: verify
+        env:
+          EXPECTED_CERT: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          expected=$(printf '%s' "$EXPECTED_CERT" | tr -d ':' | tr 'A-F' 'a-f')
+          if ! [[ "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Set the ANDROID_SIGNING_CERT_SHA256 repository variable to the release certificate SHA-256."; exit 1
+          fi
+          codes=""
+          for apk in dist/*.apk; do
+            "$tools/zipalign" -c -P 16 4 "$apk"
+            certs=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')
+            if [ "$certs" != "$expected" ]; then
+              echo "::error::$apk is signed with '$certs', expected $expected (signing-key continuity)."; exit 1
+            fi
+            badging=$("$tools/aapt2" dump badging "$apk")
+            package=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badging")
+            name=$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" <<< "$badging")
+            code=$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" <<< "$badging")
+            min_sdk=$(sed -n "s/^minSdkVersion:'\([0-9]*\)'.*/\1/p" <<< "$badging")
+            [ "$package" = "$APPLICATION_ID" ] || { echo "::error::$apk has package $package"; exit 1; }
+            [ "$name" = "$VERSION" ] || { echo "::error::$apk has versionName $name"; exit 1; }
+            codes="$codes $code"
+            echo "$(basename "$apk"): $package $name ($code), minSdk $min_sdk, signer $certs"
+          done
+          [ "$(tr ' ' '\n' <<< "$codes" | sed '/^$/d' | sort -u | wc -l)" = 1 ] || { echo "::error::versionCode differs between APKs"; exit 1; }
+          echo "cert=$expected" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "min_sdk=$min_sdk" >> "$GITHUB_OUTPUT"
+      - name: Release metadata and checksums
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          args=()
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            args+=(--apk "$abi=dist/MovieBox-Tui-android-$VERSION-$abi.apk")
+          done
+          python3 android/scripts/release_metadata.py \
+            --application-id "$APPLICATION_ID" --version-name "$VERSION" \
+            --version-code "${{ steps.verify.outputs.code }}" --min-sdk "${{ steps.verify.outputs.min_sdk }}" \
+            --cert-sha256 "${{ steps.verify.outputs.cert }}" \
+            --upstream-version-file android/upstream-version.json \
+            "${args[@]}" --out-dir dist
+          cat dist/SHA256SUMS
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          upstream=$(python3 -c "import json; d=json.load(open('android/upstream-version.json')); print(d['upstreamVersion'], d['upstreamCommit'][:12])")
+          {
+            echo "MovieBox-Tui for Android $VERSION (based on MovieBox-Tui ${upstream% *}, commit ${upstream#* })."
+            echo
+            echo "_Draft created by the Android Release workflow — edit these notes before publishing._"
+            echo
+            echo "### Install"
+            echo "Download the APK for your device (most phones: \`arm64-v8a\`) and open it. Installed copies update in place from **Settings → About → Check for updates**; never uninstall first, that deletes your library."
+            echo
+            echo "### Verify"
+            echo "\`sha256sum -c SHA256SUMS\` — release certificate SHA-256: \`${{ steps.verify.outputs.cert }}\`"
+          } > notes.md
+          flags=(--draft --target "$GITHUB_SHA" --title "MovieBox-Tui for Android $VERSION" --notes-file notes.md)
+          [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
+          gh release create "$TAG" dist/*.apk dist/android-release.json dist/SHA256SUMS "${flags[@]}"
+          {
+            echo "### Draft release $TAG created"
+            echo
+            echo "Review it on the Releases page and publish it when ready. Assets:"
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

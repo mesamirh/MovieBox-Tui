@@ -1,0 +1,153 @@
+name: Android Build
+
+# Builds and tests the native Android app (android/) and its Rust adapter. Runs only when
+# Android code or the shared Rust core changes; the desktop CI in ci.yml is unaffected.
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/android-build.yml"
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/android-build.yml"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Not github.workflow: when called from android-release.yml it would match the caller's group.
+  group: android-build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST_TOOLCHAIN: "1.90.0"
+  NDK_VERSION: "29.0.14206865"
+  CARGO_NDK_VERSION: "4.1.2"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-adapter:
+    name: Rust adapter
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: android/rust
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/rust -> target
+          prefix-key: android-rust
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked --features moviebox-ftp/mock-server -- -D warnings
+      - name: Unit and mock-server tests
+        run: cargo test --workspace --locked --features moviebox-ftp/mock-server
+      - name: Sync-report script tests
+        working-directory: .
+        run: python3 -m unittest discover -s android/scripts -p "test_*.py"
+
+  ftp-interop:
+    name: FTP/FTPS against a real server
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/rust -> target
+          prefix-key: android-rust-ftp
+      - name: Install the test server and ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python3 -m venv "$RUNNER_TEMP/ftp-venv"
+          "$RUNNER_TEMP/ftp-venv/bin/pip" install -q "pyftpdlib==2.2.0" "pyopenssl==24.2.1" "cryptography==43.0.3"
+      - name: Build the probe
+        working-directory: android/rust
+        run: cargo build --locked -p moviebox-android --example ftp_probe
+      - name: Run pyftpdlib (loopback only) and the probe
+        run: |
+          root="$RUNNER_TEMP/ftp/root"
+          "$RUNNER_TEMP/ftp-venv/bin/python" android/scripts/ftp-test-server.py "$root" --big-mb 256 > "$RUNNER_TEMP/ftp-server.log" 2>&1 &
+          for _ in $(seq 1 120); do grep -q READY "$RUNNER_TEMP/ftp-server.log" && break; sleep 1; done
+          grep -q READY "$RUNNER_TEMP/ftp-server.log" || { cat "$RUNNER_TEMP/ftp-server.log"; exit 1; }
+          android/rust/target/debug/examples/ftp_probe 2121 2122 "$root" "$RUNNER_TEMP/ftp/work"
+      - name: Server log
+        if: failure()
+        run: tail -200 "$RUNNER_TEMP/ftp-server.log"
+
+  android:
+    name: Android app (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/rust -> target
+          prefix-key: android-app
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+      - uses: android-actions/setup-android@v4
+      - name: Install SDK platform, build tools and NDK
+        run: sdkmanager --install "platforms;android-37.2" "build-tools;36.0.0" "ndk;${NDK_VERSION}" > /dev/null
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Unit tests (JVM + Robolectric; :core loads the real adapter via JNA)
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Build debug APK and the release configuration (unsigned, R8)
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug assembleRelease -Pmoviebox.abis=arm64-v8a
+      - name: Check native library alignment (16 KB pages)
+        run: |
+          apk=$(ls android/app/build/outputs/apk/debug/*.apk | head -1)
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
+          tmp=$(mktemp -d); unzip -q "$apk" 'lib/*' -d "$tmp"
+          readelf="$ANDROID_HOME/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for so in "$tmp"/lib/*/*.so; do
+            align=$("$readelf" -lW "$so" | awk '/LOAD/{print $NF}' | sort -u | head -1)
+            echo "$(basename "$so"): $align"
+            [ "$((align))" -ge 16384 ] || { echo "::error::$so is not 16 KB aligned"; exit 1; }
+          done
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: moviebox-android-debug-arm64-v8a
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-test-reports
+          path: android/*/build/reports/tests/
+          retention-days: 7
