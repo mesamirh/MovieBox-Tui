@@ -32,7 +32,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.navigation.NavDestination.Companion.hasRoute
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -50,6 +49,7 @@ import io.github.movieboxtui.android.navigation.LiveTvRoute
 import io.github.movieboxtui.android.navigation.NetworkSettingsRoute
 import io.github.movieboxtui.android.navigation.SearchRoute
 import io.github.movieboxtui.android.navigation.SettingsRoute
+import io.github.movieboxtui.android.navigation.navigateToTab
 import io.github.movieboxtui.android.ui.details.DetailsScreen
 import io.github.movieboxtui.android.ui.downloads.DownloadsScreen
 import io.github.movieboxtui.android.ui.home.HomeScreen
@@ -129,13 +129,7 @@ fun AppRoot() {
                     tabs.forEach { tab ->
                         NavigationBarItem(
                             selected = destination?.hasRoute(tab.route::class) == true,
-                            onClick = {
-                                nav.navigate(tab.route) {
-                                    popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { nav.navigateToTab(tab.route) },
                             icon = { Icon(tab.icon, contentDescription = tab.label) },
                             label = { Text(tab.label) },
                         )
@@ -148,9 +142,9 @@ fun AppRoot() {
             composable<HomeRoute> {
                 HomeScreen(
                     onOpen = { nav.navigate(it) },
-                    onSearch = { nav.navigate(SearchRoute) },
+                    onSearch = { nav.navigateToTab(SearchRoute) },
                     onSettings = { nav.navigate(SettingsRoute) },
-                    onLiveTv = { nav.navigate(LiveTvRoute) },
+                    onLiveTv = { nav.navigateToTab(LiveTvRoute) },
                 )
             }
             composable<SearchRoute> { SearchScreen(onOpen = { nav.navigate(it) }, onFtpBrowse = { nav.navigate(it) }) }
