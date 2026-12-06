@@ -157,9 +157,18 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             siblingIds = emptyList(),
         )
 
-        fun ftpDestination(root: File, serverLabel: String, remotePath: String): File {
-            val safe = { s: String -> s.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim(' ', '.').take(120).ifBlank { "file" } }
-            return File(File(File(root, "FTP"), safe(serverLabel)), safe(remotePath.substringAfterLast('/')))
+        fun ftpDestination(root: File, serverLabel: String, remotePath: String): File =
+            File(File(File(root, "FTP"), safeSegment(serverLabel)), safeSegment(remotePath.substringAfterLast('/')))
+
+        private const val MAX_NAME = 120
+
+        /** One path segment from server-supplied text: no separators, no dot-only names, extension kept. */
+        private fun safeSegment(text: String): String {
+            val cleaned = text.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim(' ', '.')
+            if (cleaned.isEmpty()) return "file"
+            if (cleaned.length <= MAX_NAME) return cleaned
+            val ext = cleaned.substringAfterLast('.', "").takeIf { it.isNotEmpty() && it.length <= 10 }?.let { ".$it" }.orEmpty()
+            return cleaned.take(MAX_NAME - ext.length).trimEnd(' ', '.') + ext
         }
     }
 }

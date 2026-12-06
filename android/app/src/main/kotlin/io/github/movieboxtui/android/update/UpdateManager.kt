@@ -31,6 +31,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface UpdateState {
     data object Idle : UpdateState
@@ -61,11 +62,23 @@ class UpdateManager(
 
     private fun source(beta: Boolean) = AppUpdateSource(BuildConfig.UPDATE_OWNER, BuildConfig.UPDATE_REPO, BuildConfig.UPDATE_TAG_PREFIX, beta)
 
+    private val autoChecked = AtomicBoolean(false)
+    private val _prompt = MutableStateFlow<AppRelease?>(null)
+
+    /** A release found by the automatic check that the user has not responded to yet. */
+    val prompt: StateFlow<AppRelease?> = _prompt.asStateFlow()
+
+    /** At most once per process and once a day, and only when the user left it enabled. */
     suspend fun maybeAutoCheck() {
-        if (!enabled) return
+        if (!enabled || !autoChecked.compareAndSet(false, true)) return
         val s = settings.current()
         if (!s.autoCheckUpdates || System.currentTimeMillis() - s.lastUpdateCheckMillis < DAY_MS) return
         check(manual = false)
+        (_state.value as? UpdateState.Available)?.let { _prompt.value = it.release }
+    }
+
+    fun dismissPrompt() {
+        _prompt.value = null
     }
 
     suspend fun check(manual: Boolean) {
@@ -95,6 +108,7 @@ class UpdateManager(
 
     suspend fun skip(release: AppRelease) {
         settings.update { it.copy(skippedUpdateVersion = release.versionName) }
+        _prompt.value = null
         _state.value = UpdateState.Idle
     }
 

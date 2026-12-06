@@ -12,7 +12,9 @@ import io.github.movieboxtui.core.ffi.ProviderInfo
 import io.github.movieboxtui.data.repo.FtpServer
 import io.github.movieboxtui.data.repo.attempt
 import io.github.movieboxtui.data.repo.userMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -119,25 +121,22 @@ class SearchViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(query = query, submitted = query, suggestions = emptyList(), results = targets.associate { s -> s.key to SourceResult.Loading }) }
         searchJob = viewModelScope.launch {
             container.searchHistory.record(query)
-            val limit = Semaphore(3)
-            targets.forEach { source ->
-                launch {
-                    val skip = (source as? SearchSource.Provider)?.info?.let { info ->
-                        val reach = when (info.id) {
-                            ProviderId.BDIX_CIRCLE_FTP -> bdixStatus.circleFtp
-                            ProviderId.BDIX_DHAKA_FLIX -> bdixStatus.dhakaFlix
-                            else -> Reachability.REACHABLE
-                        }
-                        reach == Reachability.UNREACHABLE && explicit.isEmpty()
-                    } ?: false
-                    val result = if (skip) {
-                        SourceResult.Skipped("Not reachable on this network (BDIX).")
-                    } else {
-                        limit.withPermit { searchOne(source, query) }
+            searchAll(
+                targets,
+                MAX_CONCURRENT_SOURCES,
+                skip = { source ->
+                    val info = (source as? SearchSource.Provider)?.info ?: return@searchAll null
+                    val reach = when (info.id) {
+                        ProviderId.BDIX_CIRCLE_FTP -> bdixStatus.circleFtp
+                        ProviderId.BDIX_DHAKA_FLIX -> bdixStatus.dhakaFlix
+                        else -> Reachability.REACHABLE
                     }
-                    _state.update { it.copy(results = it.results + (source.key to result)) }
-                }
-            }
+                    // A source the user picked explicitly is always tried.
+                    if (reach == Reachability.UNREACHABLE && explicit.isEmpty()) "Not reachable on this network (BDIX)." else null
+                },
+                search = { source -> searchOne(source, query) },
+                onResult = { source, result -> _state.update { it.copy(results = it.results + (source.key to result)) } },
+            )
         }
     }
 
@@ -156,6 +155,42 @@ class SearchViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     companion object {
+        const val MAX_CONCURRENT_SOURCES = 3
+
+        /**
+         * Searches every source with at most [concurrency] searches in flight and reports each
+         * result as soon as it arrives. A failing source never cancels the others; skipped
+         * sources do not take a slot.
+         */
+        suspend fun <S> searchAll(
+            sources: List<S>,
+            concurrency: Int,
+            skip: (S) -> String?,
+            search: suspend (S) -> SourceResult,
+            onResult: (S, SourceResult) -> Unit,
+        ) = coroutineScope {
+            val limit = Semaphore(concurrency)
+            sources.forEach { source ->
+                launch {
+                    val reason = skip(source)
+                    val result = if (reason != null) {
+                        SourceResult.Skipped(reason)
+                    } else {
+                        limit.withPermit {
+                            try {
+                                search(source)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                SourceResult.Failed(e.userMessage())
+                            }
+                        }
+                    }
+                    onResult(source, result)
+                }
+            }
+        }
+
         /** Title identity used to spot the same title on several providers. */
         fun titleKey(card: MediaCard): String {
             val folded = Normalizer.normalize(card.title.lowercase(), Normalizer.Form.NFD)
