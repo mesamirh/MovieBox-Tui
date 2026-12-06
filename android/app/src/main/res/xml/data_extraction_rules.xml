@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Back up favourites, history and settings; never downloaded media, caches or logs. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="external" path="." />
+        <exclude domain="file" path="moviebox/data/logs" />
+        <exclude domain="file" path="moviebox/backups" />
+        <exclude domain="file" path="playlists" />
+        <exclude domain="file" path="updates" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="external" path="." />
+        <exclude domain="file" path="moviebox/data/logs" />
+        <exclude domain="file" path="updates" />
+    </device-transfer>
+</data-extraction-rules>

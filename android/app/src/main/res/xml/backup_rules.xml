@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="external" path="." />
+    <exclude domain="file" path="moviebox/data/logs" />
+    <exclude domain="file" path="moviebox/backups" />
+    <exclude domain="file" path="playlists" />
+    <exclude domain="file" path="updates" />
+</full-backup-content>

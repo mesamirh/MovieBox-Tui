@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext HTTP is required for: the in-process stream relay and FTP bridge (127.0.0.1),
+  BDIX media servers (plain HTTP on ISP networks) and many user-supplied IPTV playlists.
+  Provider APIs are called from Rust (rustls, not affected by this file). Only the system
+  certificate store is trusted; user-installed CAs are not.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
