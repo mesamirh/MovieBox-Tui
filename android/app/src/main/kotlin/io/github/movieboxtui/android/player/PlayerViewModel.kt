@@ -310,6 +310,28 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
 
     fun consumeMessage() = _ui.update { it.copy(message = null) }
 
+    /**
+     * What the current stream really is, as the provider serves it to this device (manifest
+     * type, length, periods, servers). Shown in the player and written to the log file.
+     */
+    suspend fun streamInfo(): Result<List<String>> {
+        val stream = _ui.value.currentStream
+        val header = listOfNotNull(
+            "Title: ${request.title}${request.subtitle?.let { " · $it" } ?: ""}",
+            "App: ${io.github.movieboxtui.android.BuildConfig.VERSION_NAME}",
+        )
+        if (stream == null) {
+            val what = when (request.kind) {
+                PlaybackRequest.Kind.LOCAL -> "Downloaded file on this device"
+                PlaybackRequest.Kind.FTP -> "File on your FTP server"
+                PlaybackRequest.Kind.URL -> "Live or direct stream"
+                PlaybackRequest.Kind.TITLE -> "Stream not loaded yet"
+            }
+            return Result.success(header + what)
+        }
+        return attempt { container.core.streamInfo(stream.handle) }.map { info -> header + info.lines }
+    }
+
     /** Fit / Stretch / Crop; remembered for the next videos too. */
     fun setVideoFit(fit: VideoFit) {
         _ui.update { it.copy(videoFit = fit) }

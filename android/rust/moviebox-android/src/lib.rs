@@ -17,6 +17,7 @@ mod library;
 mod playback;
 mod registry;
 mod runtime;
+mod stream_info;
 mod tv;
 mod types;
 mod update;
@@ -34,6 +35,7 @@ pub use crate::ftp::{
 };
 pub use crate::library::{FavoriteEntry, HistoryEntry, WatchTarget};
 pub use crate::playback::PlaybackSession;
+pub use crate::stream_info::StreamInfo;
 pub use crate::tv::{EpgProgramme, TvChannel, TvPlaylistContent};
 pub use crate::types::{
     AudioVariant, EpisodeInfo, HomeSection, HomeSectionKind, HttpHeader, MediaCard,

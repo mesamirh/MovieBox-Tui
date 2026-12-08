@@ -1,6 +1,7 @@
 package io.github.movieboxtui.android.player
 
 import android.app.Activity
+import android.content.Intent
 import android.app.PictureInPictureParams
 import android.content.ActivityNotFoundException
 import android.content.res.Configuration
@@ -25,6 +26,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -32,12 +35,14 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.BrightnessMedium
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -48,6 +53,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -56,12 +62,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -82,7 +90,9 @@ import androidx.media3.ui.PlayerView
 import io.github.movieboxtui.android.MovieBoxApplication
 import io.github.movieboxtui.android.ui.theme.MovieBoxTheme
 import io.github.movieboxtui.player.MediaItems
+import io.github.movieboxtui.data.repo.userMessage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import io.github.movieboxtui.data.settings.VideoFit
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -138,6 +148,7 @@ class PlayerActivity : ComponentActivity() {
                     onRetry = { playbackError.value = null; vm.load(vm.request) },
                     onConsumeMessage = vm::consumeMessage,
                     onFit = vm::setVideoFit,
+                    onStreamInfo = vm::streamInfo,
                 )
             }
         }
@@ -279,6 +290,7 @@ private fun PlayerScreen(
     onRetry: () -> Unit,
     onConsumeMessage: () -> Unit,
     onFit: (VideoFit) -> Unit,
+    onStreamInfo: suspend () -> Result<List<String>>,
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
     val context = LocalContext.current
@@ -302,6 +314,8 @@ private fun PlayerScreen(
     val currentPlayer by rememberUpdatedState(player)
     val canSeek by rememberUpdatedState(ui.seekable)
     var qualityMenu by remember { mutableStateOf(false) }
+    var streamInfo by remember { mutableStateOf<StreamInfoState?>(null) }
+    val infoScope = rememberCoroutineScope()
     var subtitleMenu by remember { mutableStateOf(false) }
     LaunchedEffect(ui.message) {
         if (ui.message != null) {
@@ -422,6 +436,15 @@ private fun PlayerScreen(
                         }
                     }
                 }
+                IconButton(onClick = {
+                    streamInfo = StreamInfoState.Loading
+                    infoScope.launch {
+                        streamInfo = onStreamInfo().fold(
+                            { StreamInfoState.Ready(it) },
+                            { StreamInfoState.Failed(it.userMessage()) },
+                        )
+                    }
+                }) { Icon(Icons.Outlined.Info, "Stream info", tint = Color.White) }
                 IconButton(onClick = { changeFit(VideoGestures.nextFit(ui.videoFit)) }) {
                     Icon(Icons.Filled.AspectRatio, "Video size: ${VideoGestures.label(ui.videoFit)}", tint = Color.White)
                 }
@@ -429,6 +452,7 @@ private fun PlayerScreen(
                 IconButton(onClick = onPip) { Icon(Icons.Filled.PictureInPictureAlt, "Picture in picture", tint = Color.White) }
             }
         }
+        streamInfo?.takeIf { !inPip }?.let { state -> StreamInfoDialog(state, onDismiss = { streamInfo = null }) }
         ui.message?.takeIf { !inPip }?.let {
             Text(it, color = Color.White, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp).background(Color.Black.copy(alpha = 0.7f)).padding(10.dp))
         }
@@ -585,4 +609,41 @@ private fun SeekIndicator(feedback: TapSeekGestures.Action.Seek, modifier: Modif
             Text("${feedback.totalMs / 1000} seconds", color = Color.White, style = MaterialTheme.typography.titleMedium)
         }
     }
+}
+
+private sealed interface StreamInfoState {
+    data object Loading : StreamInfoState
+    data class Ready(val lines: List<String>) : StreamInfoState
+    data class Failed(val message: String) : StreamInfoState
+}
+
+/** Stream info with a Share button, for diagnosing streams that look wrong (e.g. stop early). */
+@Composable
+private fun StreamInfoDialog(state: StreamInfoState, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val text = when (state) {
+        StreamInfoState.Loading -> null
+        is StreamInfoState.Ready -> state.lines.joinToString("\n")
+        is StreamInfoState.Failed -> "Could not read the stream: ${state.message}"
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Stream info") },
+        text = {
+            if (text == null) {
+                CircularProgressIndicator()
+            } else {
+                Text(text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.verticalScroll(rememberScrollState()))
+            }
+        },
+        confirmButton = {
+            if (text != null) {
+                TextButton(onClick = {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                    context.startActivity(Intent.createChooser(send, "Share stream info"))
+                }) { Text("Share") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
