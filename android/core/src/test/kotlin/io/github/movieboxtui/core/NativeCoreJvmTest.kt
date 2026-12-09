@@ -43,7 +43,7 @@ class NativeCoreJvmTest {
     @Test
     fun versionInfoIsEmbedded() {
         val info = coreVersionInfo()
-        assertEquals("1.1.0", info.apiVersion)
+        assertEquals("1.2.0", info.apiVersion)
         assertTrue(info.upstreamVersion.isNotBlank())
         assertTrue(info.adapterVersion.isNotBlank())
     }

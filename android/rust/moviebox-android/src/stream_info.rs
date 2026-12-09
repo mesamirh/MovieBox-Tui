@@ -15,6 +15,7 @@ use crate::core::{MovieBoxCore, is_http_url};
 use crate::dash::parse_iso_duration;
 use crate::error::CoreError;
 use crate::runtime::run;
+use crate::samples::{declared_secs, is_sample, runtime_secs};
 use crate::types::StreamFormat;
 
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -29,6 +30,8 @@ pub struct StreamInfo {
     pub total_secs: Option<f64>,
     /// DASH periods (0 for other formats).
     pub periods: u32,
+    /// Only a short sample of the title (MovieBox's 15-minute HD samples).
+    pub sample: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -170,7 +173,7 @@ pub(crate) fn clock(secs: f64) -> String {
     }
 }
 
-fn host_of(url: &str) -> Option<String> {
+pub(crate) fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
@@ -203,7 +206,8 @@ pub(crate) fn summarize_dash_manifest(
     let mut reader = quick_xml::Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut adaptation_kind: Option<&'static str> = None;
-    // Timelines are per track: keep the longest track instead of adding video and audio.
+    // Each `SegmentTimeline` describes one track (a whole adaptation set, or one quality when
+    // every representation has its own): keep the longest instead of adding tracks together.
     let (mut set_secs, mut set_segments, mut set_open) = (0.0f64, 0u64, false);
     let mut timescale = 1u64;
     let mut in_base_url = false;
@@ -233,7 +237,6 @@ pub(crate) fn summarize_dash_manifest(
                             .or_else(|| attr(tag, b"mimeType"))
                             .unwrap_or_default()
                             .to_ascii_lowercase();
-                        (set_secs, set_segments, set_open) = (0.0, 0, false);
                         adaptation_kind = Some(if content.contains("video") {
                             "video"
                         } else if content.contains("audio") {
@@ -283,6 +286,7 @@ pub(crate) fn summarize_dash_manifest(
                             }
                         }
                     }
+                    b"SegmentTimeline" => (set_secs, set_segments, set_open) = (0.0, 0, false),
                     b"S" => {
                         let d = attr(tag, b"d")
                             .and_then(|d| d.parse::<f64>().ok())
@@ -311,7 +315,7 @@ pub(crate) fn summarize_dash_manifest(
             }
             Event::End(tag) => match tag.local_name().as_ref() {
                 b"BaseURL" => in_base_url = false,
-                b"AdaptationSet" => {
+                b"SegmentTimeline" => {
                     if let Some(period) = summary.periods.last_mut()
                         && set_secs > period.timeline_secs
                     {
@@ -319,8 +323,8 @@ pub(crate) fn summarize_dash_manifest(
                         period.timeline_segments = set_segments;
                         period.open_ended_timeline = set_open;
                     }
-                    adaptation_kind = None;
                 }
+                b"AdaptationSet" => adaptation_kind = None,
                 _ => {}
             },
             Event::Eof => break,
@@ -330,7 +334,7 @@ pub(crate) fn summarize_dash_manifest(
     Ok(summary)
 }
 
-async fn fetch_manifest(source: &PlaybackSource) -> Result<String, CoreError> {
+pub(crate) async fn fetch_manifest(source: &PlaybackSource) -> Result<String, CoreError> {
     let client = moviebox_tui::net::http_client_builder()
         .timeout(Duration::from_secs(20))
         .build()
@@ -393,31 +397,70 @@ impl MovieBoxCore {
                     .as_deref()
                     .unwrap_or("unknown quality")
             );
+            let runtime_and_verdict = |total: Option<f64>, runtime: Option<f64>| {
+                let mut lines = Vec::new();
+                if let Some(runtime) = runtime {
+                    lines.push(format!(
+                        "Title runtime (MovieBox details): {}",
+                        clock(runtime)
+                    ));
+                }
+                let sample = is_sample(total, runtime);
+                if sample {
+                    lines.push(
+                        "Verdict: MovieBox sent only a 15-minute sample of this quality. \
+                         The app plays a full-length quality instead."
+                            .to_string(),
+                    );
+                }
+                (lines, sample)
+            };
             let info = match format {
                 StreamFormat::Dash => {
                     let xml = fetch_manifest(&source).await?;
                     let summary = summarize_dash_manifest(&xml, &source.url)?;
+                    let total = summary.total_secs();
+                    let runtime = runtime_secs(&service, stream.provider, &stream.subject_id).await;
+                    let (verdict, sample) = runtime_and_verdict(total, runtime);
                     let mut lines = vec![label];
                     lines.extend(summary.lines());
+                    lines.extend(verdict);
                     StreamInfo {
                         format,
                         lines,
-                        total_secs: summary.total_secs(),
+                        total_secs: total,
                         periods: summary.periods.len() as u32,
+                        sample,
                     }
                 }
-                other => {
+                StreamFormat::Hls => {
+                    let total = declared_secs(&source).await.ok().flatten();
+                    let runtime = runtime_secs(&service, stream.provider, &stream.subject_id).await;
+                    let (verdict, sample) = runtime_and_verdict(total, runtime);
                     let mut lines = vec![
                         label,
-                        format!(
-                            "Format: {}",
-                            if other == StreamFormat::Hls {
-                                "HLS playlist"
-                            } else {
-                                "plain video file"
+                        "Format: HLS playlist".to_string(),
+                        match total {
+                            Some(total) => format!("Length: {}", clock(total)),
+                            None => {
+                                "Length: not declared (live or unreadable playlist)".to_string()
                             }
-                        ),
+                        },
                     ];
+                    if let Some(host) = host_of(&source.url) {
+                        lines.push(format!("Server: {host}"));
+                    }
+                    lines.extend(verdict);
+                    StreamInfo {
+                        format,
+                        lines,
+                        total_secs: total,
+                        periods: 0,
+                        sample,
+                    }
+                }
+                StreamFormat::Progressive => {
+                    let mut lines = vec![label, "Format: plain video file".to_string()];
                     if let Some(size) = stream.release.size_bytes {
                         lines.push(format!("Size: {:.0} MB", size as f64 / 1e6));
                     }
@@ -425,10 +468,11 @@ impl MovieBoxCore {
                         lines.push(format!("Server: {host}"));
                     }
                     StreamInfo {
-                        format: other,
+                        format,
                         lines,
                         total_secs: None,
                         periods: 0,
+                        sample: false,
                     }
                 }
             };
@@ -516,6 +560,30 @@ mod tests {
             s.lines().iter().any(
                 |l| l.contains("video 720p/1× no size") && l.contains("segments cover 1:00:00")
             )
+        );
+    }
+
+    #[test]
+    fn per_quality_timelines_are_not_added_together() {
+        // As MovieBox serves its 15-minute samples: every quality has its own timeline.
+        let xml = r#"<MPD type="static" mediaPresentationDuration="PT15M"><Period id="0" start="PT0.0S">
+            <AdaptationSet contentType="video">
+              <Representation id="0" height="720"><SegmentTemplate timescale="1000"><SegmentTimeline><S d="6000" r="150"/></SegmentTimeline></SegmentTemplate></Representation>
+              <Representation id="1" height="480"><SegmentTemplate timescale="1000"><SegmentTimeline><S d="6000" r="150"/></SegmentTimeline></SegmentTemplate></Representation>
+            </AdaptationSet>
+            <AdaptationSet contentType="audio"><Representation id="2"><SegmentTemplate timescale="1000"><SegmentTimeline><S d="6000" r="150"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet>
+            </Period></MPD>"#;
+        let summary = summarize_dash_manifest(xml, "https://sbcdn7.example.com/dash/x/index.mpd")
+            .expect("parses");
+        let period = &summary.periods[0];
+        assert_eq!(period.timeline_segments, 151);
+        assert_eq!(clock(period.timeline_secs), "15:06");
+        assert_eq!(summary.total_secs(), Some(900.0));
+        assert!(
+            summary
+                .lines()
+                .iter()
+                .any(|l| l.contains("segments cover 15:06") && l.contains("video 720p/480p"))
         );
     }
 

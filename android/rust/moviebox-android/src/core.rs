@@ -236,27 +236,9 @@ impl MovieBoxCore {
         let service = self.service.clone();
         let kind = provider.kind();
         run(async move {
-            if !force_refresh {
-                let cache_id = id.clone();
-                let cached = tokio::task::spawn_blocking(move || {
-                    moviebox_tui::cache::get_provider_details_cache_typed(kind, &cache_id)
-                })
+            cached_details(&service, kind, &id, force_refresh)
                 .await
-                .ok()
-                .flatten();
-                if let Some(details) = cached {
-                    return Ok(MediaDetailsInfo::from_upstream(details));
-                }
-            }
-            let details = service
-                .details_typed(kind, &id)
-                .await
-                .map_err(|e| CoreError::from_provider(e, kind))?;
-            let to_cache = details.clone();
-            tokio::task::spawn_blocking(move || {
-                moviebox_tui::cache::set_provider_details_cache_typed(kind, &id, &to_cache);
-            });
-            Ok(MediaDetailsInfo::from_upstream(details))
+                .map(MediaDetailsInfo::from_upstream)
         })
         .await
     }
@@ -551,6 +533,37 @@ pub(crate) fn redact_error(error: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Title details from the 24-hour cache (unless `force_refresh`), else from the provider; a
+/// fresh answer is cached.
+pub(crate) async fn cached_details(
+    service: &MovieBoxService,
+    kind: ProviderKind,
+    id: &str,
+    force_refresh: bool,
+) -> Result<moviebox_tui::providers::MediaDetails, CoreError> {
+    if !force_refresh {
+        let cache_id = id.to_string();
+        let cached = tokio::task::spawn_blocking(move || {
+            moviebox_tui::cache::get_provider_details_cache_typed(kind, &cache_id)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(details) = cached {
+            return Ok(details);
+        }
+    }
+    let details = service
+        .details_typed(kind, id)
+        .await
+        .map_err(|e| CoreError::from_provider(e, kind))?;
+    let (cache_id, to_cache) = (id.to_string(), details.clone());
+    tokio::task::spawn_blocking(move || {
+        moviebox_tui::cache::set_provider_details_cache_typed(kind, &cache_id, &to_cache);
+    });
+    Ok(details)
 }
 
 pub(crate) fn directory_size(dir: &Path) -> u64 {

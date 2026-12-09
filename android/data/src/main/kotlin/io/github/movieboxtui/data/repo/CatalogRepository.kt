@@ -63,5 +63,19 @@ class CatalogRepository(private val core: MovieBoxCore) {
                 ?: options.firstOrNull { it.height == null }
                 ?: options.minByOrNull { it.height?.toInt() ?: Int.MAX_VALUE }
         }
+
+        /**
+         * Every option, preferred first: [first] (or [pickStream]'s pick), then the qualities
+         * below it (best first, same height in list order), then the ones above it (closest
+         * first). Used to fall back when the preferred stream is only a short sample.
+         */
+        fun preferenceOrder(options: List<StreamOption>, preferredHeight: Int?, first: StreamOption? = null): List<StreamOption> {
+            val head = first ?: pickStream(options, preferredHeight) ?: return emptyList()
+            val limit = head.height?.toInt() ?: 0
+            val rest = options.filter { it.handle != head.handle }
+            val lower = rest.filter { (it.height?.toInt() ?: 0) <= limit }.sortedByDescending { it.height?.toInt() ?: 0 }
+            val higher = rest.filter { (it.height?.toInt() ?: 0) > limit }.sortedBy { it.height?.toInt() ?: 0 }
+            return listOf(head) + lower + higher
+        }
     }
 }

@@ -95,7 +95,12 @@ current network (see [Network Sources](network-sources.md)).
 loopback URL, subtitle tracks and the content type. `PlayerActivity` builds a Media3 `MediaItem`
 (HLS, DASH, progressive), attaches subtitles, applies the saved speed/quality, supports
 picture-in-picture, and records watch progress back to the upstream history store so the TUI and
-the app share the same "continue watching" rules. The player holds one episode at a time;
+the app share the same "continue watching" rules. For some titles MovieBox serves the HD
+(DASH/HLS) qualities as 15-minute samples while the plain-file qualities are complete; before
+playing, the adapter's `findSamples` compares the length each manifest/playlist declares with the
+title runtime from its details (`samples.rs`), and `StreamChoice` then plays the nearest
+full-length quality instead, says so, marks samples in the quality menu, and continues a sample
+the viewer picked in a full-length quality when it ends. Downloads skip samples the same way. The player holds one episode at a time;
 `EpisodeAwarePlayer` makes the previous/next buttons (and media-session commands) open the
 neighbouring episodes, fetching the series' episode list when playback started from "Continue
 watching". Taps go through `TapSeekGestures`: double-tap left/right seeks 10 s and every further

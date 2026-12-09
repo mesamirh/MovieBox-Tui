@@ -429,7 +429,7 @@ private fun PlayerScreen(
                         DropdownMenu(expanded = qualityMenu, onDismissRequest = { qualityMenu = false }) {
                             ui.streams.forEach { option ->
                                 DropdownMenuItem(
-                                    text = { Text(option.label + if (option.handle == ui.currentStream?.handle) "  ✓" else "") },
+                                    text = { Text(StreamChoice.menuLabel(option, ui.samples) + if (option.handle == ui.currentStream?.handle) "  ✓" else "") },
                                     onClick = { qualityMenu = false; onQuality(option) },
                                 )
                             }

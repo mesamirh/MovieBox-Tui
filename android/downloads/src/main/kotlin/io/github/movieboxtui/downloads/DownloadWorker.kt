@@ -88,7 +88,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     errorMessage = null,
                 ),
             )
-            DownloadNotifications.result(applicationContext, id, row.title, "Download complete", null)
+            DownloadNotifications.result(applicationContext, id, row.title, result.note?.let { "Download complete. $it" } ?: "Download complete", null)
             return Result.success()
         } catch (e: CancellationException) {
             throw e

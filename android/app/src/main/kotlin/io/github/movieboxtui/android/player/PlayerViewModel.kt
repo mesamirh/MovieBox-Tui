@@ -7,6 +7,7 @@ import io.github.movieboxtui.android.AppContainer
 import io.github.movieboxtui.core.ffi.CoreException
 import io.github.movieboxtui.core.ffi.MediaKind
 import io.github.movieboxtui.core.ffi.PlaybackSession
+import io.github.movieboxtui.core.ffi.StreamFormat
 import io.github.movieboxtui.core.ffi.StreamOption
 import io.github.movieboxtui.core.ffi.StreamQuery
 import io.github.movieboxtui.core.ffi.SubtitleTrack
@@ -47,6 +48,8 @@ data class PlayerUi(
     val nextEpisode: EpisodeRef? = null,
     val autoPlayNext: Boolean = true,
     val videoFit: VideoFit = VideoFit.FIT,
+    /** Streams known to be only 15-minute samples (see [StreamChoice]). */
+    val samples: Set<String> = emptySet(),
 )
 
 class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequest) : ViewModel() {
@@ -56,6 +59,8 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
     val ui: StateFlow<PlayerUi> = _ui.asStateFlow()
     private var session: PlaybackSession? = null
     private var subtitlePaths = mutableMapOf<String, String>()
+    private val checkedStreams = mutableSetOf<String>()
+    private val knownSamples = mutableSetOf<String>()
 
     init {
         load(request)
@@ -82,6 +87,8 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
         request = next
         replaceSession(null)
         subtitlePaths.clear()
+        checkedStreams.clear()
+        knownSamples.clear()
         _ui.update { PlayerUi(version = it.version) }
         viewModelScope.launch {
             val settings = container.settings.current()
@@ -131,7 +138,7 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
         PlaybackRequest.Kind.URL -> {
             val s = container.catalog.openUrl(request.url ?: error("Missing stream address."))
             replaceSession(s)
-            PlayerUi(spec = spec(s, emptyList(), 0))
+            PlayerUi(spec = spec(s, null, emptyList(), 0))
         }
         PlaybackRequest.Kind.FTP -> {
             val id = request.ftpServerId ?: error("Missing FTP server.")
@@ -139,7 +146,7 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
             val s = container.core.ftpOpenPlayback(config, request.ftpPath ?: error("Missing file."))
             replaceSession(s)
             PlayerUi(
-                spec = spec(s, emptyList(), 0),
+                spec = spec(s, null, emptyList(), 0),
                 seekable = s.isSeekable(),
                 message = if (s.isSeekable()) null else "This server can't seek; playback runs from the start. Download the file to skip around.",
             )
@@ -199,67 +206,106 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
             siblingIds = request.siblingIds,
             forceRefresh = false,
         )
-        var streams = container.catalog.streams(query)
-        var chosen = request.streamHandle?.let { h -> streams.firstOrNull { it.handle == h } }
-            ?: CatalogRepository.pickStream(streams, preferredHeight)
-            ?: throw CoreException.NotFound("No playable stream was found.")
-        // Opening the stream, finding the resume position and fetching subtitles are
+        // Finding the resume position, opening the stream and fetching subtitles are
         // independent: run them together so playback starts sooner.
         val startAt = async { resumeSeconds(resume) }
-        val firstChoice = chosen
+        var streams = container.catalog.streams(query)
+        val wanted = request.streamHandle?.let { h -> streams.firstOrNull { it.handle == h } }
+        var choice = chooseFullLength(streams, preferredHeight, wanted)
+            ?: throw CoreException.NotFound("No playable stream was found.")
+        val firstChoice = choice.stream
         var subtitles = async { loadSubtitles(firstChoice, subtitlesOn, language) }
         val s = try {
-            container.catalog.openPlayback(chosen.handle)
+            container.catalog.openPlayback(choice.stream.handle)
         } catch (e: CoreException.NotFound) {
             streams = container.catalog.streams(query.copy(forceRefresh = true))
-            chosen = CatalogRepository.pickStream(streams, chosen.height?.toInt() ?: preferredHeight) ?: throw e
+            choice = chooseFullLength(streams, choice.stream.height?.toInt() ?: preferredHeight, null) ?: throw e
             subtitles.cancel()
-            val refreshed = chosen
+            val refreshed = choice.stream
             subtitles = async { loadSubtitles(refreshed, subtitlesOn, language) }
-            container.catalog.openPlayback(chosen.handle)
+            container.catalog.openPlayback(refreshed.handle)
         }
         replaceSession(s)
         val start = startAt.await()
         recordStart(start)
         val subs = subtitles.await()
         PlayerUi(
-            spec = spec(s, subs.loaded, start * 1000),
+            spec = spec(s, choice.stream, subs.loaded, start * 1000),
             streams = streams,
-            currentStream = chosen,
+            currentStream = choice.stream,
             subtitles = subs.tracks,
             activeSubtitle = subs.active,
+            samples = choice.samples,
+            message = choice.notice,
         )
+    }
+
+    private data class Choice(val stream: StreamOption, val samples: Set<String>, val notice: String?)
+
+    /**
+     * The preferred stream ([wanted], else the best up to [preferredHeight]) unless it is only a
+     * 15-minute sample; then the nearest full-length quality, with a notice saying so.
+     */
+    private suspend fun chooseFullLength(streams: List<StreamOption>, preferredHeight: Int?, wanted: StreamOption?): Choice? {
+        val order = CatalogRepository.preferenceOrder(streams, preferredHeight, wanted)
+        val first = order.firstOrNull() ?: return null
+        val samples = samplesFor(order)
+        val chosen = StreamChoice.pick(order, samples) ?: return null
+        return Choice(chosen, samples, StreamChoice.notice(first, chosen, samples))
+    }
+
+    /** Checks the DASH options ahead of [order]'s first plain file; returns every sample known. */
+    private suspend fun samplesFor(order: List<StreamOption>): Set<String> {
+        val pending = StreamChoice.toCheck(order, checkedStreams)
+        if (pending.isNotEmpty()) {
+            val found = attempt { container.core.findSamples(pending.map { it.handle }) }.getOrDefault(emptyList())
+            checkedStreams += pending.map { it.handle }
+            knownSamples += found
+        }
+        return knownSamples.toSet()
     }
 
     private suspend fun fetchSubtitle(stream: StreamOption, track: SubtitleTrack): String =
         subtitlePaths[track.url] ?: container.catalog.fetchSubtitle(stream.handle, track).also { subtitlePaths[track.url] = it }
 
-    private fun spec(s: PlaybackSession, subtitles: List<LocalSubtitle>, startMs: Long) = PlaybackSpec(
+    /** What the player loads for session [s]; [stream] is the quality it plays (catalog titles). */
+    private fun spec(s: PlaybackSession, stream: StreamOption?, subtitles: List<LocalSubtitle>, startMs: Long) = PlaybackSpec(
         url = s.url(),
         mimeType = s.mimeType(),
         headers = s.requestHeaders().map { it.name to it.value },
         headerHost = s.headerHost(),
         title = request.title,
-        subtitle = request.subtitle ?: if (request.series && request.episode > 0) {
-            PlaybackRequest.episodeLabel(request.season, request.episode, request.episodes.firstOrNull { it.season == request.season && it.episode == request.episode }?.title)
-        } else {
-            _ui.value.currentStream?.label
-        },
+        subtitle = subtitleLine(request, stream),
         subtitles = subtitles,
         startPositionMs = startMs,
     )
 
     /** Switches to another quality, continuing from [positionMs]. */
-    fun selectStream(option: StreamOption, positionMs: Long) {
+    fun selectStream(option: StreamOption, positionMs: Long, note: String? = null) {
         _ui.update { it.copy(loading = true) }
         viewModelScope.launch {
+            val samples = samplesFor(listOf(option))
+            val message = note ?: if (option.handle in samples) {
+                StreamChoice.pickedSample(option, StreamChoice.continuations(_ui.value.streams, option, samples).firstOrNull())
+            } else {
+                null
+            }
             attempt { container.catalog.openPlayback(option.handle) }
                 .onSuccess { s ->
                     replaceSession(s)
                     val subs = _ui.value.spec?.subtitles.orEmpty()
-                    _ui.update { it.copy(loading = false, currentStream = option, spec = spec(s, subs, positionMs), version = it.version + 1) }
+                    _ui.update {
+                        it.copy(
+                            loading = false,
+                            currentStream = option,
+                            spec = spec(s, option, subs, positionMs),
+                            version = it.version + 1,
+                            samples = samples,
+                            message = message ?: it.message,
+                        )
+                    }
                 }
-                .onFailure { e -> _ui.update { it.copy(loading = false, message = e.userMessage()) } }
+                .onFailure { e -> _ui.update { it.copy(loading = false, samples = samples, message = e.userMessage()) } }
         }
     }
 
@@ -292,12 +338,37 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
         }
     }
 
-    /** Called at the end of a title; returns true when the next episode started loading. */
+    /**
+     * Called at the end of a stream; returns true when playback goes on: a 15-minute sample
+     * continues in a full-length quality, a finished episode moves to the next one.
+     */
     fun onEnded(durationMs: Long): Boolean {
+        val ui = _ui.value
+        val current = ui.currentStream
+        if (current != null && current.handle in ui.samples && StreamChoice.continuations(ui.streams, current, ui.samples).isNotEmpty()) {
+            // Not finished: only the sample is. Keep the position, without the sample's length.
+            onProgress(durationMs, 0)
+            continueAfterSample(current, durationMs)
+            return true
+        }
         onProgress(durationMs, durationMs, finished = true)
         val next = request.nextEpisode()?.takeIf { _ui.value.autoPlayNext } ?: return false
         load(request.atEpisode(next))
         return true
+    }
+
+    private fun continueAfterSample(sample: StreamOption, positionMs: Long) {
+        _ui.update { it.copy(loading = true) }
+        viewModelScope.launch {
+            val candidates = StreamChoice.continuations(_ui.value.streams, sample, knownSamples)
+            val samples = samplesFor(candidates)
+            val next = candidates.firstOrNull { it.handle !in samples }
+            if (next == null) {
+                _ui.update { it.copy(loading = false, samples = samples, message = StreamChoice.ONLY_SAMPLES) }
+            } else {
+                selectStream(next, positionMs, StreamChoice.continued(sample, next))
+            }
+        }
     }
 
     /** Previous/next buttons: saves where the current episode was left, then opens [ref]. */
@@ -339,6 +410,17 @@ class PlayerViewModel(private val container: AppContainer, initial: PlaybackRequ
     }
 
     companion object {
+        /**
+         * The line under the title: the episode for series, else the quality being played. Takes
+         * the new stream explicitly, so switching quality shows the new one at once.
+         */
+        fun subtitleLine(request: PlaybackRequest, stream: StreamOption?): String? =
+            request.subtitle ?: if (request.series && request.episode > 0) {
+                PlaybackRequest.episodeLabel(request.season, request.episode, request.episodes.firstOrNull { it.season == request.season && it.episode == request.episode }?.title)
+            } else {
+                stream?.label
+            }
+
         /** Menu labels for subtitle tracks; repeated names get a number ("English", "English 2"). */
         fun menuLabels(labels: List<String>): List<String> {
             val seen = mutableMapOf<String, Int>()

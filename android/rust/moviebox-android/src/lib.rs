@@ -17,6 +17,7 @@ mod library;
 mod playback;
 mod registry;
 mod runtime;
+mod samples;
 mod stream_info;
 mod tv;
 mod types;

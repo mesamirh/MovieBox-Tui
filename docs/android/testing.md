@@ -38,7 +38,7 @@ CI runs all of these except the live-provider tests (see `.github/workflows/andr
 | Suite | Count | Kind | Covers |
 | --- | --- | --- | --- |
 | Upstream crate (`cargo test`) | 574 (+15 ignored upstream network tests) | Real code, offline fixtures | Providers, parsing, search, stream resolution, downloads, subtitles, cache, config, history, favourites, proxy/StreamRelay, new shared APIs |
-| `moviebox-android` unit tests | 58 | Real code, local fixtures and temp dirs | Error mapping and URL redaction, panics → typed errors and cancellation aborting native tasks, playback handles (headers never exposed, scoped to their host), fMP4/`sidx` muxing, resume position across sessions and same-name variants, Stream info manifest summaries (single/multi-period, live-style, per-track timelines), DASH manifest parsing/segment templates/resume layout, download release choice and progress/pause control, update metadata validation (including the release script's output), XMLTV guides (offsets, gzip, playlist EPG header), FTP error mapping/password redaction/bridge playback, progress rules, log-level cap |
+| `moviebox-android` unit tests | 67 | Real code, local fixtures and temp dirs | Error mapping and URL redaction, panics → typed errors and cancellation aborting native tasks, playback handles (headers never exposed, scoped to their host), fMP4/`sidx` muxing, resume position across sessions and same-name variants, Stream info manifest summaries (single/multi-period, live-style, per-track and per-quality timelines), 15-minute sample detection (declared DASH/HLS length vs. title runtime, runtime formats, HLS master/media playlists), DASH manifest parsing/segment templates/resume layout, download release order (sample fallback, tie-breaking, notes) and progress/pause control, update metadata validation (including the release script's output), XMLTV guides (offsets, gzip, playlist EPG header), FTP error mapping/password redaction/bridge playback, progress rules, log-level cap |
 | `moviebox-ftp` | 30 (19 unit, 11 integration) | Integration tests use an **in-process mock FTP server** | Listing parsers, PASV/EPSV and the NAT rule, REST/SIZE fallbacks, TLS pinning helpers, bridge ranges, resume, retries, timeouts, authentication errors |
 | `:core` JVM tests | 7 (1 live, skipped by default) | **Real native library** built for the host, loaded through JNA | FFI loading, version info, provider keys, typed exceptions, favourites/progress persisted through the Rust stores; the live test searches the real MovieBox API when enabled |
 | `:data` (Robolectric) | 12 | Real Room/DataStore on Robolectric; software AES key instead of the Keystore | Migration 1→2 with real rows and schema validation, backup-before-migrate, settings persistence, AES-GCM secrets, FTP passwords never stored in plaintext (database file scanned) |
@@ -60,6 +60,13 @@ on third-party availability):
   downloaded and muxed by the adapter; `ffprobe` reports HEVC video + AAC audio, duration
   3500.3 s, and decoding after seeks to 0, 30 and 58 minutes succeeds.
 * **BDIX probe**: run from a non-BDIX network, correctly reports both providers unreachable.
+* **15-minute samples** (2026-12-09, temporary probe, not kept): `findSamples` and Stream info
+  against live MovieBox answers from the host — a DASH movie (2:23:33, details runtime "2h 35m"),
+  an HLS movie (2:23:00 measured from its playlist) and a series episode (DASH 35:16, no runtime
+  in its details). None was flagged; each check took about 0.1 s. MovieBox sent the host
+  full-length streams, so a real sample was only observed on a user's phone (Stream info: static
+  DASH, `Length: 15:00`, 720p/480p, one period); its detection is covered by unit tests built
+  from that report, not by a live run.
 
 ## Build verification
 
@@ -92,8 +99,8 @@ Be clear about these before relying on the app:
 | Upstream `cargo clippy --all-targets --all-features --locked -- -D warnings` | ✅ pass |
 | Upstream `cargo test --all-features --locked` | ✅ 574 passed, 0 failed, 15 ignored |
 | Adapter fmt / clippy `-D warnings` | ✅ pass |
-| Adapter tests | ✅ 58 + 30 passed |
-| Gradle `testDebugUnitTest` | ✅ 59 tests: 58 passed, 1 skipped (live) |
+| Adapter tests (re-run 2026-12-09 for 0.1.5) | ✅ 67 + 30 passed |
+| Gradle `testDebugUnitTest` (re-run 2026-12-09 for 0.1.5) | ✅ 66 tests: 65 passed, 1 skipped (live) |
 | Gradle `assembleDebug` / R8 `assembleRelease` | ✅ built |
 | Python script tests | ✅ 10 passed |
 | FTP interop against pyftpdlib | ✅ 22/22 checks, 4 consecutive runs |

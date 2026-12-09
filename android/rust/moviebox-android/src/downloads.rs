@@ -17,6 +17,7 @@ use crate::core::{MovieBoxCore, is_http_url};
 use crate::dash::{DashOutcome, download_dash, work_dir_for};
 use crate::error::CoreError;
 use crate::runtime::run;
+use crate::samples::source_is_sample;
 use crate::types::{MediaKind, ProviderId, StreamFormat};
 
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -128,6 +129,8 @@ pub struct DownloadResult {
     pub bytes: u64,
     pub release_filename: String,
     pub quality_label: Option<String>,
+    /// Why another quality than the requested one was downloaded (15-minute samples), if so.
+    pub note: Option<String>,
 }
 
 pub(crate) fn loopback_client() -> Result<reqwest::Client, CoreError> {
@@ -171,18 +174,16 @@ fn client_with_headers(
         .map_err(|_| CoreError::internal("Could not create the download client."))
 }
 
-/// Picks the release to download: the exact filename first, then the best quality not above
-/// `preferred_height`, then the best available.
-pub(crate) fn choose_release<'a>(
+/// Download candidates, preferred first: the exact filename chosen when the download was
+/// queued, then qualities not above `preferred_height` (best first), then the rest (best first).
+pub(crate) fn release_order<'a>(
     releases: &'a [Release],
     filename: Option<&str>,
     preferred_height: Option<u32>,
-) -> Option<&'a Release> {
-    if let Some(name) = filename.filter(|n| !n.is_empty())
-        && let Some(exact) = releases.iter().find(|r| r.filename == name)
-    {
-        return Some(exact);
-    }
+) -> Vec<&'a Release> {
+    let exact = filename
+        .filter(|n| !n.is_empty())
+        .and_then(|name| releases.iter().find(|r| r.filename == name));
     let height = |r: &Release| {
         if r.is_multi_resolution() {
             1080
@@ -190,19 +191,39 @@ pub(crate) fn choose_release<'a>(
             r.resolution_u64()
         }
     };
-    let playable: Vec<&Release> = releases.iter().filter(|r| !r.mirrors.is_empty()).collect();
-    if let Some(limit) = preferred_height
-        && let Some(best) = playable
-            .iter()
-            .copied()
-            .filter(|r| height(r) <= u64::from(limit))
-            .max_by_key(|r| (height(r), r.size_bytes.unwrap_or(0)))
-    {
-        return Some(best);
-    }
-    playable
-        .into_iter()
-        .max_by_key(|r| (height(r), r.size_bytes.unwrap_or(0)))
+    let key = |r: &Release| (height(r), r.size_bytes.unwrap_or(0));
+    // Reversed first so that, among equal keys, the last listed comes first (as `max_by_key`).
+    let mut rest: Vec<&Release> = releases
+        .iter()
+        .rev()
+        .filter(|r| !r.mirrors.is_empty())
+        .filter(|r| exact.is_none_or(|e| !std::ptr::eq(*r, e)))
+        .collect();
+    rest.sort_by(|a, b| {
+        let within =
+            |r: &Release| preferred_height.is_none_or(|limit| height(r) <= u64::from(limit));
+        within(b).cmp(&within(a)).then_with(|| key(b).cmp(&key(a)))
+    });
+    exact.into_iter().chain(rest).collect()
+}
+
+/// "720p is only a 15-minute sample from MovieBox, so 480p was downloaded."
+fn sample_note(skipped: &[String], downloaded: Option<&str>) -> Option<String> {
+    let (last, others) = skipped.split_last()?;
+    let names = if others.is_empty() {
+        last.clone()
+    } else {
+        format!("{} and {last}", others.join(", "))
+    };
+    let (verb, noun) = if others.is_empty() {
+        ("is", "a 15-minute sample")
+    } else {
+        ("are", "15-minute samples")
+    };
+    Some(format!(
+        "{names} {verb} only {noun} from MovieBox, so {} was downloaded.",
+        downloaded.unwrap_or("another quality")
+    ))
 }
 
 /// File extension for a progressive download, from the URL path or the release filename.
@@ -266,25 +287,66 @@ impl MovieBoxCore {
             .await
             .map_err(|_| CoreError::network("Listing streams took too long."))?
             .map_err(|e| CoreError::from_provider(e, kind))?;
-            let release = choose_release(
+            let candidates = release_order(
                 &releases,
                 request.release_filename.as_deref(),
                 request.preferred_height,
-            )
-            .cloned()
-            .ok_or_else(|| CoreError::not_found("No downloadable stream was found."))?;
-
-            let source = tokio::time::timeout(
-                RESOLVE_TIMEOUT,
-                service.resolve_playback(&release, ResolutionIntent::Download),
-            )
-            .await
-            .map_err(|_| CoreError::network("Resolving the download link took too long."))?
-            .map_err(|e| CoreError::from_provider(e, kind))?;
-            if !is_http_url(&source.url) {
-                return Err(CoreError::unavailable(
-                    "The provider returned an unusable link.",
-                ));
+            );
+            if candidates.is_empty() {
+                return Err(CoreError::not_found("No downloadable stream was found."));
+            }
+            // MovieBox serves some HD (DASH/HLS) streams as 15-minute samples: skip those for
+            // the next quality, and say so.
+            let mut runtime = None;
+            let mut skipped = Vec::new();
+            let mut first_sample = None;
+            let mut picked = None;
+            for candidate in candidates {
+                let source = tokio::time::timeout(
+                    RESOLVE_TIMEOUT,
+                    service.resolve_playback(candidate, ResolutionIntent::Download),
+                )
+                .await
+                .map_err(|_| CoreError::network("Resolving the download link took too long."))?
+                .map_err(|e| CoreError::from_provider(e, kind))?;
+                if !is_http_url(&source.url) {
+                    return Err(CoreError::unavailable(
+                        "The provider returned an unusable link.",
+                    ));
+                }
+                if StreamFormat::detect(&source.url) != StreamFormat::Progressive
+                    && source_is_sample(&service, kind, &request.id, &source, &mut runtime).await
+                {
+                    skipped.push(
+                        candidate
+                            .quality
+                            .clone()
+                            .unwrap_or_else(|| "HD".to_string()),
+                    );
+                    first_sample.get_or_insert((candidate.clone(), source));
+                    continue;
+                }
+                picked = Some((candidate.clone(), source));
+                break;
+            }
+            let (release, source, note) = match picked {
+                Some((release, source)) => {
+                    let note = sample_note(&skipped, release.quality.as_deref());
+                    (release, source, note)
+                }
+                None => {
+                    let (release, source) = first_sample
+                        .ok_or_else(|| CoreError::not_found("No downloadable stream was found."))?;
+                    let note = Some(
+                        "MovieBox only offers a 15-minute sample of this title, so the download \
+                         is 15 minutes long."
+                            .to_string(),
+                    );
+                    (release, source, note)
+                }
+            };
+            if let Some(note) = &note {
+                log::info!("download | {note}");
             }
 
             let format = StreamFormat::detect(&source.url);
@@ -333,6 +395,7 @@ impl MovieBoxCore {
                 bytes,
                 release_filename: release.filename.clone(),
                 quality_label,
+                note,
             })
         })
         .await
@@ -497,34 +560,64 @@ mod tests {
         }
     }
 
+    fn names(order: Vec<&Release>) -> Vec<&str> {
+        order.into_iter().map(|r| r.filename.as_str()).collect()
+    }
+
     #[test]
-    fn choose_release_prefers_exact_name_then_height() {
+    fn release_order_prefers_exact_name_then_height() {
         let releases = vec![
             release("a-1080.mp4", "1080p", 900),
             release("b-720.mp4", "720p", 500),
             release("c-480.mp4", "480p", 200),
         ];
         assert_eq!(
-            choose_release(&releases, Some("c-480.mp4"), Some(1080))
-                .unwrap()
-                .filename,
-            "c-480.mp4"
+            names(release_order(&releases, Some("c-480.mp4"), Some(1080))),
+            ["c-480.mp4", "a-1080.mp4", "b-720.mp4"]
         );
         assert_eq!(
-            choose_release(&releases, Some("gone.mp4"), Some(720))
-                .unwrap()
-                .filename,
-            "b-720.mp4"
+            names(release_order(&releases, Some("gone.mp4"), Some(720))),
+            ["b-720.mp4", "c-480.mp4", "a-1080.mp4"]
         );
         assert_eq!(
-            choose_release(&releases, None, Some(360)).unwrap().filename,
-            "a-1080.mp4"
+            names(release_order(&releases, None, Some(360))),
+            ["a-1080.mp4", "b-720.mp4", "c-480.mp4"]
         );
         assert_eq!(
-            choose_release(&releases, None, None).unwrap().filename,
-            "a-1080.mp4"
+            names(release_order(&releases, None, None)),
+            ["a-1080.mp4", "b-720.mp4", "c-480.mp4"]
         );
-        assert!(choose_release(&[], None, None).is_none());
+        assert!(release_order(&[], None, None).is_empty());
+    }
+
+    #[test]
+    fn release_order_breaks_ties_like_before() {
+        // Equal height and size: the later listing wins, as `max_by_key` picked it.
+        let releases = vec![
+            release("first-720.mp4", "720p", 500),
+            release("second-720.mp4", "720p", 500),
+            release("big-720.mp4", "720p", 800),
+        ];
+        assert_eq!(
+            names(release_order(&releases, None, Some(1080))),
+            ["big-720.mp4", "second-720.mp4", "first-720.mp4"]
+        );
+    }
+
+    #[test]
+    fn sample_notes_name_what_was_skipped() {
+        assert_eq!(sample_note(&[], Some("480p")), None);
+        assert_eq!(
+            sample_note(&["720p".into()], Some("480p")).as_deref(),
+            Some("720p is only a 15-minute sample from MovieBox, so 480p was downloaded.")
+        );
+        assert_eq!(
+            sample_note(&["1080p".into(), "720p".into()], None).as_deref(),
+            Some(
+                "1080p and 720p are only 15-minute samples from MovieBox, so another quality \
+                 was downloaded."
+            )
+        );
     }
 
     #[test]

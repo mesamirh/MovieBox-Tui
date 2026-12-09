@@ -6,7 +6,8 @@ terminal UI. It runs like any other Android app — no Termux, terminal, tmux or
 **Features:** home feed, search across providers and your own FTP servers, details with
 seasons and episodes, built-in player (HLS/DASH, subtitles, quality, speed, picture-in-picture,
 resume, double-tap seeking, swipe for volume and brightness, Fit / Stretch / Crop with pinch
-to zoom, Stream info for diagnosing a stream, previous/next episode across seasons, MX-style screen lock), resumable downloads with
+to zoom, Stream info for diagnosing a stream, previous/next episode across seasons, MX-style screen lock,
+automatic full-length quality when MovieBox serves HD only as a 15-minute sample), resumable downloads with
 notifications, multi-select and delete-all, Live TV from your M3U/XMLTV playlists,
 favourites and watch history shared in format with the TUI, BDIX provider detection, FTP/FTPS
 servers with streaming and downloads, and optional verified in-app updates.

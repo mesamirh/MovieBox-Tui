@@ -7,7 +7,7 @@
 //!   when an exported type or function changes incompatibly, MINOR when one is added.
 
 /// Semantic version of the Android-facing API exported by this crate.
-pub const API_VERSION: &str = "1.1.0";
+pub const API_VERSION: &str = "1.2.0";
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CoreVersionInfo {

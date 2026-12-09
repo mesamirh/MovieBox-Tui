@@ -372,6 +372,7 @@ impl MovieBoxCore {
                 bytes,
                 release_filename: path.rsplit('/').next().unwrap_or_default().to_string(),
                 quality_label: moviebox_ftp::classify(&path).quality,
+                note: None,
             })
         })
         .await
