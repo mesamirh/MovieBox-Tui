@@ -13,6 +13,7 @@ exclude = [
     ".gitignore",
     "book.toml",
     "book/",
+    "android/",
 ]
 version = "0.1.30"
 edition = "2024"

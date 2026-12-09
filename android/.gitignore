@@ -1,0 +1,22 @@
+# Gradle / Android Studio
+.gradle/
+build/
+/local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+.kotlin/
+
+# Rust adapter build output
+/rust/target/
+
+# Signing material must never be committed (see docs/android/release-process.md)
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+
+# Python bytecode from android/scripts
+__pycache__/

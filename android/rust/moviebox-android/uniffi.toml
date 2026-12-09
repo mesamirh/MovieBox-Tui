@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "io.github.movieboxtui.core.ffi"
+cdylib_name = "moviebox_android"
+# Use android.system.SystemCleaner on API 33+ and the JNA cleaner below that.
+android = true

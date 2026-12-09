@@ -24,6 +24,21 @@
 - [Logging System](logging.md)
 - [Cross-Platform Operations](cross-platform.md)
 
+# Android
+
+- [MovieBox-Tui for Android](android/README.md)
+  - [Architecture](android/architecture.md)
+  - [Building](android/build.md)
+  - [Testing](android/testing.md)
+  - [Troubleshooting](android/troubleshooting.md)
+  - [Network Sources](android/network-sources.md)
+  - [BDIX and FTP](android/bdix-ftp.md)
+  - [Upstream Sync](android/upstream-sync.md)
+  - [Versioning](android/versioning.md)
+  - [Data Migrations](android/migrations.md)
+  - [Release Process](android/release-process.md)
+  - [Initial Audit](android/initial-audit.md)
+
 # Reference & Maintenance
 
 - [Testing Suite](testing.md)

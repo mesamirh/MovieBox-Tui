@@ -1,0 +1,43 @@
+# Separate Cargo workspace for the Android adapter.
+#
+# It is intentionally NOT a member of the root workspace so that the upstream crate's
+# lockfile, `cargo audit`, `cargo package` and Dependabot configuration stay untouched.
+# `Cargo.lock` in this directory is seeded from the root lockfile so every dependency the
+# two builds share resolves to the same version (see docs/android/upstream-sync.md).
+[workspace]
+resolver = "3"
+members = ["moviebox-android", "moviebox-ftp", "uniffi-bindgen"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.90.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/mesamirh/MovieBox-Tui"
+
+[workspace.dependencies]
+uniffi = { version = "0.33.0" }
+
+# Host builds (tests, bindgen, tools): keep line tables for backtraces but skip full
+# debuginfo, which otherwise makes the target directory several gigabytes.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+# Android builds must keep unwinding enabled: UniFFI converts a Rust panic into a Kotlin
+# exception at the FFI boundary instead of aborting the whole app process.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+panic = "unwind"
+# Keep the symbol table: UniFFI's library mode reads its metadata symbols from the built
+# library. AGP strips the copies that are packaged into the APK.
+strip = "debuginfo"
+
+# Faster local/CI iteration for debug APKs: optimised (network/TLS code is painfully slow
+# unoptimised) but without fat LTO.
+[profile.android-dev]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+opt-level = 2

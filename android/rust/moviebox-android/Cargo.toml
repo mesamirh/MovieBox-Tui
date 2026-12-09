@@ -1,0 +1,39 @@
+[package]
+name = "moviebox-android"
+# Version of the Android integration layer (independent of the upstream crate version).
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Stable Android-facing API over the MovieBox-Tui engine (UniFFI)."
+
+[lib]
+name = "moviebox_android"
+# cdylib: packaged into the APK; lib: host integration tests and bindgen library mode.
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+moviebox-tui = { path = "../../.." }
+moviebox-ftp = { path = "../moviebox-ftp" }
+uniffi = { workspace = true }
+tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
+reqwest = { version = "0.12.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "stream"] }
+futures = "0.3.34"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+thiserror = "2.0.18"
+log = "0.4.33"
+sha2 = "0.11.0"
+flate2 = "1.0.35"
+quick-xml = "0.39"
+percent-encoding = "2.3.2"
+url = "2.5.8"
+lru = "0.19.0"
+
+[dev-dependencies]
+tempfile = "3.17.1"
+moviebox-ftp = { path = "../moviebox-ftp", features = ["mock-server"] }
+
+[build-dependencies]
