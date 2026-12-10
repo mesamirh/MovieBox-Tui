@@ -14,7 +14,23 @@ const STOCK_CERT_SHA256: &str = "03d4b741632d136bc23e2de4c6adcdb7712f1980b619c18
 const BUILD_TAG_SALT: &str = "oneroom";
 const BUILD_TAG_HEADER: reqwest::header::HeaderName =
     reqwest::header::HeaderName::from_static("x-client-build");
+const VIEWER_ADDRESS_HEADER: reqwest::header::HeaderName =
+    reqwest::header::HeaderName::from_static("cloudfront-viewer-address");
 const BUILD_TAG_INFO_KEY: &str = "X-Client-Build";
+const CARRIER_INFO_KEY: &str = "sp_code";
+
+pub const WITHHELD_FORWARDED_FOR: &str = "unknown";
+pub const BD_IP_PREFIX: &str = "114.130.128";
+pub const NL_IP_PREFIX: &str = "145.112.0";
+pub const DE_IP_PREFIX: &str = "53.128.0";
+pub const ES_IP_PREFIX: &str = "83.48.0";
+
+#[derive(Debug, Clone, Copy)]
+pub struct SignedHeaderOptions<'a> {
+    pub forwarded_for: &'a str,
+    pub viewer_address: Option<&'a str>,
+    pub withhold_carrier: bool,
+}
 
 fn build_tag_stamp(ts_ms: u64, rand_part: u32) -> String {
     format!("{}{:03}000{}", ts_ms / 1000, ts_ms % 1000, rand_part)
@@ -34,7 +50,7 @@ pub fn generate_x_client_build(ts_ms: u64) -> String {
     build_tag_for_cert(ts_ms, rng.random_range(0..1000), STOCK_CERT_SHA256)
 }
 
-fn client_info_with_build_tag(client_info: &str, tag: &str) -> String {
+fn client_info_with_overrides(client_info: &str, tag: &str, withhold_carrier: bool) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(client_info) else {
         return client_info.to_string();
     };
@@ -43,8 +59,19 @@ fn client_info_with_build_tag(client_info: &str, tag: &str) -> String {
             BUILD_TAG_INFO_KEY.to_string(),
             serde_json::Value::String(tag.to_string()),
         );
+        if withhold_carrier {
+            obj.insert(
+                CARRIER_INFO_KEY.to_string(),
+                serde_json::Value::String(String::new()),
+            );
+        }
     }
     serde_json::to_string(&value).unwrap_or_else(|_| client_info.to_string())
+}
+
+#[cfg(test)]
+fn client_info_with_build_tag(client_info: &str, tag: &str) -> String {
+    client_info_with_overrides(client_info, tag, false)
 }
 
 fn insert_header(
@@ -168,6 +195,30 @@ pub fn build_signed_headers(
     client_info: &str,
     spoofed_ip: &str,
 ) -> reqwest::header::HeaderMap {
+    build_signed_headers_with_options(
+        method,
+        url,
+        body,
+        auth_token,
+        user_agent,
+        client_info,
+        SignedHeaderOptions {
+            forwarded_for: spoofed_ip,
+            viewer_address: None,
+            withhold_carrier: false,
+        },
+    )
+}
+
+pub fn build_signed_headers_with_options(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    auth_token: Option<&str>,
+    user_agent: &str,
+    client_info: &str,
+    options: SignedHeaderOptions<'_>,
+) -> reqwest::header::HeaderMap {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -180,7 +231,8 @@ pub fn build_signed_headers(
     let signature =
         generate_x_tr_signature(method, Some(accept), Some(content_type), url, body, ts);
     let build_tag = generate_x_client_build(ts);
-    let client_info = client_info_with_build_tag(client_info, &build_tag);
+    let client_info =
+        client_info_with_overrides(client_info, &build_tag, options.withhold_carrier);
 
     let mut headers = reqwest::header::HeaderMap::new();
 
@@ -212,8 +264,12 @@ pub fn build_signed_headers(
     insert_header(
         &mut headers,
         reqwest::header::HeaderName::from_static("x-forwarded-for"),
-        spoofed_ip,
+        options.forwarded_for,
     );
+
+    if let Some(viewer_address) = options.viewer_address {
+        insert_header(&mut headers, VIEWER_ADDRESS_HEADER, viewer_address);
+    }
 
     if let Some(token) = auth_token {
         let bearer = format!("Bearer {}", token);
@@ -291,6 +347,12 @@ fn random_uuid() -> String {
         random_hex(4),
         random_hex(12)
     )
+}
+
+pub(crate) fn random_host_octet() -> u8 {
+    use rand::RngExt;
+    let mut rng = rand::rng();
+    rng.random_range(1..=254)
 }
 
 pub(crate) fn random_spoofed_ip() -> String {
@@ -441,5 +503,46 @@ mod tests {
             .expect("x-client-info header present");
         let parsed: serde_json::Value = serde_json::from_str(info).expect("valid JSON");
         assert_eq!(parsed["X-Client-Build"], tag);
+        assert_eq!(parsed["sp_code"], "40401");
+        assert!(headers.get("cloudfront-viewer-address").is_none());
+    }
+
+    #[test]
+    fn test_build_signed_headers_with_location_overrides() {
+        let (_, client_info) = generate_client_info_and_ua();
+        let headers = build_signed_headers_with_options(
+            "GET",
+            "https://api6.aoneroom.com/wefeed-mobile-bff/subject-api/resource/v2?subjectId=1",
+            None,
+            None,
+            "ua",
+            &client_info,
+            SignedHeaderOptions {
+                forwarded_for: WITHHELD_FORWARDED_FOR,
+                viewer_address: Some("145.112.0.42:443"),
+                withhold_carrier: true,
+            },
+        );
+
+        assert_eq!(
+            headers
+                .get("x-forwarded-for")
+                .and_then(|v| v.to_str().ok()),
+            Some("unknown")
+        );
+        assert_eq!(
+            headers
+                .get("cloudfront-viewer-address")
+                .and_then(|v| v.to_str().ok()),
+            Some("145.112.0.42:443")
+        );
+
+        let info = headers
+            .get("x-client-info")
+            .and_then(|v| v.to_str().ok())
+            .expect("x-client-info header present");
+        let parsed: serde_json::Value = serde_json::from_str(info).expect("valid JSON");
+        assert_eq!(parsed["sp_code"], "");
+        assert!(parsed["X-Client-Build"].as_str().is_some());
     }
 }
