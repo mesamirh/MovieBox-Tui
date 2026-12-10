@@ -199,14 +199,14 @@ async fn collection_page<'a>(
     page: usize,
     pages: &'a mut HashMap<usize, Vec<Value>>,
 ) -> Result<&'a [Value], ScraperError> {
-    if !pages.contains_key(&page) {
+    if let std::collections::hash_map::Entry::Vacant(entry) = pages.entry(page) {
         let data = fetch_collection_page(client, collection_id, page).await?;
         let items = data
             .get("items")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        pages.insert(page, items);
+        entry.insert(items);
     }
     Ok(pages.get(&page).map(Vec::as_slice).unwrap_or(&[]))
 }
