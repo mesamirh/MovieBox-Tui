@@ -223,6 +223,10 @@ fn test_player_supports_headers_contract_matrix() {
         supports_headers(PlayerKind::AndroidIntent, &dummy_headers),
         "AndroidIntent must support headers (via StreamRelay loopback)"
     );
+    assert!(
+        supports_headers(PlayerKind::PotPlayer, &dummy_headers),
+        "PotPlayer must support headers (via StreamRelay loopback)"
+    );
 }
 
 #[test]
@@ -230,5 +234,24 @@ fn test_player_display_labels_contract() {
     assert_eq!(PlayerKind::Mpv.label(), "MPV");
     assert_eq!(PlayerKind::Iina.label(), "IINA");
     assert_eq!(PlayerKind::Vlc.label(), "VLC");
+    assert_eq!(PlayerKind::PotPlayer.label(), "PotPlayer");
+    assert_eq!(PlayerKind::PotPlayer.config_key(), "potplayer");
     assert_eq!(PlayerKind::AndroidIntent.label(), "Android Player");
+}
+
+#[test]
+fn test_potplayer_command_contract_passes_stream_url_cleanly() {
+    let url = "https://cdn.example.com/stream/movie 1080p.mp4?token=abc";
+    let cmd = command(
+        PlayerKind::PotPlayer,
+        url,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+    );
+    let args = get_cmd_args(&cmd);
+    assert_eq!(args, vec![url.to_string()]);
 }

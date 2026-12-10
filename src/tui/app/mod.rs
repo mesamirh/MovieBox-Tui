@@ -241,6 +241,7 @@ impl App {
         state.vlc_path = config.vlc_path;
         state.mpv_path = config.mpv_path;
         state.iina_path = config.iina_path;
+        state.potplayer_path = config.potplayer_path;
         state.download_dir = config.download_dir.map(std::path::PathBuf::from);
         state.installed_addons = crate::config::load_addons();
 
@@ -346,6 +347,7 @@ impl App {
             vlc_path: self.state.vlc_path.clone(),
             mpv_path: self.state.mpv_path.clone(),
             iina_path: self.state.iina_path.clone(),
+            potplayer_path: self.state.potplayer_path.clone(),
         };
         crate::tui::config::save(&config);
     }

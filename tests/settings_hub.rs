@@ -328,3 +328,34 @@ async fn test_settings_hub_clear_watch_history_activation() {
     assert_eq!(notification.title, "History");
     assert_eq!(notification.message, "Watch history cleared");
 }
+
+#[tokio::test]
+async fn test_settings_potplayer_selection_and_display() {
+    let mut app = App::new();
+
+    app.handle_action(Action::ToggleSettingsPopup).await;
+    assert!(app.state().show_settings_popup);
+    assert_eq!(app.state().settings_category, SettingsCategory::General);
+
+    app.state_mut().available_players =
+        vec![PlayerKind::Mpv, PlayerKind::Vlc, PlayerKind::PotPlayer];
+    app.state_mut().default_player = Some("mpv".to_string());
+    app.state_mut().settings_selected_row = 1;
+
+    app.handle_action(Action::SettingsActivateRow).await;
+    assert!(app.state().player_picker_popup);
+    assert!(app.state().settings_player_picker);
+
+    app.handle_action(Action::MoveDown).await;
+    app.handle_action(Action::MoveDown).await;
+    assert_eq!(app.state().player_picker_state.selected(), Some(2));
+
+    app.handle_action(Action::Submit).await;
+    assert!(!app.state().player_picker_popup);
+    assert!(!app.state().settings_player_picker);
+    assert_eq!(app.state().default_player, Some("potplayer".to_string()));
+    assert_eq!(
+        moviebox_tui::tui::state::settings_player_label(app.state().default_player.as_deref()),
+        "PotPlayer"
+    );
+}

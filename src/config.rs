@@ -26,6 +26,7 @@ pub struct Config {
     pub vlc_path: Option<String>,
     pub mpv_path: Option<String>,
     pub iina_path: Option<String>,
+    pub potplayer_path: Option<String>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -49,6 +50,7 @@ impl Default for Config {
             vlc_path: None,
             mpv_path: None,
             iina_path: None,
+            potplayer_path: None,
         }
     }
 }
@@ -350,5 +352,20 @@ mod tests {
         let json = serde_json::to_string(&config).expect("serialize");
         let deserialized: Config = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(deserialized.active_mode, config.active_mode);
+        assert_eq!(deserialized.potplayer_path, None);
+    }
+
+    #[test]
+    fn config_parses_potplayer_selection_and_path() {
+        let json = r#"{
+            "default_player": "potplayer",
+            "potplayer_path": "D:\\Softwares\\Pot Player\\PotPlayer\\PotPlayerMini64.exe"
+        }"#;
+        let parsed: Config = serde_json::from_str(json).expect("deserialize potplayer config");
+        assert_eq!(parsed.default_player.as_deref(), Some("potplayer"));
+        assert_eq!(
+            parsed.potplayer_path.as_deref(),
+            Some(r"D:\Softwares\Pot Player\PotPlayer\PotPlayerMini64.exe")
+        );
     }
 }
