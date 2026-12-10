@@ -132,6 +132,7 @@ impl App {
                     Some("vlc") => self.state.vlc_path.as_deref(),
                     Some("mpv") => self.state.mpv_path.as_deref(),
                     Some("iina") => self.state.iina_path.as_deref(),
+                    Some("potplayer") => self.state.potplayer_path.as_deref(),
                     _ => None,
                 };
                 let (title, message) = if let Some(bad_path) = custom_path {
@@ -147,7 +148,7 @@ impl App {
                 } else {
                     (
                         "No Media Player",
-                        "No supported media player (mpv, IINA, VLC) found.".to_string(),
+                        "No supported media player (mpv, IINA, VLC, PotPlayer) found.".to_string(),
                     )
                 };
                 self.state.notify(NotificationKind::Error, title, message);
@@ -334,11 +335,13 @@ impl App {
         let service = self.service.clone();
         tokio::spawn(async move {
             let is_android = matches!(kind, crate::tui::state::PlayerKind::AndroidIntent);
+            let is_potplayer = matches!(kind, crate::tui::state::PlayerKind::PotPlayer);
             let is_dash = crate::player::is_dash_url(&link);
             let has_extra_headers = headers.iter().any(|(name, _)| {
                 !name.eq_ignore_ascii_case("referer") && !name.eq_ignore_ascii_case("user-agent")
             });
             let eager_proxy = is_dash
+                || (is_potplayer && !headers.is_empty())
                 || (matches!(
                     kind,
                     crate::tui::state::PlayerKind::Vlc
@@ -371,7 +374,9 @@ impl App {
             };
 
             let sub_fut = async {
-                if let Some(url) = &subtitle {
+                if is_potplayer {
+                    None
+                } else if let Some(url) = &subtitle {
                     Some(
                         service
                             .download_subtitle_file(url, &headers, preferred_sub_name.as_deref())
@@ -1844,5 +1849,81 @@ mod tests {
             .get_item("moviebox", "vlc_retain_test", 0, 0, None)
             .expect("history item exists");
         assert_eq!(saved.progress_seconds, 420);
+    }
+
+    #[tokio::test]
+    async fn test_potplayer_resolves_as_available_with_and_without_headers() {
+        let _guard = ENV_LOCK.lock().await;
+        let orig_player = std::env::var(crate::player::ENV_MOVIEBOX_PLAYER).ok();
+        unsafe {
+            std::env::remove_var(crate::player::ENV_MOVIEBOX_PLAYER);
+        }
+
+        let mut app = crate::tui::app::App::new();
+        app.state.available_players = vec![
+            crate::tui::state::PlayerKind::Mpv,
+            crate::tui::state::PlayerKind::PotPlayer,
+        ];
+        app.state.default_player = Some("potplayer".to_string());
+
+        let direct_source = crate::providers::models::PlaybackSource {
+            provider: crate::providers::models::ProviderKind::MovieBox,
+            url: "https://example.com/movie.mp4".to_string(),
+            headers: vec![],
+            subtitle: None,
+            source_label: "Direct".to_string(),
+            max_height: None,
+        };
+        assert_eq!(
+            app.resolve_playback_player(&direct_source),
+            super::PlaybackResolution::Available(crate::tui::state::PlayerKind::PotPlayer)
+        );
+
+        let headered_source = crate::providers::models::PlaybackSource {
+            provider: crate::providers::models::ProviderKind::MovieBox,
+            url: "https://example.com/index.mpd".to_string(),
+            headers: vec![
+                ("User-Agent".to_string(), "MovieBox-UA".to_string()),
+                ("Cookie".to_string(), "CloudFront-Policy=test".to_string()),
+            ],
+            subtitle: None,
+            source_label: "Multi-Res".to_string(),
+            max_height: None,
+        };
+        assert_eq!(
+            app.resolve_playback_player(&headered_source),
+            super::PlaybackResolution::Available(crate::tui::state::PlayerKind::PotPlayer)
+        );
+
+        unsafe {
+            if let Some(val) = orig_player {
+                std::env::set_var(crate::player::ENV_MOVIEBOX_PLAYER, val);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_playback_notifies_bad_potplayer_path() {
+        let mut app = crate::tui::app::App::new();
+        app.state.available_players.clear();
+        app.state.default_player = Some("potplayer".to_string());
+        app.state.potplayer_path = Some(r"D:\Invalid\PotPlayerMini64.exe".to_string());
+        let source = crate::providers::models::PlaybackSource {
+            provider: crate::providers::models::ProviderKind::MovieBox,
+            url: "https://example.com/video.mp4".to_string(),
+            headers: vec![],
+            subtitle: None,
+            source_label: "Direct".to_string(),
+            max_height: None,
+        };
+
+        app.dispatch_playback_or_notify(source);
+
+        let notif = app.state.notifications.back().expect("notification pushed");
+        assert_eq!(notif.title, "Invalid Player Path");
+        assert_eq!(
+            notif.message,
+            r"Player path not found: D:\Invalid\PotPlayerMini64.exe"
+        );
     }
 }

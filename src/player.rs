@@ -20,6 +20,7 @@ pub enum PlayerKind {
     Mpv,
     Iina,
     Vlc,
+    PotPlayer,
     AndroidIntent,
 }
 
@@ -29,6 +30,7 @@ impl PlayerKind {
             PlayerKind::Mpv => "MPV",
             PlayerKind::Iina => "IINA",
             PlayerKind::Vlc => "VLC",
+            PlayerKind::PotPlayer => "PotPlayer",
             PlayerKind::AndroidIntent => "Android Player",
         }
     }
@@ -38,6 +40,7 @@ impl PlayerKind {
             PlayerKind::Mpv => "mpv",
             PlayerKind::Iina => "iina",
             PlayerKind::Vlc => "vlc",
+            PlayerKind::PotPlayer => "potplayer",
             PlayerKind::AndroidIntent => "android",
         }
     }
@@ -47,6 +50,7 @@ impl PlayerKind {
             "mpv" => Some(PlayerKind::Mpv),
             "iina" => Some(PlayerKind::Iina),
             "vlc" => Some(PlayerKind::Vlc),
+            "potplayer" => Some(PlayerKind::PotPlayer),
             "android" | "androidintent" | "android-intent" => Some(PlayerKind::AndroidIntent),
             _ => None,
         }
@@ -80,6 +84,11 @@ pub fn detect() -> Vec<PlayerKind> {
         players.push(PlayerKind::Vlc);
     }
 
+    #[cfg(target_os = "windows")]
+    if potplayer_executable().is_some() {
+        players.push(PlayerKind::PotPlayer);
+    }
+
     if (!is_termux || has_gui) && !android_openers().is_empty() {
         players.push(PlayerKind::AndroidIntent);
     }
@@ -99,6 +108,7 @@ pub fn supports_headers(kind: PlayerKind, headers: &[(String, String)]) -> bool 
         PlayerKind::Mpv => true,
         PlayerKind::Iina => true,
         PlayerKind::Vlc => true,
+        PlayerKind::PotPlayer => true,
         PlayerKind::AndroidIntent => true,
     }
 }
@@ -113,7 +123,16 @@ pub fn header_capable_players() -> &'static [PlayerKind] {
             PlayerKind::AndroidIntent,
         ]
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        &[
+            PlayerKind::Mpv,
+            PlayerKind::Vlc,
+            PlayerKind::PotPlayer,
+            PlayerKind::AndroidIntent,
+        ]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         &[PlayerKind::Mpv, PlayerKind::Vlc, PlayerKind::AndroidIntent]
     }
@@ -187,6 +206,7 @@ pub fn command(
             max_height,
         ),
         PlayerKind::Vlc => vlc_command(url, subtitle, headers, window, resume_seconds, max_height),
+        PlayerKind::PotPlayer => potplayer_command(url),
         PlayerKind::AndroidIntent => android_intent_command(url, subtitle, headers),
     }
 }
@@ -746,6 +766,13 @@ fn vlc_command(
     command
 }
 
+fn potplayer_command(url: &str) -> Command {
+    let executable = potplayer_executable().unwrap_or_else(|| "PotPlayerMini64.exe".into());
+    let mut command = build_player_process_command(&executable);
+    command.arg(url);
+    command
+}
+
 fn probe_player_executable(
     env_var: &str,
     candidates: &[String],
@@ -1143,6 +1170,229 @@ pub fn windows_vlc_candidate_paths(
     candidates
 }
 
+#[cfg(target_os = "windows")]
+pub fn windows_potplayer_registry_paths() -> Vec<String> {
+    let mut candidates = Vec::new();
+    for key in &[
+        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\PotPlayerMini64.exe",
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\PotPlayerMini64.exe",
+        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\PotPlayerMini.exe",
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\PotPlayerMini.exe",
+    ] {
+        if let Some(reg_path) = query_windows_registry_value(key, None) {
+            candidates.push(reg_path);
+        }
+    }
+    candidates
+}
+
+pub fn windows_potplayer_candidate_paths(
+    localappdata: Option<&str>,
+    appdata: Option<&str>,
+    userprofile: Option<&Path>,
+) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let exe_names = ["PotPlayerMini64.exe", "PotPlayerMini.exe"];
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(parent) = exe_path.parent() {
+            for name in &[
+                "PotPlayerMini64.exe",
+                "PotPlayerMini.exe",
+                r"PotPlayer\PotPlayerMini64.exe",
+                r"PotPlayer\PotPlayerMini.exe",
+                r"DAUM\PotPlayer\PotPlayerMini64.exe",
+                r"DAUM\PotPlayer\PotPlayerMini.exe",
+            ] {
+                candidates.push(parent.join(name).to_string_lossy().into_owned());
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for name in &[
+            "PotPlayerMini64.exe",
+            "PotPlayerMini.exe",
+            r"PotPlayer\PotPlayerMini64.exe",
+            r"PotPlayer\PotPlayerMini.exe",
+            r"DAUM\PotPlayer\PotPlayerMini64.exe",
+            r"DAUM\PotPlayer\PotPlayerMini.exe",
+        ] {
+            candidates.push(cwd.join(name).to_string_lossy().into_owned());
+        }
+    }
+
+    if let Some(local) = localappdata {
+        for exe in exe_names {
+            candidates.push(format!(r"{local}\Microsoft\WinGet\Links\{exe}"));
+            candidates.push(format!(r"{local}\Programs\PotPlayer\{exe}"));
+            candidates.push(format!(r"{local}\Programs\DAUM\PotPlayer\{exe}"));
+        }
+
+        let packages_dir = std::path::PathBuf::from(format!(r"{local}\Microsoft\WinGet\Packages"));
+        if packages_dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&packages_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if name.contains("potplayer") && path.is_dir() {
+                        for exe in exe_names {
+                            candidates.push(path.join(exe).to_string_lossy().into_owned());
+                            candidates.push(
+                                path.join("PotPlayer")
+                                    .join(exe)
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(appdata_dir) = appdata {
+        for exe in exe_names {
+            candidates.push(format!(r"{appdata_dir}\PotPlayer\{exe}"));
+            candidates.push(format!(r"{appdata_dir}\DAUM\PotPlayer\{exe}"));
+        }
+    }
+
+    if let Some(home) = userprofile {
+        for sub in &["Downloads", "Desktop"] {
+            let folder = home.join(sub);
+            for exe in exe_names {
+                candidates.push(folder.join(exe).to_string_lossy().into_owned());
+            }
+            if folder.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&folder) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let folder_name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if folder_name.contains("potplayer") && path.is_dir() {
+                            for exe in exe_names {
+                                candidates.push(path.join(exe).to_string_lossy().into_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for exe in exe_names {
+            candidates.push(
+                home.join(format!(r"scoop\shims\{exe}"))
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            candidates.push(
+                home.join(format!(r"scoop\apps\potplayer\current\{exe}"))
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            candidates.push(
+                home.join(format!(r"PotPlayer\{exe}"))
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            candidates.push(
+                home.join(format!(r"bin\{exe}"))
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+
+    for dir in &[
+        r"D:\Softwares\Pot Player\PotPlayer",
+        r"C:\Program Files\DAUM\PotPlayer",
+        r"C:\Program Files (x86)\DAUM\PotPlayer",
+        r"C:\Program Files\PotPlayer",
+        r"C:\Program Files (x86)\PotPlayer",
+        r"D:\Program Files\DAUM\PotPlayer",
+        r"D:\Program Files\PotPlayer",
+        r"C:\PotPlayer",
+        r"D:\PotPlayer",
+        r"C:\ProgramData\chocolatey\bin",
+        r"C:\ProgramData\scoop\shims",
+        r"C:\ProgramData\scoop\apps\potplayer\current",
+    ] {
+        for exe in exe_names {
+            candidates.push(format!(r"{dir}\{exe}"));
+        }
+    }
+
+    candidates
+}
+
+fn probe_potplayer_with(
+    env_var: &str,
+    registry_candidates: &[String],
+    standard_candidates: &[String],
+    bin_names: &[&str],
+) -> Option<String> {
+    if let Some(executable) = configured_executable(env_var) {
+        return Some(executable);
+    }
+
+    for path in registry_candidates {
+        if Path::new(path).is_file() {
+            return Some(path.clone());
+        }
+    }
+
+    for path in standard_candidates {
+        if Path::new(path).is_file() {
+            return Some(path.clone());
+        }
+    }
+
+    for bin in bin_names {
+        if let Some(path) = find_in_path(bin) {
+            return Some(path);
+        }
+    }
+
+    None
+}
+
+fn probe_potplayer() -> Option<String> {
+    let localappdata = std::env::var("LOCALAPPDATA").ok();
+    let appdata = std::env::var("APPDATA").ok();
+    let home = dirs::home_dir();
+    let standard_candidates = windows_potplayer_candidate_paths(
+        localappdata.as_deref(),
+        appdata.as_deref(),
+        home.as_deref(),
+    );
+
+    #[cfg(target_os = "windows")]
+    let registry_candidates = windows_potplayer_registry_paths();
+    #[cfg(not(target_os = "windows"))]
+    let registry_candidates: Vec<String> = Vec::new();
+
+    let bin_names = &[
+        "PotPlayerMini64.exe",
+        "PotPlayerMini.exe",
+        "PotPlayerMini64",
+        "PotPlayerMini",
+    ];
+
+    probe_potplayer_with(
+        "MOVIEBOX_POTPLAYER_PATH",
+        &registry_candidates,
+        &standard_candidates,
+        bin_names,
+    )
+}
+
 fn probe_mpv() -> Option<String> {
     let mut candidates = Vec::new();
 
@@ -1324,6 +1574,7 @@ fn probe_vlc() -> Option<String> {
 
 static MPV_CACHED: std::sync::RwLock<Option<Option<String>>> = std::sync::RwLock::new(None);
 static VLC_CACHED: std::sync::RwLock<Option<Option<String>>> = std::sync::RwLock::new(None);
+static POTPLAYER_CACHED: std::sync::RwLock<Option<Option<String>>> = std::sync::RwLock::new(None);
 
 fn mpv_executable() -> Option<String> {
     if let Ok(guard) = MPV_CACHED.read() {
@@ -1364,11 +1615,35 @@ fn vlc_executable() -> Option<String> {
     }
     detected
 }
+
+fn potplayer_executable() -> Option<String> {
+    if let Ok(guard) = POTPLAYER_CACHED.read() {
+        if let Some(cached) = &*guard {
+            if let Some(path) = cached {
+                if Path::new(path).is_file() {
+                    return Some(path.clone());
+                }
+            } else {
+                return None;
+            }
+        }
+    }
+
+    let detected = probe_potplayer();
+    if let Ok(mut guard) = POTPLAYER_CACHED.write() {
+        *guard = Some(detected.clone());
+    }
+    detected
+}
+
 pub fn clear_cached_player_executables() {
     if let Ok(mut guard) = MPV_CACHED.write() {
         *guard = None;
     }
     if let Ok(mut guard) = VLC_CACHED.write() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = POTPLAYER_CACHED.write() {
         *guard = None;
     }
     #[cfg(target_os = "macos")]
@@ -1416,6 +1691,7 @@ fn configured_executable(variable: &str) -> Option<String> {
             "MOVIEBOX_VLC_PATH" => cfg.vlc_path,
             "MOVIEBOX_MPV_PATH" => cfg.mpv_path,
             "MOVIEBOX_IINA_PATH" => cfg.iina_path,
+            "MOVIEBOX_POTPLAYER_PATH" => cfg.potplayer_path,
             _ => None,
         }
     })?;
@@ -2325,5 +2601,254 @@ mod tests {
 
         assert!(supports_headers(PlayerKind::Iina, &empty_headers));
         assert!(supports_headers(PlayerKind::Iina, &standard_headers));
+
+        assert!(supports_headers(PlayerKind::PotPlayer, &empty_headers));
+        assert!(supports_headers(PlayerKind::PotPlayer, &standard_headers));
+        assert!(supports_headers(PlayerKind::PotPlayer, &cookie_headers));
+    }
+
+    #[test]
+    fn test_potplayer_kind_label_key_and_parse() {
+        assert_eq!(PlayerKind::PotPlayer.label(), "PotPlayer");
+        assert_eq!(PlayerKind::PotPlayer.config_key(), "potplayer");
+        assert_eq!(PlayerKind::parse("potplayer"), Some(PlayerKind::PotPlayer));
+        assert_eq!(PlayerKind::parse("PotPlayer"), Some(PlayerKind::PotPlayer));
+        assert_eq!(PlayerKind::parse("POTPLAYER"), Some(PlayerKind::PotPlayer));
+        assert_eq!(PlayerKind::parse("mpv"), Some(PlayerKind::Mpv));
+        assert_eq!(PlayerKind::parse("vlc"), Some(PlayerKind::Vlc));
+        assert_eq!(PlayerKind::parse("iina"), Some(PlayerKind::Iina));
+        assert_eq!(PlayerKind::parse("unknown"), None);
+    }
+
+    #[test]
+    fn test_windows_potplayer_candidate_paths_comprehensive() {
+        let home = PathBuf::from(r"C:\Users\TestUser");
+        let candidates = windows_potplayer_candidate_paths(
+            Some(r"C:\Users\TestUser\AppData\Local"),
+            Some(r"C:\Users\TestUser\AppData\Roaming"),
+            Some(&home),
+        );
+
+        assert!(
+            candidates
+                .contains(&r"D:\Softwares\Pot Player\PotPlayer\PotPlayerMini64.exe".to_string())
+        );
+        assert!(
+            candidates
+                .contains(&r"D:\Softwares\Pot Player\PotPlayer\PotPlayerMini.exe".to_string())
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c.contains("DAUM") && c.contains("PotPlayerMini64.exe"))
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c.contains("DAUM") && c.contains("PotPlayerMini.exe"))
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c.contains("WinGet") && c.contains("PotPlayerMini64.exe"))
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c.contains("WinGet") && c.contains("PotPlayerMini.exe"))
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c.contains("scoop") && c.contains("PotPlayerMini64.exe"))
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c.contains("scoop") && c.contains("PotPlayerMini.exe"))
+        );
+    }
+
+    #[test]
+    fn test_potplayer_detection_priority_order() {
+        let _lock = ENV_MUTEX.lock().unwrap();
+        clear_cached_player_executables();
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("potplayer_detect_test_{stamp}"));
+        let env_dir = root.join("env");
+        let reg_dir = root.join("reg");
+        let std_dir = root.join("std");
+        let path_dir = root.join("path");
+        std::fs::create_dir_all(&env_dir).unwrap();
+        std::fs::create_dir_all(&reg_dir).unwrap();
+        std::fs::create_dir_all(&std_dir).unwrap();
+        std::fs::create_dir_all(&path_dir).unwrap();
+
+        let env_exe = env_dir.join("PotPlayerMini64.exe");
+        let reg_exe = reg_dir.join("PotPlayerMini64.exe");
+        let std_exe = std_dir.join("PotPlayerMini.exe");
+        let path_exe = path_dir.join(if cfg!(windows) {
+            "PotPlayerMini64.exe"
+        } else {
+            "PotPlayerMini64"
+        });
+        std::fs::write(&env_exe, b"").unwrap();
+        std::fs::write(&reg_exe, b"").unwrap();
+        std::fs::write(&std_exe, b"").unwrap();
+        std::fs::write(&path_exe, b"").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&path_exe).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path_exe, perms).unwrap();
+        }
+
+        let orig_env = std::env::var_os("MOVIEBOX_POTPLAYER_PATH");
+        let orig_path = std::env::var_os("PATH");
+
+        let reg_list = vec![reg_exe.to_string_lossy().into_owned()];
+        let std_list = vec![std_exe.to_string_lossy().into_owned()];
+        let bin_names = if cfg!(windows) {
+            &["PotPlayerMini64.exe", "PotPlayerMini.exe"][..]
+        } else {
+            &["PotPlayerMini64", "PotPlayerMini"][..]
+        };
+
+        // 1. Env var beats registry, standard, and PATH
+        unsafe {
+            std::env::set_var("MOVIEBOX_POTPLAYER_PATH", &env_exe);
+            std::env::set_var("PATH", &path_dir);
+        }
+        assert_eq!(
+            probe_potplayer_with("MOVIEBOX_POTPLAYER_PATH", &reg_list, &std_list, bin_names),
+            Some(env_exe.to_string_lossy().into_owned())
+        );
+
+        // 2. Registry beats standard and PATH
+        unsafe {
+            std::env::remove_var("MOVIEBOX_POTPLAYER_PATH");
+        }
+        assert_eq!(
+            probe_potplayer_with("MOVIEBOX_POTPLAYER_PATH", &reg_list, &std_list, bin_names),
+            Some(reg_exe.to_string_lossy().into_owned())
+        );
+
+        // 3. Standard path beats PATH
+        assert_eq!(
+            probe_potplayer_with("MOVIEBOX_POTPLAYER_PATH", &[], &std_list, bin_names),
+            Some(std_exe.to_string_lossy().into_owned())
+        );
+
+        // 4. PATH lookup when env, registry, and standard paths are empty/missing
+        assert_eq!(
+            probe_potplayer_with("MOVIEBOX_POTPLAYER_PATH", &[], &[], bin_names),
+            Some(path_exe.to_string_lossy().into_owned())
+        );
+
+        unsafe {
+            if let Some(v) = orig_env {
+                std::env::set_var("MOVIEBOX_POTPLAYER_PATH", v);
+            } else {
+                std::env::remove_var("MOVIEBOX_POTPLAYER_PATH");
+            }
+            if let Some(v) = orig_path {
+                std::env::set_var("PATH", v);
+            } else {
+                std::env::remove_var("PATH");
+            }
+        }
+        clear_cached_player_executables();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_potplayer_command_construction_passes_stream_url_directly() {
+        let _lock = ENV_MUTEX.lock().unwrap();
+        clear_cached_player_executables();
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("potplayer_cmd_test_{stamp}"));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let fake_exe = temp_dir.join("PotPlayerMini64.exe");
+        std::fs::write(&fake_exe, b"").unwrap();
+
+        let orig_env = std::env::var_os("MOVIEBOX_POTPLAYER_PATH");
+        unsafe {
+            std::env::set_var("MOVIEBOX_POTPLAYER_PATH", &fake_exe);
+        }
+
+        let stream_url = "https://cdn.example.com/path/video file.mp4?token=a&b=1";
+        let cmd = command(
+            PlayerKind::PotPlayer,
+            stream_url,
+            Some("https://cdn.example.com/sub.srt"),
+            &[("User-Agent".to_string(), "MovieBox-UA".to_string())],
+            Some((1280, 720)),
+            Some(120),
+            None,
+            Some(1080),
+        );
+
+        let program = cmd.get_program().to_string_lossy().into_owned();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+
+        assert_eq!(program, fake_exe.to_string_lossy());
+        assert_eq!(args, vec![stream_url.to_string()]);
+
+        unsafe {
+            if let Some(v) = orig_env {
+                std::env::set_var("MOVIEBOX_POTPLAYER_PATH", v);
+            } else {
+                std::env::remove_var("MOVIEBOX_POTPLAYER_PATH");
+            }
+        }
+        clear_cached_player_executables();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_detect_includes_potplayer_on_windows_when_present() {
+        let _lock = ENV_MUTEX.lock().unwrap();
+        clear_cached_player_executables();
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("potplayer_win_detect_{stamp}"));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let fake_exe = temp_dir.join("PotPlayerMini64.exe");
+        std::fs::write(&fake_exe, b"").unwrap();
+
+        let orig_env = std::env::var_os("MOVIEBOX_POTPLAYER_PATH");
+        unsafe {
+            std::env::set_var("MOVIEBOX_POTPLAYER_PATH", &fake_exe);
+        }
+
+        let detected = detect();
+        assert!(detected.contains(&PlayerKind::PotPlayer));
+
+        unsafe {
+            if let Some(v) = orig_env {
+                std::env::set_var("MOVIEBOX_POTPLAYER_PATH", v);
+            } else {
+                std::env::remove_var("MOVIEBOX_POTPLAYER_PATH");
+            }
+        }
+        clear_cached_player_executables();
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

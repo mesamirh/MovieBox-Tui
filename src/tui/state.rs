@@ -114,6 +114,7 @@ pub fn settings_player_label(choice: Option<&str>) -> &'static str {
         Some("mpv") => "MPV",
         Some("vlc") => "VLC",
         Some("iina") => "IINA",
+        Some("potplayer") => "PotPlayer",
         Some("android") => "Android Player",
         Some(_) => "Custom",
     }
@@ -256,6 +257,7 @@ pub struct AppState {
     pub vlc_path: Option<String>,
     pub mpv_path: Option<String>,
     pub iina_path: Option<String>,
+    pub potplayer_path: Option<String>,
     pub is_loading: bool,
     pub is_resolving_playback: bool,
     pub has_streams_settled: bool,
@@ -429,6 +431,7 @@ impl Default for AppState {
             vlc_path: None,
             mpv_path: None,
             iina_path: None,
+            potplayer_path: None,
             is_loading: false,
             is_resolving_playback: false,
             has_streams_settled: false,
@@ -1575,6 +1578,27 @@ mod tests {
         assert_eq!(state.default_player.as_deref(), Some("mpv"));
 
         state.cycle_settings_player(false);
+        assert_eq!(state.default_player.as_deref(), Some("mpv"));
+    }
+
+    #[test]
+    fn test_settings_player_label_and_cycle_with_potplayer() {
+        assert_eq!(settings_player_label(Some("potplayer")), "PotPlayer");
+
+        let mut state = AppState {
+            available_players: vec![PlayerKind::Mpv, PlayerKind::Vlc, PlayerKind::PotPlayer],
+            ..Default::default()
+        };
+        assert_eq!(
+            state.settings_player_choices(),
+            vec!["mpv", "vlc", "potplayer"]
+        );
+
+        state.default_player = Some("vlc".to_string());
+        state.cycle_settings_player(true);
+        assert_eq!(state.default_player.as_deref(), Some("potplayer"));
+
+        state.cycle_settings_player(true);
         assert_eq!(state.default_player.as_deref(), Some("mpv"));
     }
     #[test]
