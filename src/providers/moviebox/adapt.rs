@@ -697,6 +697,59 @@ pub fn is_deprecation_notice_url(url: &str) -> bool {
         || (lower.contains("macdn.aoneroom.com") && lower.contains("/other/"))
 }
 
+pub fn is_preview_stream_url(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|parsed| parsed.path().starts_with("/preview/"))
+}
+
+pub fn low_stream_tier_height(url: &str) -> Option<u64> {
+    let parsed = url::Url::parse(url).ok()?;
+    let rest = parsed.path().strip_prefix("/low/")?;
+    let digit_end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digit_end == 0 {
+        return None;
+    }
+    let after_digits = &rest[digit_end..];
+    if !after_digits.starts_with("p/") {
+        return None;
+    }
+    rest[..digit_end].parse::<u64>().ok().filter(|&h| h > 0)
+}
+
+pub fn is_low_tier_stream_url(url: &str) -> bool {
+    low_stream_tier_height(url).is_some()
+}
+
+pub fn play_info_preview_seconds(payload: &serde_json::Value) -> Option<u64> {
+    let data = payload.get("data").unwrap_or(payload);
+    let streams = data.get("streams")?.as_array()?;
+    for stream in streams {
+        let url = stream.get("url").and_then(|u| u.as_str()).unwrap_or("");
+        if is_preview_stream_url(url) {
+            let duration = stream.get("duration").and_then(|d| {
+                d.as_u64()
+                    .or_else(|| d.as_i64().and_then(|n| u64::try_from(n).ok()))
+                    .or_else(|| d.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            })?;
+            if duration > 0 {
+                return Some(duration);
+            }
+        }
+    }
+    None
+}
+
+pub fn play_info_low_stream_height(payload: &serde_json::Value) -> Option<u64> {
+    let data = payload.get("data").unwrap_or(payload);
+    let streams = data.get("streams")?.as_array()?;
+    for stream in streams {
+        let url = stream.get("url").and_then(|u| u.as_str()).unwrap_or("");
+        if let Some(height) = low_stream_tier_height(url) {
+            return Some(height);
+        }
+    }
+    None
+}
+
 fn to_dash_mpd(url_str: &str) -> Option<String> {
     let base = url_str.trim_end_matches('*').trim_end_matches('/');
     if !base.is_empty()
@@ -1663,5 +1716,55 @@ mod tests {
         let releases = moviebox_resource_json_to_releases(&payload);
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].filename, "Valid Stream");
+    }
+
+    #[test]
+    fn test_preview_and_low_tier_stream_detection() {
+        assert!(is_preview_stream_url(
+            "https://cdn.example.com/preview/12345/clip.mp4?sign=abc"
+        ));
+        assert!(!is_preview_stream_url(
+            "https://cdn.example.com/resource/preview/clip.mp4"
+        ));
+
+        assert_eq!(
+            low_stream_tier_height("https://cdn.example.com/low/360p/stream.mp4?t=1"),
+            Some(360)
+        );
+        assert_eq!(
+            low_stream_tier_height("https://cdn.example.com/low/480p/stream.mp4"),
+            Some(480)
+        );
+        assert_eq!(
+            low_stream_tier_height("https://cdn.example.com/resource/1080p/stream.mp4"),
+            None
+        );
+        assert!(is_low_tier_stream_url(
+            "https://cdn.example.com/low/360p/stream.mp4"
+        ));
+
+        let preview_payload = json!({
+            "data": {
+                "streams": [
+                    {
+                        "url": "https://cdn.example.com/preview/movie.mp4",
+                        "duration": 180
+                    }
+                ]
+            }
+        });
+        assert_eq!(play_info_preview_seconds(&preview_payload), Some(180));
+
+        let low_payload = json!({
+            "data": {
+                "streams": [
+                    {
+                        "url": "https://cdn.example.com/low/480p/movie.mp4",
+                        "duration": 5400
+                    }
+                ]
+            }
+        });
+        assert_eq!(play_info_low_stream_height(&low_payload), Some(480));
     }
 }
