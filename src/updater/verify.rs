@@ -1,6 +1,21 @@
+use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
+
+pub const UPDATE_SIGNING_PUBKEY: [u8; 32] = [
+    0x96, 0x43, 0x1c, 0xa3, 0x5a, 0x95, 0x09, 0x4e, 0xea, 0xd0, 0xcb, 0xdd, 0xc2, 0x8c, 0xa8, 0xba,
+    0xb5, 0x85, 0xc3, 0x0d, 0x92, 0x4a, 0x1d, 0xa9, 0x16, 0x8e, 0xbe, 0x22, 0x4b, 0x41, 0xb5, 0xfc,
+];
+
+pub fn verify_signature(content: &str, signature_b64: &str) -> Result<(), String> {
+    let signature = base64::engine::general_purpose::STANDARD
+        .decode(signature_b64.trim())
+        .map_err(|_| "update signature is not valid base64".to_string())?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &UPDATE_SIGNING_PUBKEY)
+        .verify(content.as_bytes(), &signature)
+        .map_err(|_| "update signature verification failed".to_string())
+}
 
 pub fn compute_sha256(path: &Path) -> Result<String, String> {
     let mut file =
@@ -84,6 +99,14 @@ mod tests {
             hash,
             "a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447"
         );
+    }
+
+    #[test]
+    fn test_verify_signature_test_vector() {
+        let sig = "y9St2VPydTgRwUDcqlVSyJp3I7HXIFIOMm0EToJZT6etrPNH5GWXdPZCJSRBG2EcEvr6VslL9jKSFqjovRPLCw==";
+        assert!(verify_signature("test-vector-content", sig).is_ok());
+        assert!(verify_signature("tampered", sig).is_err());
+        assert!(verify_signature("test-vector-content", "not-base64!!").is_err());
     }
 
     #[test]

@@ -90,6 +90,23 @@ impl Release {
         None
     }
 
+    pub fn find_signature_asset(&self) -> Option<ReleaseAsset> {
+        if let Some(asset) = self.assets.iter().find(|a| a.name == "SHA256SUMS.sig") {
+            return Some(asset.clone());
+        }
+        if self.assets.is_empty() && !self.tag_name.is_empty() {
+            return Some(ReleaseAsset {
+                name: "SHA256SUMS.sig".to_string(),
+                download_url: format!(
+                    "https://github.com/mesamirh/MovieBox-Tui/releases/download/{}/SHA256SUMS.sig",
+                    self.tag_name
+                ),
+                size: None,
+            });
+        }
+        None
+    }
+
     pub fn find_checksum_asset(&self) -> Option<ReleaseAsset> {
         if let Some(asset) = self.assets.iter().find(|a| a.name == "SHA256SUMS") {
             return Some(asset.clone());
@@ -105,12 +122,6 @@ impl Release {
             });
         }
         None
-    }
-
-    pub fn is_compatible_with_current_platform(&self) -> bool {
-        TargetPlatform::current()
-            .and_then(|p| self.find_compatible_asset(p))
-            .is_some()
     }
 }
 

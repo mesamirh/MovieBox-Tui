@@ -5,19 +5,34 @@ use std::path::Path;
 use flate2::read::GzDecoder;
 use tar::Archive;
 
+const MAX_EXTRACTED_BYTES: u64 = 512 * 1024 * 1024;
+
+fn create_staged_file(output_staged_path: &Path) -> Result<File, String> {
+    let _ = std::fs::remove_file(output_staged_path);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output_staged_path)
+        .map_err(|e| format!("failed to create staged binary: {e}"))
+}
+
 pub fn extract_binary(
     archive_path: &Path,
     asset_name: &str,
     expected_binary_name: &str,
     output_staged_path: &Path,
 ) -> Result<(), String> {
-    if asset_name.ends_with(".tar.gz") || asset_name.ends_with(".tgz") {
+    let result = if asset_name.ends_with(".tar.gz") || asset_name.ends_with(".tgz") {
         extract_tar_gz(archive_path, expected_binary_name, output_staged_path)
     } else if asset_name.ends_with(".zip") {
         extract_zip(archive_path, expected_binary_name, output_staged_path)
     } else {
         Err(format!("unsupported archive format: {asset_name}"))
+    };
+    if result.is_err() {
+        let _ = std::fs::remove_file(output_staged_path);
     }
+    result
 }
 
 fn validate_relative_path(path: &Path) -> Result<(), String> {
@@ -58,7 +73,7 @@ fn extract_tar_gz(
         .entries()
         .map_err(|e| format!("corrupt tar archive: {e}"))?
     {
-        let mut entry = entry_result.map_err(|e| format!("tar entry read error: {e}"))?;
+        let entry = entry_result.map_err(|e| format!("tar entry read error: {e}"))?;
         let entry_path = entry
             .path()
             .map_err(|e| format!("tar entry path error: {e}"))?
@@ -71,12 +86,16 @@ fn extract_tar_gz(
             .and_then(|n| n.to_str())
             .unwrap_or("");
         if filename == expected_binary_name {
-            let mut out = File::create(output_staged_path)
-                .map_err(|e| format!("failed to create staged binary: {e}"))?;
-            std::io::copy(&mut entry, &mut out)
+            let mut out = create_staged_file(output_staged_path)?;
+            let copied = std::io::copy(&mut entry.take(MAX_EXTRACTED_BYTES + 1), &mut out)
                 .map_err(|e| format!("failed to write staged binary: {e}"))?;
+            if copied > MAX_EXTRACTED_BYTES {
+                return Err("extracted binary exceeds size cap".to_string());
+            }
             out.flush()
                 .map_err(|e| format!("failed to flush staged binary: {e}"))?;
+            out.sync_all()
+                .map_err(|e| format!("failed to sync staged binary: {e}"))?;
             found = true;
             break;
         }
@@ -103,7 +122,7 @@ fn extract_zip(
     let mut found = false;
 
     for i in 0..zip.len() {
-        let mut file = zip
+        let file = zip
             .by_index(i)
             .map_err(|e| format!("zip entry read error: {e}"))?;
         if file.is_dir() {
@@ -120,15 +139,19 @@ fn extract_zip(
             .and_then(|n| n.to_str())
             .unwrap_or("");
         if filename == expected_binary_name {
-            let mut out = File::create(output_staged_path)
-                .map_err(|e| format!("failed to create staged binary: {e}"))?;
-            let mut buffer = Vec::new();
-            file.read_to_end(&mut buffer)
+            if file.size() > MAX_EXTRACTED_BYTES {
+                return Err("extracted binary exceeds size cap".to_string());
+            }
+            let mut out = create_staged_file(output_staged_path)?;
+            let copied = std::io::copy(&mut file.take(MAX_EXTRACTED_BYTES + 1), &mut out)
                 .map_err(|e| format!("failed to read zip entry data: {e}"))?;
-            out.write_all(&buffer)
-                .map_err(|e| format!("failed to write staged binary: {e}"))?;
+            if copied > MAX_EXTRACTED_BYTES {
+                return Err("extracted binary exceeds size cap".to_string());
+            }
             out.flush()
                 .map_err(|e| format!("failed to flush staged binary: {e}"))?;
+            out.sync_all()
+                .map_err(|e| format!("failed to sync staged binary: {e}"))?;
             found = true;
             break;
         }

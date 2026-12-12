@@ -36,10 +36,62 @@ pub async fn check(current: &str) -> Result<Option<(String, String)>, String> {
 }
 
 pub fn is_newer(current: &str, other: &str) -> bool {
-    let parse = |v: &str| semver::Version::parse(v.trim_start_matches('v'));
-    match (parse(current), parse(other)) {
-        (Ok(cur), Ok(o)) => o > cur,
+    match (parse_version(current), parse_version(other)) {
+        (Some(cur), Some(o)) => cmp_version(&o, &cur) == std::cmp::Ordering::Greater,
         _ => other != current,
+    }
+}
+
+fn parse_version(v: &str) -> Option<(Vec<u64>, Vec<String>)> {
+    let v = v.trim().trim_start_matches('v');
+    let v = v.split('+').next().unwrap_or(v);
+    let (core, pre) = match v.split_once('-') {
+        Some((core, pre)) => (core, pre.split('.').map(str::to_string).collect()),
+        None => (v, Vec::new()),
+    };
+    if core.is_empty() {
+        return None;
+    }
+    let mut nums = Vec::new();
+    for part in core.split('.') {
+        nums.push(part.parse::<u64>().ok()?);
+    }
+    Some((nums, pre))
+}
+
+fn cmp_version(a: &(Vec<u64>, Vec<String>), b: &(Vec<u64>, Vec<String>)) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    for i in 0..a.0.len().max(b.0.len()) {
+        let ord =
+            a.0.get(i)
+                .copied()
+                .unwrap_or(0)
+                .cmp(&b.0.get(i).copied().unwrap_or(0));
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    match (a.1.is_empty(), b.1.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            for i in 0..a.1.len().max(b.1.len()) {
+                let (Some(x), Some(y)) = (a.1.get(i), b.1.get(i)) else {
+                    return a.1.len().cmp(&b.1.len());
+                };
+                let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(xn), Ok(yn)) => xn.cmp(&yn),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    _ => x.cmp(y),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            Ordering::Equal
+        }
     }
 }
 

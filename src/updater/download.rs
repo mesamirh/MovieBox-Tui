@@ -5,12 +5,43 @@ use tokio::io::AsyncWriteExt;
 
 use super::check::{download_client, http_client};
 
-pub async fn download_file(url: &str, destination: &Path) -> Result<(), String> {
-    if !url.starts_with("https://")
-        && !url.starts_with("http://127.0.0.1")
-        && !url.starts_with("http://localhost")
+const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_TEXT_BYTES: usize = 1024 * 1024;
+
+fn validate_download_url(url: &str) -> Result<(), String> {
+    let parsed =
+        reqwest::Url::parse(url).map_err(|_| "refusing invalid download url".to_string())?;
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let loopback = parsed.host_str().is_some_and(|host| {
+                host.eq_ignore_ascii_case("localhost")
+                    || host == "127.0.0.1"
+                    || host == "::1"
+                    || host == "[::1]"
+            });
+            if loopback {
+                Ok(())
+            } else {
+                Err("refusing non-https download url".to_string())
+            }
+        }
+        _ => Err("refusing non-https download url".to_string()),
+    }
+}
+
+pub async fn download_file(
+    url: &str,
+    destination: &Path,
+    expected_size: Option<u64>,
+) -> Result<(), String> {
+    validate_download_url(url)?;
+    if let Some(expected) = expected_size
+        && expected > MAX_DOWNLOAD_BYTES
     {
-        return Err("refusing non-https download url".to_string());
+        return Err(format!(
+            "refusing oversized download ({expected} bytes > {MAX_DOWNLOAD_BYTES})"
+        ));
     }
 
     let client = download_client()?;
@@ -42,6 +73,14 @@ pub async fn download_file(url: &str, destination: &Path) -> Result<(), String> 
             return Err(format!("download failed with status {status}"));
         }
 
+        if let Some(len) = resp.content_length()
+            && len > MAX_DOWNLOAD_BYTES
+        {
+            return Err(format!(
+                "refusing oversized download ({len} bytes > {MAX_DOWNLOAD_BYTES})"
+            ));
+        }
+
         let mut file = match tokio::fs::File::create(destination).await {
             Ok(f) => f,
             Err(e) => return Err(format!("failed to create temp download file: {e}")),
@@ -49,10 +88,24 @@ pub async fn download_file(url: &str, destination: &Path) -> Result<(), String> 
 
         let mut stream = resp.bytes_stream();
         let mut write_err = None;
+        let mut written: u64 = 0;
 
-        while let Some(chunk_res) = stream.next().await {
+        while let Some(chunk_res) =
+            match tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await {
+                Ok(opt) => opt,
+                Err(_) => {
+                    write_err = Some("download stalled (30s idle timeout)".to_string());
+                    None
+                }
+            }
+        {
             match chunk_res {
                 Ok(chunk) => {
+                    written += chunk.len() as u64;
+                    if written > MAX_DOWNLOAD_BYTES {
+                        write_err = Some(format!("download exceeds {MAX_DOWNLOAD_BYTES} byte cap"));
+                        break;
+                    }
                     if let Err(e) = file.write_all(&chunk).await {
                         write_err = Some(format!("failed to write download data: {e}"));
                         break;
@@ -63,6 +116,15 @@ pub async fn download_file(url: &str, destination: &Path) -> Result<(), String> 
                     break;
                 }
             }
+        }
+
+        if write_err.is_none()
+            && let Some(expected) = expected_size
+            && expected != written
+        {
+            write_err = Some(format!(
+                "download size mismatch: expected {expected} bytes, got {written}"
+            ));
         }
 
         if let Some(err) = write_err {
@@ -87,12 +149,7 @@ pub async fn download_file(url: &str, destination: &Path) -> Result<(), String> 
 }
 
 pub async fn download_text(url: &str) -> Result<String, String> {
-    if !url.starts_with("https://")
-        && !url.starts_with("http://127.0.0.1")
-        && !url.starts_with("http://localhost")
-    {
-        return Err("refusing non-https download url".to_string());
-    }
+    validate_download_url(url)?;
 
     let client = http_client()?;
     let resp = client
@@ -108,7 +165,55 @@ pub async fn download_text(url: &str) -> Result<String, String> {
         ));
     }
 
-    resp.text()
+    crate::net::read_capped_text(resp, MAX_TEXT_BYTES)
         .await
         .map_err(|e| format!("failed to decode text response: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_download_url_rejects_non_https_and_prefix_tricks() {
+        assert!(validate_download_url("https://github.com/x/y").is_ok());
+        assert!(validate_download_url("http://127.0.0.1:8080/x").is_ok());
+        assert!(validate_download_url("http://localhost/x").is_ok());
+        assert!(validate_download_url("http://[::1]/x").is_ok());
+
+        assert!(validate_download_url("http://evil.com/x").is_err());
+        assert!(validate_download_url("http://localhost.evil.com/x").is_err());
+        assert!(validate_download_url("http://127.0.0.1@evil.com/x").is_err());
+        assert!(validate_download_url("http://127.0.0.1.evil.com/x").is_err());
+        assert!(validate_download_url("ftp://127.0.0.1/x").is_err());
+        assert!(validate_download_url("not a url").is_err());
+    }
+
+    #[tokio::test]
+    async fn download_text_and_file_reject_plaintext_before_network() {
+        let err = download_text("http://169.254.169.254/latest/meta-data/")
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("refusing non-https"),
+            "unexpected error: {err}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out.bin");
+        let err = download_file("http://evil.example.com/x", &dest, None)
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("refusing non-https"),
+            "unexpected error: {err}"
+        );
+        assert!(!dest.exists());
+
+        let err = download_file("https://example.com/x", &dest, Some(u64::MAX))
+            .await
+            .unwrap_err();
+        assert!(err.contains("oversized"), "unexpected error: {err}");
+        assert!(!dest.exists());
+    }
 }

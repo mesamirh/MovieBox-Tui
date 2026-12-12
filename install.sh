@@ -569,14 +569,26 @@ if [ ! -w "$INSTALL_DIR" ] && [ ! -w "$(dirname "$INSTALL_DIR")" ]; then
 fi
 
 install_binary() {
-    tar -xzf "$TMP_DIR/$FILE" -C "$TMP_DIR"
+    # Extract only the expected member, stage beside the target, smoke-test
+    # the staged copy, then atomically rename over the old binary. The old
+    # binary is never deleted before the new one is proven.
+    tar -xzf "$TMP_DIR/$FILE" -C "$TMP_DIR" "./$BIN_NAME" 2>/dev/null || \
+        tar -xzf "$TMP_DIR/$FILE" -C "$TMP_DIR" "$BIN_NAME"
     if [ ! -f "$TMP_DIR/$BIN_NAME" ]; then
         return 1
     fi
 
-    rm -f "$APP_PATH"
-    cp "$TMP_DIR/$BIN_NAME" "$APP_PATH"
-    chmod 755 "$APP_PATH"
+    local staged="$INSTALL_DIR/.${BIN_NAME}.new.$$"
+    cp "$TMP_DIR/$BIN_NAME" "$staged" || return 1
+    chmod 755 "$staged" || { rm -f "$staged"; return 1; }
+    if ! "$staged" --version >/dev/null 2>&1; then
+        rm -f "$staged"
+        return 1
+    fi
+    if [ -f "$APP_PATH" ]; then
+        cp "$APP_PATH" "$APP_PATH.old" 2>/dev/null || true
+    fi
+    mv -f "$staged" "$APP_PATH"
 }
 
 run_spinner "[4/4] Installing binary to $INSTALL_DIR" install_binary || exit 1

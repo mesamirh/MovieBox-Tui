@@ -311,6 +311,8 @@ $ZipFile = Join-Path $TempDir $ArchiveName
 $ChecksumFile = Join-Path $TempDir "SHA256SUMS"
 $BaseUrl = "https://github.com/$Repo/releases/download/$TargetVersion"
 $Url = "$BaseUrl/$ArchiveName"
+$StagedExe = $null
+$BackupVerified = $false
 
 try {
     Write-Step "[2/4] Downloading $ArchiveName..."
@@ -336,12 +338,6 @@ try {
         New-Item -ItemType Directory -Force -Path $EffectiveInstallDir | Out-Null
     }
 
-    $RunningProcesses = Get-Process -Name "moviebox-tui" -ErrorAction SilentlyContinue
-    if ($RunningProcesses) {
-        $RunningProcesses | Stop-Process -Force
-        Start-Sleep -Seconds 1
-    }
-
     Expand-Archive -Path $ZipFile -DestinationPath $TempDir -Force
     $ExtractedExe = Join-Path $TempDir $BinName
     if (-not (Test-Path $ExtractedExe)) {
@@ -349,15 +345,60 @@ try {
     }
 
     try { Unblock-File -Path $ExtractedExe -ErrorAction SilentlyContinue } catch {}
-    Move-Item -Path $ExtractedExe -Destination $ExePath -Force
-    try { Unblock-File -Path $ExePath -ErrorAction SilentlyContinue } catch {}
+    # Prove the new binary before touching the installed one or any
+    # running process.
     try {
-        $SmokeOutput = (& $ExePath --version 2>&1 | Out-String)
+        & $ExtractedExe --version 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) {
-            Write-Warn "Verification note: $SmokeOutput"
+            throw "Extracted binary failed its smoke test (exit code $LASTEXITCODE)."
         }
     } catch {
-        Write-Warn "Verification note: $_"
+        throw "Extracted binary failed its smoke test: $_"
+    }
+
+    $StagedExe = Join-Path $EffectiveInstallDir ".$BinName.new.$PID"
+    Copy-Item -Path $ExtractedExe -Destination $StagedExe -Force
+
+    $RunningProcesses = Get-Process -Name "moviebox-tui" -ErrorAction SilentlyContinue
+    if ($RunningProcesses) {
+        $RunningProcesses | Stop-Process -Force
+        # Wait until the exe is actually gone (AV/indexer can hold the lock
+        # past process exit); only then is replacing it safe.
+        $WaitDeadline = (Get-Date).AddSeconds(15)
+        while ((Get-Process -Name "moviebox-tui" -ErrorAction SilentlyContinue) -and
+               ((Get-Date) -lt $WaitDeadline)) {
+            Start-Sleep -Milliseconds 250
+        }
+        if (Get-Process -Name "moviebox-tui" -ErrorAction SilentlyContinue) {
+            throw "moviebox-tui is still running and locking the executable; close it and retry."
+        }
+    }
+
+    $BackupVerified = $false
+    if (Test-Path $ExePath) {
+        # Remove any stale backup first, then verify ours by size so a
+        # failed copy can never restore a previous install's binary.
+        Remove-Item "$ExePath.old" -Force -ErrorAction SilentlyContinue
+        Copy-Item -Path $ExePath -Destination "$ExePath.old" -Force
+        $BackupVerified = (Test-Path "$ExePath.old") -and
+            ((Get-Item "$ExePath.old").Length -eq (Get-Item $ExePath).Length)
+        if (-not $BackupVerified) {
+            throw "Failed to back up the current binary; aborting install."
+        }
+    }
+    Move-Item -Path $StagedExe -Destination $ExePath -Force
+    try { Unblock-File -Path $ExePath -ErrorAction SilentlyContinue } catch {}
+    try {
+        & $ExePath --version 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Installed binary failed its smoke test (exit code $LASTEXITCODE)."
+        }
+    } catch {
+        if ($BackupVerified -and (Test-Path "$ExePath.old")) {
+            Copy-Item -Path "$ExePath.old" -Destination $ExePath -Force -ErrorAction SilentlyContinue
+            Write-Warn "Restored previous binary from $ExePath.old"
+        }
+        throw "Installed binary failed its smoke test: $_"
     }
     Write-Success "[4/4] Binary installed to $ExePath"
 } catch {
@@ -366,6 +407,9 @@ try {
     return
 } finally {
     Remove-Item $TempDir -Recurse -Force -ErrorAction SilentlyContinue
+    if ($StagedExe -and (Test-Path $StagedExe)) {
+        Remove-Item $StagedExe -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $PathModified = $false

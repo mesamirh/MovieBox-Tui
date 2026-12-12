@@ -339,6 +339,27 @@ jobs:
               hash=$(sha256sum "$file" | awk '{print $1}')
               echo "$hash  $(basename "$file")"
             done > SHA256SUMS
+          echo "# release v${{ needs.check-version.outputs.version }}" >> SHA256SUMS
+
+      - name: Sign checksums
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::UPDATE_SIGNING_KEY secret is not set; refusing to publish an unsigned release (new clients would refuse to update to it)."
+            exit 1
+          fi
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > /tmp/update-signing.pem
+          openssl pkeyutl -sign -rawin -inkey /tmp/update-signing.pem -in SHA256SUMS -out /tmp/sig.raw
+          base64 -w0 /tmp/sig.raw > SHA256SUMS.sig
+          # Round-trip verify against the public key embedded in src/updater/verify.rs
+          printf '302a300506032b6570032100' | xxd -r -p > /tmp/pub.der
+          printf '%s' '96431ca35a95094eead0cbddc28ca8bab585c30d924a1da9168ebe224b41b5fc' | xxd -r -p >> /tmp/pub.der
+          openssl pkey -pubin -inform DER -in /tmp/pub.der -out /tmp/pub.pem
+          openssl pkeyutl -verify -rawin -pubin -inkey /tmp/pub.pem -in SHA256SUMS -sigfile /tmp/sig.raw
+          rm -f /tmp/update-signing.pem /tmp/sig.raw /tmp/pub.der /tmp/pub.pem
+          test -s SHA256SUMS.sig
+          echo "Signed and verified SHA256SUMS ($(wc -c < SHA256SUMS.sig) bytes of signature)"
 
       - name: Attest release artifacts
         uses: actions/attest-build-provenance@v4
@@ -347,6 +368,7 @@ jobs:
             artifacts/**/MovieBox_*.tar.gz
             artifacts/**/MovieBox_*.zip
             SHA256SUMS
+            SHA256SUMS.sig
 
       - name: Publish Release
         uses: softprops/action-gh-release@v3
@@ -359,3 +381,4 @@ jobs:
             artifacts/**/MovieBox_*.tar.gz
             artifacts/**/MovieBox_*.zip
             SHA256SUMS
+            SHA256SUMS.sig

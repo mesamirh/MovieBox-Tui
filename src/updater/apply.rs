@@ -172,7 +172,16 @@ pub fn apply_staged_binary(
 }
 
 pub fn persistent_staging_path(current_exe: &Path) -> PathBuf {
-    current_exe.with_file_name(STAGED_BINARY_FILENAME)
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    current_exe.with_file_name(format!(
+        ".moviebox_update_staged_{}_{nanos}_{n}",
+        std::process::id()
+    ))
 }
 
 pub fn stale_update_artifacts(current_exe: &Path) -> Vec<PathBuf> {
@@ -180,6 +189,7 @@ pub fn stale_update_artifacts(current_exe: &Path) -> Vec<PathBuf> {
         current_exe.with_file_name(STAGED_BINARY_FILENAME),
         current_exe.with_file_name(HELPER_SCRIPT_FILENAME),
         current_exe.with_extension("old"),
+        current_exe.with_file_name("moviebox_update_failed.txt"),
     ]
 }
 
@@ -187,67 +197,127 @@ pub fn cleanup_stale_update_artifacts(current_exe: &Path) {
     for path in stale_update_artifacts(current_exe) {
         let _ = std::fs::remove_file(path);
     }
+    if let Some(parent) = current_exe.parent()
+        && let Ok(entries) = std::fs::read_dir(parent)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_string_lossy()
+                .starts_with(".moviebox_update_staged")
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
-fn replace_binary_with_backup(staged_path: &Path, current_exe: &Path) -> Result<(), String> {
-    let backup_path = current_exe.with_extension("old");
-    if backup_path.exists() {
-        let _ = std::fs::remove_file(&backup_path);
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = std::fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
     }
+}
 
-    if let Err(e) = std::fs::rename(current_exe, &backup_path) {
-        if let Err(copy_err) = std::fs::copy(current_exe, &backup_path) {
-            return Err(format!(
-                "failed to backup existing binary: {e} (copy: {copy_err})"
-            ));
-        }
-    }
-
-    let install_result = match std::fs::rename(staged_path, current_exe) {
-        Ok(_) => Ok(()),
-        Err(_) => match std::fs::copy(staged_path, current_exe) {
-            Ok(_) => {
-                let _ = std::fs::remove_file(staged_path);
-                Ok(())
-            }
-            Err(copy_err) => Err(format!("failed to replace binary: {copy_err}")),
-        },
-    };
-
-    if let Err(err) = install_result {
-        if backup_path.exists() {
-            if current_exe.exists() {
-                let _ = std::fs::remove_file(current_exe);
-            }
-            let _ = std::fs::rename(&backup_path, current_exe);
-        }
-        return Err(err);
-    }
-
+fn set_executable(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(metadata) = std::fs::metadata(current_exe) {
-            let mut perms = metadata.permissions();
-            perms.set_mode(0o755);
-            let _ = std::fs::set_permissions(current_exe, perms);
-        }
+        let mut perms = std::fs::metadata(path)
+            .map_err(|e| format!("staged binary metadata error: {e}"))?
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms)
+            .map_err(|e| format!("failed to set executable permissions: {e}"))?;
+    }
+    Ok(())
+}
+
+fn replace_binary_with_backup(staged_path: &Path, current_exe: &Path) -> Result<(), String> {
+    use std::io::Write as _;
+    {
+        let mut staged = std::fs::OpenOptions::new()
+            .write(true)
+            .open(staged_path)
+            .map_err(|e| format!("failed to open staged binary: {e}"))?;
+        staged
+            .flush()
+            .map_err(|e| format!("failed to flush staged binary: {e}"))?;
+        staged
+            .sync_all()
+            .map_err(|e| format!("failed to sync staged binary: {e}"))?;
     }
 
+    set_executable(staged_path)?;
+
+    let backup_path = current_exe.with_extension("old");
+    let _ = std::fs::remove_file(&backup_path);
+    if std::fs::hard_link(current_exe, &backup_path).is_err()
+        && let Err(copy_err) = std::fs::copy(current_exe, &backup_path)
+    {
+        return Err(format!("failed to backup existing binary: {copy_err}"));
+    }
+
+    match std::fs::rename(staged_path, current_exe) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default();
+            let tmp = current_exe.with_extension(format!("new-{}-{nanos}", std::process::id()));
+            let copied = std::fs::copy(staged_path, &tmp)
+                .and_then(|_| {
+                    let mut f = std::fs::OpenOptions::new().write(true).open(&tmp)?;
+                    f.flush()?;
+                    f.sync_all()?;
+                    Ok(())
+                })
+                .and_then(|()| {
+                    std::fs::rename(&tmp, current_exe).inspect_err(|_| {
+                        let _ = std::fs::remove_file(&tmp);
+                    })
+                });
+            match copied {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(staged_path);
+                    Ok(())
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    Err(format!(
+                        "failed to replace binary: {e} (previous version kept at {})",
+                        backup_path.display()
+                    ))
+                }
+            }
+        }
+    }?;
+
+    if let Err(e) = set_executable(current_exe) {
+        log::warn!("post-update chmod failed (binary already replaced): {e}");
+    }
+    sync_parent_dir(current_exe);
     Ok(())
 }
 
 fn render_helper_script(pid: u32) -> String {
     [
         "@echo off".to_string(),
+        "set /a waited=0".to_string(),
         ":wait_loop".to_string(),
         format!(
             "%SystemRoot%\\System32\\tasklist.exe /FI \"PID eq {pid}\" 2>NUL | %SystemRoot%\\System32\\find.exe \"{pid}\" >NUL"
         ),
         "if %ERRORLEVEL% == 0 (".to_string(),
+        "    set /a waited+=1".to_string(),
+        "    if %waited% GEQ 60 goto wait_done".to_string(),
         "    %SystemRoot%\\System32\\timeout.exe /t 1 /nobreak >NUL".to_string(),
         "    goto wait_loop".to_string(),
         ")".to_string(),
+        ":wait_done".to_string(),
         "set /a attempts=0".to_string(),
         ":move_loop".to_string(),
         "move /y \"%MB_STAGED_PATH%\" \"%MB_TARGET_EXE%\" >NUL 2>&1".to_string(),
@@ -257,6 +327,9 @@ fn render_helper_script(pid: u32) -> String {
         "        %SystemRoot%\\System32\\timeout.exe /t 1 /nobreak >NUL".to_string(),
         "        goto move_loop".to_string(),
         "    )".to_string(),
+        "    echo update failed: move attempts exhausted > \"%~dp0moviebox_update_failed.txt\"".to_string(),
+        "    start \"\" \"%MB_TARGET_EXE%\"".to_string(),
+        "    exit /b 1".to_string(),
         ")".to_string(),
         "if exist \"%MB_STAGED_PATH%\" del /f /q \"%MB_STAGED_PATH%\"".to_string(),
         "start \"\" \"%MB_TARGET_EXE%\"".to_string(),
@@ -271,8 +344,18 @@ fn spawn_windows_helper(staged_path: &Path, current_exe: &Path) -> Result<(), St
 
     let script_content = render_helper_script(pid);
 
-    std::fs::write(&helper_path, script_content)
-        .map_err(|e| format!("failed to write Windows update helper: {e}"))?;
+    let _ = std::fs::remove_file(&helper_path);
+    {
+        use std::io::Write as _;
+        let mut helper = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&helper_path)
+            .map_err(|e| format!("failed to write Windows update helper: {e}"))?;
+        helper
+            .write_all(script_content.as_bytes())
+            .map_err(|e| format!("failed to write Windows update helper: {e}"))?;
+    }
 
     let mut cmd = Command::new("cmd.exe");
     cmd.args(["/C", &helper_path.to_string_lossy()]);
@@ -357,7 +440,7 @@ mod tests {
     fn stale_artifacts_cover_staging_and_helper() {
         let exe = Path::new("C:/App/moviebox-tui.exe");
         let paths = stale_update_artifacts(exe);
-        assert_eq!(paths.len(), 3);
+        assert_eq!(paths.len(), 4);
         assert!(
             paths[0]
                 .to_string_lossy()
@@ -398,6 +481,9 @@ mod tests {
         assert!(script.contains("if %attempts% LSS 10 ("));
         assert!(script.contains("if exist \"%MB_STAGED_PATH%\" del /f /q \"%MB_STAGED_PATH%\""));
         assert!(script.contains("start \"\" \"%MB_TARGET_EXE%\""));
+        assert!(script.contains("moviebox_update_failed.txt"));
+        assert!(script.contains("exit /b 1"));
+        assert!(script.contains("if %waited% GEQ 60 goto wait_done"));
         assert_eq!(*lines.last().expect("non-empty"), "del \"%~f0\"");
     }
 
