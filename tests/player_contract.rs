@@ -153,6 +153,30 @@ fn test_iina_cli_contract_uses_plural_sub_files_and_filters_scripts() {
 }
 
 #[test]
+fn test_iina_command_applies_max_height_filter() {
+    let cmd = command(
+        PlayerKind::Iina,
+        "https://cdn.example.com/video.mp4",
+        None,
+        &[],
+        None,
+        None,
+        None,
+        Some(480),
+    );
+    // On macOS with IINA.app present but no reachable iina-cli, the app
+    // fallback path legitimately drops all mpv args.
+    if cmd.get_program() == "open" {
+        return;
+    }
+    let args = get_cmd_args(&cmd);
+    assert!(
+        args.iter().any(|a| a.contains("height<=480")),
+        "IINA max-height filter missing from ytdl format args: {args:?}"
+    );
+}
+
+#[test]
 fn test_mpv_contract_uses_sub_file_and_sanitizes_script_opts() {
     let script_opts = moviebox_tui::tui::player::format_mpv_script_opts(
         "addons,malicious",

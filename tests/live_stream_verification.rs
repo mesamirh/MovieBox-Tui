@@ -286,42 +286,6 @@ async fn test_live_moviebox_mpv_end_to_end_playback() {
 }
 #[tokio::test]
 #[ignore = "live network test; run with cargo test --test live_stream_verification -- --ignored"]
-async fn test_live_moviebox_iina_invocation() {
-    let client = MovieBoxClient::new();
-    client.init().await.expect("client init successful");
-
-    let releases = client
-        .episode_streams("4179386086617137184", 0, 0)
-        .await
-        .expect("fetch movie streams");
-    assert!(!releases.is_empty(), "releases should not be empty");
-
-    let release = &releases[0];
-    let mirror = &release.mirrors[0];
-
-    let cmd = moviebox_tui::player::command(
-        moviebox_tui::player::PlayerKind::Iina,
-        &mirror.resolver_url,
-        None,
-        &mirror.headers,
-        None,
-        None,
-        None,
-        Some(480),
-    );
-    let args: Vec<String> = cmd
-        .get_args()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    println!(
-        "IINA cmd program: {:?}, args: {:?}",
-        cmd.get_program(),
-        args
-    );
-    assert!(args.iter().any(|a| a.contains("height<=480")));
-}
-#[tokio::test]
-#[ignore = "live network test; run with cargo test --test live_stream_verification -- --ignored"]
 async fn test_live_moviebox_dynamic_movie_mpv_playback() {
     let client = MovieBoxClient::new();
     client.init().await.expect("client init successful");
@@ -551,6 +515,7 @@ async fn test_live_fourkhdhub_movie_resolution() {
         .expect("fetch movie releases");
     assert!(!releases.is_empty(), "releases should not be empty");
 
+    let mut resolved_any = false;
     for release in &releases {
         println!("Attempting resolve for: {}", release.filename);
         let start = std::time::Instant::now();
@@ -566,6 +531,7 @@ async fn test_live_fourkhdhub_movie_resolution() {
                     source.source_label
                 );
                 assert!(source.url.starts_with("https://"));
+                resolved_any = true;
                 break;
             }
             Err(e) => {
@@ -574,6 +540,10 @@ async fn test_live_fourkhdhub_movie_resolution() {
             }
         }
     }
+    assert!(
+        resolved_any,
+        "at least one 4KHDHub release must resolve to a playable source"
+    );
 }
 
 #[tokio::test]
@@ -599,6 +569,7 @@ async fn test_live_fourkhdhub_game_of_thrones_resolution() {
         .expect("releases for S01E01");
     assert!(!releases.is_empty(), "S01E01 releases found");
 
+    let mut resolved_any = false;
     for release in &releases {
         println!(
             "Attempting resolve for S01E01 release: {}",
@@ -617,6 +588,7 @@ async fn test_live_fourkhdhub_game_of_thrones_resolution() {
                     source.source_label
                 );
                 assert!(source.url.starts_with("https://"));
+                resolved_any = true;
                 break;
             }
             Err(e) => {
@@ -625,6 +597,10 @@ async fn test_live_fourkhdhub_game_of_thrones_resolution() {
             }
         }
     }
+    assert!(
+        resolved_any,
+        "at least one S01E01 release must resolve to a playable source"
+    );
 }
 
 #[tokio::test]

@@ -105,6 +105,7 @@ fn test_addon_season_episode_token_parsing() {
         parse_season_episode("Attack on Titan Episode 15 1080p"),
         Some((1, 15))
     );
+    assert_eq!(parse_season_episode("ShowS01E02.mkv"), Some((1, 2)));
     assert_eq!(parse_season_episode("Inception 2010 1080p BluRay"), None);
 }
 

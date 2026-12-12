@@ -12,6 +12,7 @@
 - Pass sidecar proxy headers over `stdin`, block `https`-to-`http` redirects and non-public DNS rebinding (while keeping `.localhost`, `.local`, `.internal`, `.lan`, and `.home`), and cap subtitle, playlist, and poster sizes.
 - Write download resume metadata atomically, stage a copy before swapping on Windows `finalize`, reset `416` partials with unknown totals, and smoke-test staged updates with `--version` before replacing the binary.
 - Clear `is_fetching_streams` on the cached-episode timer path, guard poster/TV/playback/caption updates with generation tokens, serialize async config saves, record playback start only after player spawn succeeds, and merge addon refreshes by `manifest_url`.
+- Verify Ed25519 signatures on `SHA256SUMS` (`SHA256SUMS.sig`) in the self-updater, stage and smoke-test binaries in `install.sh`/`install.ps1`, add per-session bearer tokens to the loopback proxy, require validators on download resume, and salvage valid `config.json` fields on partial schema mismatches.
 
 ### Changed
 - Collapse repeated `RequestTaskHandles` methods into `task_slot_methods!`.
@@ -19,6 +20,7 @@
 - Route providers through `DynProvider` and `DynReleaseProvider` adapters in `MovieBoxService`, add explicit path and config injection helpers, and group download-queue transitions on `AppState`.
 - Centralize subtitle fetching, poster decoding, and non-MovieBox release resolution, and remove dead or benchmark-only test files.
 - Fold `ReleaseProvider` into `Provider::episode_streams` and key `ANDROID_OPENERS_CACHE` / `FLATPAK_CACHE` on environment paths.
+- Split `keyboard.rs` key handling into focused handlers, move `tempfile` to `[dev-dependencies]`, and add a weekly opt-in `live-tests.yml` workflow.
 
 ## [0.1.30] - 2026-11-18
 
