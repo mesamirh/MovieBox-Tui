@@ -147,7 +147,7 @@
 - **Download Engine & Subprocess Diagnostics**:
   - Added preflight verification for `ffmpeg` alongside `yt-dlp` in `src/tui/app/download.rs`, failing fast with installation guidance when media muxing tools are missing.
   - Captured child process stderr lines during DASH transfers to surface concrete `yt-dlp` error diagnostics instead of bare exit codes.
-  - Accelerated MovieBox DASH stream downloads from ~0.92 MiB/s to ~10.29 MiB/s by passing `--http-chunk-size 95K` and `--concurrent-fragments 8` to `yt-dlp` with resilient retry policies (`--fragment-retries 10`, `--retries 5`, `--socket-timeout 30`) in `src/tui/app/download.rs`, resetting Alibaba Cloud Tengine's per-request `limit_rate_after 96k` rate-limiter across persistent Keep-Alive sockets.
+  - Accelerated MovieBox DASH stream downloads from ~0.92 MiB/s to ~10.29 MiB/s by passing `--http-chunk-size 95K` and `--concurrent-fragments 8` to `yt-dlp` with retry flags (`--fragment-retries 10`, `--retries 5`, `--socket-timeout 30`) in `src/tui/app/download.rs`, resetting Alibaba Cloud Tengine's per-request `limit_rate_after 96k` rate-limiter across persistent Keep-Alive sockets.
   - Refactored the direct HTTP multi-segment downloader in `src/download.rs` to pre-allocate the `.part` file and write segments in-place via positional `SeekFrom::Start` offsets (scaling concurrency to 4–12 workers down to 16 MB files), eliminating temporary `.part.N` files and the post-download `.assembling` full-file disk copy.
 - **TUI Rendering & Event Loop Performance**:
   - Expanded terminal standard output `BufWriter` capacity from 64 KB to 256 KB in `src/main.rs`, enabling atomic frame flushes and eliminating visual tearing during graphical Sixel and Kitty poster transfers.
@@ -295,7 +295,7 @@
 - **Logging Engine, Crash Diagnostics & Backtrace Capture**:
   - Added stack backtrace capture (`std::backtrace::Backtrace::capture()`) and immediate log buffer flushing (`moviebox_tui::logging::flush()`) to `std::panic::set_hook` in `src/main.rs`, ensuring crash locations and backtraces are committed to disk before terminal restoration and process termination.
   - Standardized default file log level to `info` across all builds in `src/logging.rs`, ensuring session startup metadata, player lifecycle commands, and exit durations are consistently captured without requiring manual `MOVIEBOX_LOG` configuration.
-  - Retained `LoggerHandle` globally in `src/logging.rs` with graceful fallback to default logging levels if `MOVIEBOX_LOG` contains an invalid level specification.
+  - Retained `LoggerHandle` globally in `src/logging.rs` and fell back to default logging levels if `MOVIEBOX_LOG` contains an invalid level specification.
   - Re-routed Windows logs directory (`crate::config::logs_dir()`) to Local AppData (`%LOCALAPPDATA%\moviebox-tui\logs`) to align with documentation and avoid roaming enterprise profile sync issues.
   - Hardened `sanitize_url` in `src/logging.rs` to redact embedded user/password credentials (`user:pass@host`), preserve original URI schemes, and retain port numbers for localhost and custom IPTV ports.
   - Sanitized and bounded player crash error messages (`clean_player_error`) in `src/tui/app/playback.rs`, preventing unbounded stderr streams and CDN auth tokens from leaking into error logs.
@@ -668,7 +668,7 @@
   - Routed Addon Manager dialog access through `/config` when the active provider is `Addons`.
 
 - **Theme Color and Contrast Hardening**:
-  - Added typed background and surface color helper methods on `Theme` (`surface0_color`, `surface1_color`, `surface2_color`, `crust_color`, `mantle_color`) extracting underlying foreground colors with graceful `base` fallback.
+  - Added typed background and surface color helper methods on `Theme` (`surface0_color`, `surface1_color`, `surface2_color`, `crust_color`, `mantle_color`) that extract underlying foreground colors and fall back to `base`.
   - Replaced hardcoded Catppuccin Mocha RGB values across badge, home screen pill, confirmation modal, and settings input backgrounds with dynamic theme color helpers, ensuring correct contrast across all dark and light themes.
   - Fixed resolution badge text on active rows to dynamically derive contrast foreground from `theme.crust_color()` rather than hardcoded Mocha crust RGB (`17, 17, 27`).
   - Fixed inactive modal badge text style from `theme.muted` to `theme.overlay1`, eliminating low-contrast illegibility on `surface1` backgrounds.
@@ -728,7 +728,7 @@
   - Filtered out redundant codec and resolution labels in the `SOURCE` column (e.g. `Multi-Res hevc` or `1080p`), falling back to clean provider origin names (`MovieBox CDN`) when no distinct third-party upload source exists.
 - **Subtitle Episode Mismatch on MovieBox Series**:
   - `fetch_resource_page` now accepts `season` and `episode` parameters and appends `se=`/`ep=` to the API URL.
-  - Added robust string and integer parsing for `se` and `ep` payload values and matched resource items in `episode_streams` and `service.rs` sibling fallback explicitly by `item.se == season && item.ep == episode` rather than unconditionally taking `.first()`, preventing episode 1 resource IDs from being assigned to later episodes.
+  - Added string and integer parsing for `se` and `ep` payload values and matched resource items in `episode_streams` and `service.rs` sibling fallback explicitly by `item.se == season && item.ep == episode` rather than unconditionally taking `.first()`, preventing episode 1 resource IDs from being assigned to later episodes.
   - Fixed `playback.rs` using `selected_details.id.value` (root series ID) instead of `state.active_subject_id` (dub-aware active ID) as the subject key for caption requests; for dubbed variants the two diverge, causing a cache miss and wrong-subject subtitle fetch.
   - Updated all call sites (`download.rs`, `requests.rs` prefetch and season-queue spawns, `playback.rs`) to capture and forward the current `selected_season`/`selected_episode` before spawning async subtitle tasks.
   - Users with pre-existing stale subtitle cache entries can purge old entries via Settings → Maintenance → Purge Cache.
@@ -925,7 +925,7 @@
 ### Added
 - **Home Landing Deck Continue Watching & Multi-Tab Navigation**:
   - Implemented interactive multi-tab landing deck on the Home screen supporting both `Continue Watching` and `Favorites`.
-  - Added seamless `Tab` and `Shift+Tab` keyboard cycling between Continue Watching and Favorites tabs with instant row focus retention.
+  - Added `Tab` and `Shift+Tab` keyboard cycling between Continue Watching and Favorites tabs with row focus retention.
   - Added one-click/key direct resume (`Enter`, `Space`, or `P`) on Continue Watching items, automatically configuring episode advancement, season positioning, and auto-play in Details view.
   - Formatted Continue Watching rows with title truncation, series episode badge (`S01E03`), progress percentage, and remaining duration (`45% · 24m left`).
   - Added mouse support for clicking the landing deck header bar to switch tabs, and double-clicking items to play/open.
@@ -963,7 +963,7 @@
   - Hardened Lua tracker script and state file directory initialization to return `None` on directory creation or write failures rather than passing non-existent paths to media players.
   - Handled web browser launch failures in Settings Hub (`open::that`), logging warnings and displaying the repository URL on headless or restricted environments.
   - Added `CREATE_NO_WINDOW` flag (`0x08000000`) to the Windows update helper process spawn to eliminate console window flashes during in-app updates.
-- **Resilient Cross-Platform Cache Clearing & In-Flight Task Isolation**:
+- **Cross-Platform Cache Clearing & In-Flight Task Isolation**:
   - Hardened `clear_all_cache` with recursive directory contents deletion, leaving the root directory node intact to prevent `ERROR_ACCESS_DENIED` and `ERROR_SHARING_VIOLATION` failures when Windows processes or shells hold folder handles.
   - Added Windows read-only attribute clearing before unlinking locked files.
   - Included external Android subtitle cache directory (`~/storage/downloads/moviebox_subs`) and temporary system subtitle caches in the cache purge sequence.
@@ -1039,7 +1039,7 @@
   - Added compact header formatting to Updating progress modal when inner width is under 42 columns.
   - Added title boundary protection to `ModalFrame`, truncating overly long titles to preserve border integrity.
   - Eliminated dark rectangular halo artifact around modal popups by removing block-level background color overrides from `ModalFrame`, allowing rounded borders to cleanly render against transparent and custom terminal backgrounds without pixel spillage.
-- **Resilient Configuration & Accurate Metadata**:
+- **Configuration Persistence & Metadata Fallbacks**:
   - Safeguarded user TV playlists (`tv_config.json`) and HTTP addons (`addons_config.json`): replaced destructive error-swallowing deletion with timestamped `.corrupt.{timestamp}` file rotation and sanitized logging on JSON parse failures.
   - Eliminated fabricated S01E01 fallback in addon metadata adapter, accurately reporting empty series episodes when an upstream catalog entry lacks episode records instead of injecting unplayable dummy data.
 - **Discover Card Layout & Truncation**:
@@ -1048,7 +1048,7 @@
 - **Update Modal Input Isolation & Event Guards**:
   - Prevented keystroke hijacking: deferred blocking update modal presentation while the user is actively typing in the search bar (`InputMode::Editing`), ensuring keys (`u`, `o`, `Esc`) never trigger unintended update actions.
   - Added input lock during in-flight updates (`is_updating`), consuming all keyboard and mouse events to prevent mid-upgrade process termination or disk corruption.
-- **Comprehensive Multi-Platform Player Detection & Dynamic Settings Refresh**:
+- **Multi-Platform Player Detection & Dynamic Settings Refresh**:
   - Expanded Windows MPV and VLC candidate discovery across executable-adjacent directories (`.\mpv.exe`, `.\vlc.exe`), WinGet Packages (`%LOCALAPPDATA%\Microsoft\WinGet\Packages`), user `Downloads` and `Desktop` extractions, `mpv.net` (`mpvnet.exe`, `mpv.net`), `mpv.com`, Scoop apps and shims, Chocolatey, portable drive roots (`C:\mpv`, `C:\vlc`, `C:\tools`), and Windows Registry `App Paths` and `Environment\Path`.
   - Expanded macOS and Linux discovery across Nix profiles (`~/.nix-profile/bin`, `/run/current-system/sw/bin`), Homebrew, MacPorts, user `.local/bin`, and user/system Flatpak exports.
   - Replaced permanent negative caching (`OnceLock<Option<String>>`) with non-negative path caching across MPV, VLC, IINA, and Android Intent openers, ensuring players installed after cold start are discovered immediately.
@@ -1185,7 +1185,7 @@
   - Added shared geometry calculation (`UpdateModalLayout`, `update_modal_layout`) guaranteeing 1:1 synchronization between popup rendering and mouse hit testing.
   - Added release asset data modeling (`Release`, `ReleaseAsset`, `TargetPlatform`) with deterministic platform compatibility detection across macOS Universal, Linux x64/arm64, Windows x64/arm64, and Android Termux ARM64.
   - Added dedicated integration test suite `tests/update_lifecycle.rs` testing update single-flighting, error recovery, mouse hit testing, and asset filtering.
-- **Comprehensive QA & Regression Test Architecture**:
+- **QA & Regression Test Suite**:
   - Introduced the initial 132-test automated suite covering critical algorithmic boundaries, end-to-end user journeys, watch history reconciliation & precision progress tracking, cross-mode history audit, in-app self-update lifecycle, real-world release artifact downloads, live SHA-256 verification, genuine version upgrade execution, content & metadata loading pipelines, stale request isolation, active player session lifecycle & duplicate launch protection, dynamic slash command autocomplete (`/download-dir reset`), search/command draft cancellation via `Esc`, error handling, addon manifest validation, mouse interactions, modal dismissals, TUI rendering across terminal size matrices, state reconciliation, crypto HMAC signing, download chunk arithmetic, and URL/stem security.
   - Added structured integration tests in `tests/` (including content, error, TUI, history, Favorites, update, release, cache, player, TV playlist, addon, download, and URL-security suites) and test fixtures (`tests/fixtures/`).
   - Added [`docs/testing.md`](docs/testing.md) detailing test architecture, command references, and manual QA procedures.
@@ -1195,7 +1195,7 @@
   - Added two-tone smooth scrub line progress bars (`━─────── 1% (2h 18m left) • Watched 11h ago`) and completion status badges (`[✓ Completed]`, `[✓ Watched]`) in `/history` and Details screens.
   - Added cross-provider title-based history deduplication and auto-resume from the last watched position.
 - **Addon Mode Watch History Parity**:
-  - Added full watch history support (`/history`) in Addon Mode matching Streaming Mode, enabling seamless watch progress tracking, scrub bars, and completion badges for community HTTP addon content.
+  - Added full watch history support (`/history`) in Addon Mode matching Streaming Mode, enabling watch progress tracking, scrub bars, and completion badges for community HTTP addon content.
 - **Pluggable Provider Trait & Capability Architecture**:
   - Formalized the public `Provider` and `ReleaseProvider` traits across all built-in scrapers (`MovieBox`, `4KHDHub`, `CircleFTP`, `DhakaFlix`, and `Addons`).
   - Added `ProviderCapabilities` (`supports_search`, `supports_pagination`, `supports_series`, `supports_subtitles`, `supports_homepage`) and `MovieBoxService::capabilities()` for dynamic capability reporting.
@@ -1211,7 +1211,7 @@
   - Fixed Flathub/Flatpak VLC detection failure by adding direct probes for `~/.local/share/flatpak/exports/bin/org.videolan.VLC` and `/var/lib/flatpak/exports/bin/org.videolan.VLC`.
   - Added full Flathub/Flatpak and Snap compatibility for MPV (`io.mpv.Mpv`, `/snap/bin/mpv`).
   - Centralized player process construction (`build_player_process_command`) and standardized subtitle flag arguments (`--sub-file=<path>`) across all platforms.
-- **Codebase Optimization & Comprehensive Caching Architecture**:
+- **Codebase Optimization & Caching**:
   - Centralized application paths (`config_dir`, `data_dir`, `cache_dir`, `logs_dir`, `scripts_dir`, `playback_state_dir`) in `src/config.rs`.
   - Added dedicated disk caching for Addon Mode stream aggregation (`2h` TTL), catalog `/browse` presets (`1h` TTL), and verified manifests (`24h` TTL).
   - Added search pagination caching (`search_{hash}_{page}.json`) preventing redundant API calls when navigating multi-page search results.
@@ -1276,7 +1276,7 @@
   - Fixed misleading `0MB` stream sizes for community addons that omit video sizes by cleanly rendering `--` instead.
 - **Terminal Race Condition & Blank Screen on `/clear-cache`**:
   - Replaced physical terminal clear with a soft image refresh when executing `/clear-cache`, resolving a race condition with terminal emulators that swallowed the full Home screen render and caused the screen to go completely blank after a few seconds.
-  - Added comprehensive state isolation preventing search queries, results, and details states from lingering after cache clears.
+  - Isolated state on cache clears so search queries, results, and details states do not linger afterward.
   - Sanitized slash command input handling to prevent visual query glitches.
   - Replaced standard status messages with elevated toast notifications for cache actions.
 - **Atomic Mode Highlight & Single Active Selection**:
@@ -1285,7 +1285,7 @@
 - **Notification Readability & Word-Boundary Wrapping**:
   - Replaced horizontal middle-truncation with unicode display-width aware word wrapping (`wrap_text`).
   - Added adaptive width (up to 72 chars) and dynamic height scaling with guaranteed unbroken rounded borders.
-- **Resilient Addon Metadata & Fallbacks**:
+- **Addon Metadata Fallbacks**:
   - Added flexible visitors and serde aliases for `genres`, `cast`, `director`, `imdbRating`, `releaseInfo`, and `runtime` preventing deserialization failures across varied community addon JSON schemas.
   - Added multi-tier fallback resolution in the Details screen to guarantee titles, release years, synopsis, and posters are always preserved from search results and previews.
 - **Android / Termux TLS Certificate Compatibility**:
@@ -1369,7 +1369,7 @@
   - Added `MOVIEBOX_NO_IMAGE=1` environment override to disable image probing on slow or headless sessions.
 - **Next-Gen Multi-Tiered Animated Installers (`install.sh` & `install.ps1`)**:
   - Multi-tier progressive rendering with official MovieBox branding and Catppuccin Mocha aesthetic.
-  - Live smooth Braille spinners (`⠋ ⠙ ⠹ ...`), SHA256 cryptographic verification against `SHA256SUMS`, and media player ecosystem detection.
+  - Live Braille spinners (`⠋ ⠙ ⠹ ...`), SHA256 verification against `SHA256SUMS`, and local media player detection.
   - 100% sudo-less user-level installation into `~/.local/bin` (or `%LOCALAPPDATA%\Programs\MovieBox-Tui\bin` on Windows) with automatic non-destructive shell PATH integration and zero password prompts.
   - Added full CLI flags: `--version <tag>`, `--dir <path>`, `--force`, `--dry-run`, and `--uninstall`.
 - **Explicit Download Directory Autocomplete Hints**:
@@ -1412,7 +1412,7 @@
   - Kept chosen audio dub selected and prevented unwanted pane jumping on details refresh.
   - Handled empty query loading states and preset failures gracefully.
 - **Downloads & Playback**:
-  - Resolved MovieBox movie stream key mismatches and hardened resilient download flows.
+  - Resolved MovieBox movie stream key mismatches and tightened download retry/error handling.
   - Protected active downloads from accidental cancellation when typing `x` in the search bar.
   - Fixed playback lock edge cases and subtitle picker clipping.
 - **Theme & Configuration**:

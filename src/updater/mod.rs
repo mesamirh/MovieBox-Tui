@@ -87,7 +87,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_is_newer_comprehensive_matrix() {
+    fn test_is_newer_versions() {
         assert!(is_newer("0.1.9", "0.1.10"));
         assert!(is_newer("0.1.10", "0.1.11"));
         assert!(is_newer("0.1.12", "0.1.13"));

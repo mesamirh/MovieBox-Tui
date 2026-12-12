@@ -1858,7 +1858,7 @@ mod tests {
     }
 
     #[test]
-    fn test_windows_mpv_candidate_paths_comprehensive() {
+    fn test_windows_mpv_candidate_paths() {
         let home = PathBuf::from(r"C:\Users\TestUser");
         let candidates = windows_mpv_candidate_paths(
             Some(r"C:\Users\TestUser\AppData\Local"),
@@ -2344,7 +2344,7 @@ mod tests {
     }
 
     #[test]
-    fn test_player_supports_headers_full_cross_platform_matrix() {
+    fn test_player_header_support() {
         let empty_headers: Vec<(String, String)> = Vec::new();
         let standard_headers = vec![
             ("User-Agent".to_string(), "MovieBox-UA".to_string()),
