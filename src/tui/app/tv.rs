@@ -38,6 +38,7 @@ impl App {
         self.state.active_search_request = self.state.active_search_request.wrapping_add(1);
         self.state.active_details_request = self.state.active_details_request.wrapping_add(1);
         self.state.active_resource_request = self.state.active_resource_request.wrapping_add(1);
+        self.state.active_homepage_request = self.state.active_homepage_request.wrapping_add(1);
         self.state.tick_count = 0;
         self.reset_transient_overlays();
         self.state.input_mode = crate::tui::state::InputMode::Normal;
@@ -45,6 +46,34 @@ impl App {
         self.state.is_loading = false;
         self.state.clear_search_state();
         self.state.clear_details_state();
+    }
+
+    pub(super) fn switch_mode(
+        &mut self,
+        mode: crate::tui::state::AppMode,
+        open_tv_config_if_empty: bool,
+    ) {
+        self.reset_mode_state();
+        self.state.set_mode(mode);
+        match mode {
+            crate::tui::state::AppMode::Tv => {
+                self.state.tv_config_popup = false;
+                self.state.tv_channels.clear();
+                self.announce_mode();
+                self.load_tv_playlists_from_config();
+                self.reload_tv_playlists();
+                if open_tv_config_if_empty && self.state.tv_playlists.is_empty() {
+                    self.action_sender.send(Action::ShowTvConfig).ok();
+                }
+            }
+            crate::tui::state::AppMode::Streaming => {
+                if self.state.active_provider == crate::providers::models::ProviderKind::Addons {
+                    self.state.active_provider = crate::providers::models::ProviderKind::MovieBox;
+                }
+                self.announce_mode();
+            }
+        }
+        self.persist_config();
     }
 
     pub(super) fn announce_mode(&mut self) {
@@ -65,17 +94,7 @@ impl App {
         match action {
             Action::SwitchToTvMode => {
                 if !self.state.is_tv_mode {
-                    self.reset_mode_state();
-                    self.state.set_mode(crate::tui::state::AppMode::Tv);
-                    self.state.tv_config_popup = false;
-                    self.state.tv_channels.clear();
-                    self.announce_mode();
-                    self.load_tv_playlists_from_config();
-                    self.reload_tv_playlists();
-                    if self.state.tv_playlists.is_empty() {
-                        self.action_sender.send(Action::ShowTvConfig).ok();
-                    }
-                    self.persist_config();
+                    self.switch_mode(crate::tui::state::AppMode::Tv, true);
                 }
             }
 

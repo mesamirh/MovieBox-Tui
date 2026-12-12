@@ -54,9 +54,22 @@ pub fn meta_detail_to_media_details(detail: &MetaDetail) -> MediaDetails {
         || !detail.videos.is_empty();
 
     let mut season_map: SeasonEpisodeMap = BTreeMap::new();
+    let mut next_episode: BTreeMap<usize, usize> = BTreeMap::new();
     for video in &detail.videos {
         let s = video.season.unwrap_or(1);
-        let e = video.episode.or(video.number).unwrap_or(1);
+        let e = match video.episode.or(video.number) {
+            Some(explicit) => {
+                let next = next_episode.entry(s).or_insert(1);
+                *next = (*next).max(explicit + 1);
+                explicit
+            }
+            None => {
+                let next = next_episode.entry(s).or_insert(1);
+                let assigned = *next;
+                *next += 1;
+                assigned
+            }
+        };
         let ep_title = video.title.clone().or_else(|| video.name.clone());
         let ep_overview = video.overview.clone().or_else(|| video.description.clone());
         season_map
@@ -169,30 +182,7 @@ pub fn meta_detail_to_media_details(detail: &MetaDetail) -> MediaDetails {
 }
 
 pub fn parse_quality(text: &str) -> Option<String> {
-    let upper = text.to_ascii_uppercase();
-    if upper.contains("2160P") || upper.contains("4K") || upper.contains("UHD") {
-        Some("2160p".to_string())
-    } else if upper.contains("1080P")
-        || upper.contains("FHD")
-        || upper.contains("FULL HD")
-        || upper.contains("FULLHD")
-    {
-        Some("1080p".to_string())
-    } else if upper.contains("720P")
-        || upper
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| w == "HD")
-    {
-        Some("720p".to_string())
-    } else if upper.contains("480P")
-        || upper
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| w == "SD")
-    {
-        Some("480p".to_string())
-    } else {
-        None
-    }
+    crate::providers::models::parse_resolution(text).map(crate::providers::models::resolution_label)
 }
 
 pub fn parse_codec(text: &str) -> Option<String> {
@@ -344,117 +334,7 @@ pub fn detect_stream_host(
 }
 
 pub fn parse_season_episode(text: &str) -> Option<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-
-    let mut i = 0;
-    while i < len {
-        if (bytes[i] == b'S' || bytes[i] == b's') && i + 1 < len && bytes[i + 1].is_ascii_digit() {
-            if i == 0 || !bytes[i - 1].is_ascii_alphanumeric() {
-                let s_start = i + 1;
-                let mut s_end = s_start;
-                while s_end < len && bytes[s_end].is_ascii_digit() {
-                    s_end += 1;
-                }
-                if s_end < len && (s_end - s_start) <= 3 {
-                    if let Ok(s_num) = text[s_start..s_end].parse::<usize>() {
-                        let mut e_idx = s_end;
-                        while e_idx < len
-                            && (bytes[e_idx] == b'.'
-                                || bytes[e_idx] == b' '
-                                || bytes[e_idx] == b'_'
-                                || bytes[e_idx] == b'-')
-                        {
-                            e_idx += 1;
-                        }
-                        if e_idx < len
-                            && (bytes[e_idx] == b'E' || bytes[e_idx] == b'e')
-                            && e_idx + 1 < len
-                            && bytes[e_idx + 1].is_ascii_digit()
-                        {
-                            let e_start = e_idx + 1;
-                            let mut e_end = e_start;
-                            while e_end < len && bytes[e_end].is_ascii_digit() {
-                                e_end += 1;
-                            }
-                            if (e_end - e_start) <= 4 {
-                                if let Ok(e_num) = text[e_start..e_end].parse::<usize>() {
-                                    return Some((s_num, e_num));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (bytes[i] == b'x' || bytes[i] == b'X')
-            && i > 0
-            && bytes[i - 1].is_ascii_digit()
-            && i + 1 < len
-            && bytes[i + 1].is_ascii_digit()
-        {
-            let mut s_start = i - 1;
-            while s_start > 0 && bytes[s_start - 1].is_ascii_digit() {
-                s_start -= 1;
-            }
-            if s_start == 0 || !bytes[s_start - 1].is_ascii_alphanumeric() {
-                let s_str = &text[s_start..i];
-                let mut e_end = i + 1;
-                while e_end < len && bytes[e_end].is_ascii_digit() {
-                    e_end += 1;
-                }
-                let e_str = &text[i + 1..e_end];
-                if s_str.len() <= 3 && e_str.len() <= 4 {
-                    if let (Ok(s_num), Ok(e_num)) = (s_str.parse::<usize>(), e_str.parse::<usize>())
-                    {
-                        if s_num > 0 && s_num < 100 && e_num > 0 && e_num < 10000 {
-                            return Some((s_num, e_num));
-                        }
-                    }
-                }
-            }
-        }
-
-        i += 1;
-    }
-
-    let upper = text.to_ascii_uppercase();
-    if let Some(season_pos) = upper.find("SEASON ") {
-        let after_season = &upper[season_pos + 7..];
-        let s_digits: String = after_season
-            .chars()
-            .skip_while(|c| *c == ' ')
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        if let Ok(s_num) = s_digits.parse::<usize>() {
-            if let Some(ep_pos) = upper.find("EPISODE ") {
-                let after_ep = &upper[ep_pos + 8..];
-                let e_digits: String = after_ep
-                    .chars()
-                    .skip_while(|c| *c == ' ')
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect();
-                if let Ok(e_num) = e_digits.parse::<usize>() {
-                    return Some((s_num, e_num));
-                }
-            }
-        }
-    }
-
-    if let Some(ep_pos) = upper.find("EPISODE ") {
-        let after = &upper[ep_pos + 8..];
-        let digits: String = after
-            .chars()
-            .skip_while(|c| *c == ' ')
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        if let Ok(e_num) = digits.parse::<usize>() {
-            return Some((1, e_num));
-        }
-    }
-
-    None
+    crate::providers::models::parse_season_episode(text)
 }
 
 pub fn stream_item_to_release(

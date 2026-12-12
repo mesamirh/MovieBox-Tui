@@ -258,14 +258,8 @@ impl Release {
     pub fn resolution_u64(&self) -> u64 {
         self.quality
             .as_deref()
-            .and_then(|q| {
-                let trimmed = q.trim();
-                if trimmed.eq_ignore_ascii_case("4k") || trimmed.eq_ignore_ascii_case("uhd") {
-                    return Some(2160);
-                }
-                trimmed.trim_end_matches(['p', 'P']).parse::<u64>().ok()
-            })
-            .unwrap_or(1080)
+            .and_then(parse_resolution)
+            .unwrap_or(0)
     }
 
     pub fn resolution_i64(&self) -> i64 {
@@ -292,6 +286,200 @@ impl Release {
     pub fn direct_url(&self) -> Option<&str> {
         self.mirrors.first().map(|m| m.resolver_url.as_str())
     }
+}
+
+pub fn parse_resolution(text: &str) -> Option<u64> {
+    fn known(v: u64) -> bool {
+        matches!(v, 2160 | 1440 | 1080 | 720 | 480 | 360 | 240)
+    }
+    fn consider(v: u64, best: &mut Option<u64>) {
+        *best = Some(best.map_or(v, |b| b.max(v)));
+    }
+    fn boundary_after(bytes: &[u8], idx: usize) -> bool {
+        match bytes.get(idx) {
+            None => true,
+            Some(b'p') => true,
+            Some(c) => !c.is_ascii_alphanumeric(),
+        }
+    }
+
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut best_strong: Option<u64> = None;
+    let mut best_bare: Option<u64> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let prev_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+            let Ok(val) = lower[start..i].parse::<u64>() else {
+                continue;
+            };
+            if bytes.get(i) == Some(&b'x') && (3..=4).contains(&(i - start)) {
+                let hs = i + 1;
+                let mut he = hs;
+                while he < bytes.len() && bytes[he].is_ascii_digit() {
+                    he += 1;
+                }
+                if he > hs
+                    && let Ok(h) = lower[hs..he].parse::<u64>()
+                    && known(h)
+                    && boundary_after(bytes, he)
+                {
+                    consider(h, &mut best_strong);
+                }
+            }
+            if known(val) {
+                if bytes.get(i) == Some(&b'p') {
+                    if boundary_after(bytes, i + 1) {
+                        consider(val, &mut best_strong);
+                    }
+                } else if prev_ok && boundary_after(bytes, i) {
+                    consider(val, &mut best_bare);
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    for word in lower.split(|c: char| !c.is_alphanumeric()) {
+        match word {
+            "4k" | "uhd" => consider(2160, &mut best_strong),
+            "fhd" => consider(1080, &mut best_strong),
+            "hd" => consider(720, &mut best_strong),
+            "sd" => consider(480, &mut best_strong),
+            _ => {}
+        }
+    }
+    best_strong.or(best_bare)
+}
+
+pub fn absolutize_url(prefix: &str, value: &str) -> String {
+    let v = value.trim();
+    if crate::net::is_http_url(v) {
+        v.to_string()
+    } else {
+        format!("{}{}", prefix, v.trim_start_matches('/'))
+    }
+}
+
+pub fn resolution_label(res: u64) -> String {
+    format!("{res}p")
+}
+
+pub fn parse_season_episode(text: &str) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+
+    let mut i = 0;
+    while i < len {
+        if (bytes[i] == b'S' || bytes[i] == b's') && i + 1 < len && bytes[i + 1].is_ascii_digit() {
+            let s_start = i + 1;
+            let mut s_end = s_start;
+            while s_end < len && bytes[s_end].is_ascii_digit() {
+                s_end += 1;
+            }
+            if s_end < len && (s_end - s_start) <= 3 {
+                if let Ok(s_num) = text[s_start..s_end].parse::<usize>() {
+                    let mut e_idx = s_end;
+                    while e_idx < len
+                        && (bytes[e_idx] == b'.'
+                            || bytes[e_idx] == b' '
+                            || bytes[e_idx] == b'_'
+                            || bytes[e_idx] == b'-')
+                    {
+                        e_idx += 1;
+                    }
+                    if e_idx < len
+                        && (bytes[e_idx] == b'E' || bytes[e_idx] == b'e')
+                        && e_idx + 1 < len
+                        && bytes[e_idx + 1].is_ascii_digit()
+                    {
+                        let e_start = e_idx + 1;
+                        let mut e_end = e_start;
+                        while e_end < len && bytes[e_end].is_ascii_digit() {
+                            e_end += 1;
+                        }
+                        if (e_end - e_start) <= 4 {
+                            if let Ok(e_num) = text[e_start..e_end].parse::<usize>() {
+                                return Some((s_num, e_num));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (bytes[i] == b'x' || bytes[i] == b'X')
+            && i > 0
+            && bytes[i - 1].is_ascii_digit()
+            && i + 1 < len
+            && bytes[i + 1].is_ascii_digit()
+        {
+            let mut s_start = i - 1;
+            while s_start > 0 && bytes[s_start - 1].is_ascii_digit() {
+                s_start -= 1;
+            }
+            if s_start == 0 || !bytes[s_start - 1].is_ascii_alphanumeric() {
+                let s_str = &text[s_start..i];
+                let mut e_end = i + 1;
+                while e_end < len && bytes[e_end].is_ascii_digit() {
+                    e_end += 1;
+                }
+                let e_str = &text[i + 1..e_end];
+                if s_str.len() <= 3 && e_str.len() <= 4 {
+                    if let (Ok(s_num), Ok(e_num)) = (s_str.parse::<usize>(), e_str.parse::<usize>())
+                    {
+                        if s_num > 0 && s_num < 100 && e_num > 0 && e_num < 10000 {
+                            return Some((s_num, e_num));
+                        }
+                    }
+                }
+            }
+        }
+
+        i += 1;
+    }
+
+    let upper = text.to_ascii_uppercase();
+    if let Some(season_pos) = upper.find("SEASON ") {
+        let after_season = &upper[season_pos + 7..];
+        let s_digits: String = after_season
+            .chars()
+            .skip_while(|c| *c == ' ')
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(s_num) = s_digits.parse::<usize>() {
+            if let Some(ep_pos) = upper.find("EPISODE ") {
+                let after_ep = &upper[ep_pos + 8..];
+                let e_digits: String = after_ep
+                    .chars()
+                    .skip_while(|c| *c == ' ')
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                if let Ok(e_num) = e_digits.parse::<usize>() {
+                    return Some((s_num, e_num));
+                }
+            }
+        }
+    }
+
+    if let Some(ep_pos) = upper.find("EPISODE ") {
+        let after = &upper[ep_pos + 8..];
+        let digits: String = after
+            .chars()
+            .skip_while(|c| *c == ' ')
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(e_num) = digits.parse::<usize>() {
+            return Some((1, e_num));
+        }
+    }
+
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -488,7 +676,19 @@ mod tests {
         assert_eq!(make_release(Some("4k")).resolution_u64(), 2160);
         assert_eq!(make_release(Some("2160p")).resolution_u64(), 2160);
         assert_eq!(make_release(Some("1080p")).resolution_u64(), 1080);
-        assert_eq!(make_release(None).resolution_u64(), 1080);
+        assert_eq!(make_release(None).resolution_u64(), 0);
+        assert_eq!(make_release(Some("HD")).resolution_u64(), 720);
+        assert_eq!(parse_resolution("Fun4Kids.720p"), Some(720));
+        assert_eq!(parse_resolution("Movie.480p.HDrip"), Some(480));
+        assert_eq!(parse_resolution("x264 1080"), Some(1080));
+        assert_eq!(parse_resolution("Movie.1920x1080.mkv"), Some(1080));
+        assert_eq!(parse_resolution("Movie.1280x720.mkv"), Some(720));
+        assert_eq!(parse_resolution("Movie720p.mkv"), Some(720));
+        assert_eq!(parse_resolution("Movie1080p.WEB.mkv"), Some(1080));
+        assert_eq!(parse_resolution("Movie.FHD.mkv"), Some(1080));
+        assert_eq!(parse_resolution("Movie.SD.mkv"), Some(480));
+        assert_eq!(parse_resolution("Apollo.720.2024.480p.mkv"), Some(480));
+        assert_eq!(parse_resolution("Unknown.Release.Title"), None);
     }
 
     #[test]

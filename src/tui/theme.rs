@@ -93,16 +93,11 @@ pub struct Theme {
     pub subtext1: Style,
     pub base: Color,
     pub rosewater: Style,
-    pub flamingo: Style,
-    pub maroon: Style,
     pub surface0: Style,
     pub surface1: Style,
     pub surface2: Style,
     pub overlay0: Style,
     pub overlay1: Style,
-    pub overlay2: Style,
-    pub mantle: Style,
-    pub crust: Style,
     pub is_light: bool,
 }
 
@@ -229,16 +224,11 @@ impl Theme {
             subtext1: Style::default().fg(cp(186, 194, 222)),
             base: cp(30, 30, 46),
             rosewater: Style::default().fg(cp(245, 224, 220)),
-            flamingo: Style::default().fg(cp(242, 205, 205)),
-            maroon: Style::default().fg(cp(235, 160, 172)),
             surface0: Style::default().fg(cp(56, 58, 74)),
             surface1: Style::default().fg(cp(73, 76, 94)),
             surface2: Style::default().fg(cp(88, 91, 112)),
             overlay0: Style::default().fg(cp(108, 112, 134)),
             overlay1: Style::default().fg(cp(127, 132, 156)),
-            overlay2: Style::default().fg(cp(147, 153, 178)),
-            mantle: Style::default().fg(cp(24, 24, 37)),
-            crust: Style::default().fg(cp(17, 17, 27)),
             is_light: false,
         }
     }
@@ -273,16 +263,11 @@ impl Theme {
             subtext1: Style::default().fg(cp(92, 95, 119)),
             base: cp(239, 241, 245),
             rosewater: Style::default().fg(cp(220, 138, 120)),
-            flamingo: Style::default().fg(cp(221, 120, 120)),
-            maroon: Style::default().fg(cp(230, 69, 83)),
             surface0: Style::default().fg(cp(204, 208, 218)),
             surface1: Style::default().fg(cp(188, 192, 204)),
             surface2: Style::default().fg(cp(172, 176, 190)),
             overlay0: Style::default().fg(cp(108, 111, 133)),
             overlay1: Style::default().fg(cp(92, 95, 119)),
-            overlay2: Style::default().fg(cp(76, 79, 105)),
-            mantle: Style::default().fg(cp(230, 233, 239)),
-            crust: Style::default().fg(cp(220, 224, 232)),
             is_light: true,
         }
     }
@@ -389,22 +374,17 @@ impl Theme {
         self.subtext1 = quantize_style(self.subtext1);
         self.base = to_indexed_256(self.base);
         self.rosewater = quantize_style(self.rosewater);
-        self.flamingo = quantize_style(self.flamingo);
-        self.maroon = quantize_style(self.maroon);
         self.surface0 = quantize_style(self.surface0);
         self.surface1 = quantize_style(self.surface1);
         self.surface2 = quantize_style(self.surface2);
         self.overlay0 = quantize_style(self.overlay0);
         self.overlay1 = quantize_style(self.overlay1);
-        self.overlay2 = quantize_style(self.overlay2);
-        self.mantle = quantize_style(self.mantle);
-        self.crust = quantize_style(self.crust);
         self
     }
 
     pub fn monochrome(is_light: bool) -> Self {
         let foreground = if is_light { Color::Black } else { Color::White };
-        let inverse = if is_light { Color::White } else { Color::Black };
+
         let dim = if is_light {
             Color::DarkGray
         } else {
@@ -431,16 +411,11 @@ impl Theme {
             subtext1: Style::default().fg(foreground),
             base: Color::Reset,
             rosewater: Style::default().fg(foreground),
-            flamingo: Style::default().fg(foreground),
-            maroon: Style::default().fg(foreground),
             surface0: Style::default().fg(Color::DarkGray),
             surface1: Style::default().fg(Color::DarkGray),
             surface2: Style::default().fg(Color::DarkGray),
             overlay0: Style::default().fg(Color::DarkGray),
             overlay1: Style::default().fg(dim),
-            overlay2: Style::default().fg(dim),
-            mantle: Style::default().fg(inverse),
-            crust: Style::default().fg(inverse),
             is_light,
         }
     }
@@ -478,16 +453,11 @@ impl Theme {
                 subtext1: Style::default().fg(Color::Black),
                 base: Color::White,
                 rosewater: Style::default().fg(Color::Black),
-                flamingo: Style::default().fg(Color::Magenta),
-                maroon: Style::default().fg(Color::Red),
                 surface0: Style::default().fg(Color::DarkGray),
                 surface1: Style::default().fg(Color::DarkGray),
                 surface2: Style::default().fg(Color::Gray),
                 overlay0: Style::default().fg(Color::DarkGray),
                 overlay1: Style::default().fg(Color::DarkGray),
-                overlay2: Style::default().fg(Color::Black),
-                mantle: Style::default().fg(Color::White),
-                crust: Style::default().fg(Color::White),
                 is_light: true,
             };
         }
@@ -522,16 +492,11 @@ impl Theme {
             subtext1: Style::default().fg(Color::White),
             base: Color::Black,
             rosewater: Style::default().fg(Color::White),
-            flamingo: Style::default().fg(Color::Magenta),
-            maroon: Style::default().fg(Color::Red),
             surface0: Style::default().fg(Color::DarkGray),
             surface1: Style::default().fg(Color::DarkGray),
             surface2: Style::default().fg(Color::DarkGray),
             overlay0: Style::default().fg(Color::DarkGray),
             overlay1: Style::default().fg(Color::Gray),
-            overlay2: Style::default().fg(Color::Gray),
-            mantle: Style::default().fg(Color::Black),
-            crust: Style::default().fg(Color::Black),
             is_light: false,
         }
     }
@@ -566,16 +531,11 @@ impl Theme {
             subtext1: Style::default().fg(cp(184, 192, 224)),
             base: cp(36, 39, 58),
             rosewater: Style::default().fg(cp(244, 219, 214)),
-            flamingo: Style::default().fg(cp(240, 198, 198)),
-            maroon: Style::default().fg(cp(238, 153, 160)),
             surface0: Style::default().fg(cp(54, 58, 79)),
             surface1: Style::default().fg(cp(73, 77, 100)),
             surface2: Style::default().fg(cp(91, 96, 120)),
             overlay0: Style::default().fg(cp(110, 115, 141)),
             overlay1: Style::default().fg(cp(128, 135, 162)),
-            overlay2: Style::default().fg(cp(147, 154, 183)),
-            mantle: Style::default().fg(cp(30, 32, 48)),
-            crust: Style::default().fg(cp(24, 25, 38)),
             is_light: false,
         }
     }
@@ -610,16 +570,11 @@ impl Theme {
             subtext1: Style::default().fg(cp(181, 191, 226)),
             base: cp(48, 52, 70),
             rosewater: Style::default().fg(cp(242, 213, 207)),
-            flamingo: Style::default().fg(cp(238, 190, 190)),
-            maroon: Style::default().fg(cp(234, 153, 156)),
             surface0: Style::default().fg(cp(65, 69, 89)),
             surface1: Style::default().fg(cp(81, 87, 109)),
             surface2: Style::default().fg(cp(98, 104, 128)),
             overlay0: Style::default().fg(cp(115, 121, 148)),
             overlay1: Style::default().fg(cp(131, 139, 167)),
-            overlay2: Style::default().fg(cp(148, 156, 187)),
-            mantle: Style::default().fg(cp(41, 44, 60)),
-            crust: Style::default().fg(cp(35, 38, 52)),
             is_light: false,
         }
     }
@@ -654,16 +609,11 @@ impl Theme {
             subtext1: Style::default().fg(cp(229, 233, 240)),
             base: cp(46, 52, 64),
             rosewater: Style::default().fg(cp(216, 222, 233)),
-            flamingo: Style::default().fg(cp(216, 222, 233)),
-            maroon: Style::default().fg(cp(191, 97, 106)),
             surface0: Style::default().fg(cp(59, 66, 82)),
             surface1: Style::default().fg(cp(67, 76, 94)),
             surface2: Style::default().fg(cp(76, 86, 106)),
             overlay0: Style::default().fg(cp(94, 106, 131)),
             overlay1: Style::default().fg(cp(114, 126, 151)),
-            overlay2: Style::default().fg(cp(146, 153, 163)),
-            mantle: Style::default().fg(cp(40, 45, 56)),
-            crust: Style::default().fg(cp(36, 40, 50)),
             is_light: false,
         }
     }
@@ -698,16 +648,11 @@ impl Theme {
             subtext1: Style::default().fg(cp(169, 177, 214)),
             base: cp(26, 27, 38),
             rosewater: Style::default().fg(cp(224, 175, 104)),
-            flamingo: Style::default().fg(cp(247, 118, 142)),
-            maroon: Style::default().fg(cp(247, 118, 142)),
             surface0: Style::default().fg(cp(31, 35, 53)),
             surface1: Style::default().fg(cp(41, 46, 66)),
             surface2: Style::default().fg(cp(65, 72, 104)),
             overlay0: Style::default().fg(cp(86, 95, 137)),
             overlay1: Style::default().fg(cp(106, 115, 157)),
-            overlay2: Style::default().fg(cp(126, 135, 177)),
-            mantle: Style::default().fg(cp(22, 22, 30)),
-            crust: Style::default().fg(cp(22, 22, 30)),
             is_light: false,
         }
     }
@@ -742,16 +687,11 @@ impl Theme {
             subtext1: Style::default().fg(cp(248, 248, 242)),
             base: cp(40, 42, 54),
             rosewater: Style::default().fg(cp(248, 248, 242)),
-            flamingo: Style::default().fg(cp(255, 121, 198)),
-            maroon: Style::default().fg(cp(255, 85, 85)),
             surface0: Style::default().fg(cp(68, 71, 90)),
             surface1: Style::default().fg(cp(80, 84, 106)),
             surface2: Style::default().fg(cp(98, 114, 164)),
             overlay0: Style::default().fg(cp(98, 114, 164)),
             overlay1: Style::default().fg(cp(110, 126, 176)),
-            overlay2: Style::default().fg(cp(130, 146, 196)),
-            mantle: Style::default().fg(cp(33, 34, 44)),
-            crust: Style::default().fg(cp(25, 26, 34)),
             is_light: false,
         }
     }
@@ -786,16 +726,11 @@ impl Theme {
             subtext1: Style::default().fg(cp(235, 219, 178)),
             base: cp(40, 40, 40),
             rosewater: Style::default().fg(cp(235, 219, 178)),
-            flamingo: Style::default().fg(cp(211, 134, 155)),
-            maroon: Style::default().fg(cp(251, 73, 52)),
             surface0: Style::default().fg(cp(60, 56, 54)),
             surface1: Style::default().fg(cp(80, 73, 69)),
             surface2: Style::default().fg(cp(102, 92, 84)),
             overlay0: Style::default().fg(cp(124, 111, 100)),
             overlay1: Style::default().fg(cp(146, 131, 116)),
-            overlay2: Style::default().fg(cp(168, 153, 132)),
-            mantle: Style::default().fg(cp(29, 32, 33)),
-            crust: Style::default().fg(cp(20, 22, 23)),
             is_light: false,
         }
     }
@@ -830,16 +765,11 @@ impl Theme {
             subtext1: Style::default().fg(cp(224, 222, 244)),
             base: cp(25, 23, 36),
             rosewater: Style::default().fg(cp(224, 222, 244)),
-            flamingo: Style::default().fg(cp(235, 188, 186)),
-            maroon: Style::default().fg(cp(235, 111, 146)),
             surface0: Style::default().fg(cp(31, 29, 46)),
             surface1: Style::default().fg(cp(38, 35, 58)),
             surface2: Style::default().fg(cp(110, 106, 134)),
             overlay0: Style::default().fg(cp(110, 106, 134)),
             overlay1: Style::default().fg(cp(144, 140, 170)),
-            overlay2: Style::default().fg(cp(144, 140, 170)),
-            mantle: Style::default().fg(cp(25, 23, 36)),
-            crust: Style::default().fg(cp(21, 19, 30)),
             is_light: false,
         }
     }
@@ -859,7 +789,16 @@ impl Theme {
     }
 
     pub fn crust_color(&self) -> Color {
-        self.crust.fg.unwrap_or(self.base)
+        match self.base {
+            Color::Reset => {
+                if self.is_light {
+                    Color::White
+                } else {
+                    Color::Black
+                }
+            }
+            other => other,
+        }
     }
 }
 

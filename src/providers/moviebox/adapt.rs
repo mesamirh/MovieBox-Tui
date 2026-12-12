@@ -3,6 +3,20 @@ use crate::providers::models::{
     ProviderMediaId, Release, Season, SourceMirror, SubtitleOption,
 };
 use base64::Engine;
+
+fn value_id_str(v: &serde_json::Value) -> Option<String> {
+    v.as_i64()
+        .map(|n| n.to_string())
+        .or_else(|| v.as_u64().map(|n| n.to_string()))
+        .or_else(|| v.as_str().map(|s| s.to_string()))
+}
+
+fn num_i64(v: &serde_json::Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_u64().and_then(|n| i64::try_from(n).ok()))
+        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+}
+
 pub fn captions_json_to_options(payload: &serde_json::Value) -> Vec<SubtitleOption> {
     let Some(captions) = payload
         .get("extCaptions")
@@ -55,13 +69,10 @@ pub fn captions_json_to_options(payload: &serde_json::Value) -> Vec<SubtitleOpti
 }
 
 pub fn moviebox_subject_json_to_catalog_item(s: &serde_json::Value) -> Option<CatalogItem> {
-    let id_str = s.get("subjectId").or_else(|| s.get("id")).and_then(|v| {
-        if let Some(num) = v.as_i64() {
-            Some(num.to_string())
-        } else {
-            v.as_str().map(|str_val| str_val.to_string())
-        }
-    })?;
+    let id_str = s
+        .get("subjectId")
+        .or_else(|| s.get("id"))
+        .and_then(value_id_str)?;
 
     if id_str.is_empty() {
         return None;
@@ -77,7 +88,7 @@ pub fn moviebox_subject_json_to_catalog_item(s: &serde_json::Value) -> Option<Ca
     let stype = s
         .get("subjectType")
         .or_else(|| s.get("stype"))
-        .and_then(|st| st.as_i64())
+        .and_then(num_i64)
         .unwrap_or(1);
 
     let media_type = if stype == 2 {
@@ -239,13 +250,7 @@ pub fn moviebox_details_json_to_media_details(
     let id_str = subject
         .get("subjectId")
         .or_else(|| subject.get("id"))
-        .and_then(|v| {
-            if let Some(num) = v.as_i64() {
-                Some(num.to_string())
-            } else {
-                v.as_str().map(|str_val| str_val.to_string())
-            }
-        })
+        .and_then(value_id_str)
         .ok_or(ProviderError::NotFound)?;
 
     let title = subject
@@ -257,7 +262,7 @@ pub fn moviebox_details_json_to_media_details(
     let stype = subject
         .get("subjectType")
         .or_else(|| subject.get("stype"))
-        .and_then(|st| st.as_i64())
+        .and_then(num_i64)
         .unwrap_or(1);
 
     let media_type = if stype == 2 {
@@ -353,12 +358,21 @@ pub fn moviebox_details_json_to_media_details(
         .and_then(|s| s.get("seasons").or(Some(s)))
         .and_then(|s| s.as_array())
     {
-        for s in seasons_arr {
-            let se_num = s.get("se").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+        for s in seasons_arr.iter().take(100) {
+            let Some(se_num) = s
+                .get("se")
+                .and_then(num_i64)
+                .and_then(|n| usize::try_from(n).ok())
+            else {
+                continue;
+            };
             let mut episodes = Vec::new();
             if let Some(eps) = s.get("episodeNumbers").and_then(|e| e.as_array()) {
-                for ep in eps {
-                    if let Some(ep_num) = ep.as_u64() {
+                let mut seen = std::collections::HashSet::new();
+                for ep in eps.iter().take(10_000) {
+                    if let Some(ep_num) = num_i64(ep).and_then(|n| u64::try_from(n).ok())
+                        && seen.insert(ep_num)
+                    {
                         episodes.push(Episode {
                             season: se_num,
                             number: ep_num as usize,
@@ -367,9 +381,11 @@ pub fn moviebox_details_json_to_media_details(
                         });
                     }
                 }
+                episodes.sort_by_key(|e| e.number);
             } else if let Some(max_ep) = s
                 .get("maxEp")
-                .and_then(|m| m.as_u64())
+                .and_then(num_i64)
+                .and_then(|n| u64::try_from(n).ok())
                 .filter(|&n| n <= 10_000)
             {
                 for ep_num in 1..=max_ep as usize {
@@ -394,13 +410,7 @@ pub fn moviebox_details_json_to_media_details(
             let subject_id = d
                 .get("subjectId")
                 .or_else(|| d.get("id"))
-                .and_then(|v| {
-                    if let Some(num) = v.as_i64() {
-                        Some(num.to_string())
-                    } else {
-                        v.as_str().map(|str_val| str_val.to_string())
-                    }
-                })
+                .and_then(value_id_str)
                 .unwrap_or_default();
             let language = d
                 .get("lanName")
@@ -828,7 +838,7 @@ pub fn moviebox_play_info_json_to_releases(
             .get("resolutions")
             .or_else(|| data.get("displayResolutions"))
             .and_then(|r| r.as_str())
-            .unwrap_or("1080,720,480");
+            .unwrap_or("");
 
         let sign_cookie = stream
             .get("signCookie")
@@ -872,26 +882,28 @@ pub fn moviebox_play_info_json_to_releases(
         parsed_resolutions.sort_unstable_by(|a, b| b.cmp(a));
         parsed_resolutions.dedup();
 
-        let res_list = if parsed_resolutions.is_empty() {
-            vec![1080]
-        } else if crate::player::is_dash_url(&playable_url) {
-            parsed_resolutions
+        let own_res = stream
+            .get("resolutions")
+            .and_then(|r| r.as_str())
+            .and_then(|s| {
+                s.split(',')
+                    .filter_map(|x| x.trim().parse::<u32>().ok())
+                    .max()
+            })
+            .filter(|&r| r > 0);
+        let res_options: Vec<Option<u32>> = if crate::player::is_dash_url(&playable_url) {
+            if parsed_resolutions.is_empty() {
+                vec![None]
+            } else {
+                parsed_resolutions.iter().map(|&r| Some(r)).collect()
+            }
         } else {
-            let own = stream
-                .get("resolutions")
-                .and_then(|r| r.as_str())
-                .and_then(|s| {
-                    s.split(',')
-                        .filter_map(|x| x.trim().parse::<u32>().ok())
-                        .max()
-                })
-                .filter(|&r| r > 0);
-            vec![own.unwrap_or(1080)]
+            vec![own_res]
         };
 
         let codec_disp = codec.as_deref().unwrap_or(format_type);
 
-        let highest_res = res_list.first().copied().unwrap_or(1080) as f64;
+        let highest_res = parsed_resolutions.first().copied().unwrap_or(0) as f64;
 
         let is_dash = crate::player::is_dash_url(&playable_url);
         let direct_quality = if is_dash {
@@ -909,35 +921,39 @@ pub fn moviebox_play_info_json_to_releases(
                 .map(|r| format!("{r}p"))
         };
 
-        for res in res_list {
-            let res_label = format!("{res}p");
-            let filename = if season > 0 && episode > 0 {
-                format!("{title_prefix} S{season:02}E{episode:02} {res_label} {codec_disp}")
+        for res_opt in res_options {
+            let res_label = res_opt.map(|r| format!("{r}p")).unwrap_or_default();
+            let label_parts = if res_label.is_empty() {
+                codec_disp.to_string()
             } else {
-                format!("{title_prefix} {res_label} {codec_disp}")
+                format!("{res_label} {codec_disp}")
+            };
+            let filename = if season > 0 && episode > 0 {
+                format!("{title_prefix} S{season:02}E{episode:02} {label_parts}")
+            } else {
+                format!("{title_prefix} {label_parts}")
             };
 
             let mirror = SourceMirror {
-                label: format!("{res_label} {codec_disp}"),
+                label: label_parts.clone(),
                 resolver_url: playable_url.clone(),
                 headers: headers.clone(),
                 direct_file: true,
             };
 
-            let scaled_size = size_bytes.map(|total| {
-                if (res as f64) >= highest_res || highest_res <= 0.0 {
-                    total
-                } else {
+            let scaled_size = size_bytes.map(|total| match res_opt {
+                Some(res) if highest_res > 0.0 && (res as f64) < highest_res => {
                     let scale = (res as f64 / highest_res).powf(1.6);
                     (total as f64 * scale.clamp(0.15, 1.0)) as u64
                 }
+                _ => total,
             });
 
             releases.push(Release {
                 provider: ProviderKind::MovieBox,
                 filename,
                 quality: if is_dash {
-                    Some(res_label.clone())
+                    res_opt.map(|r| format!("{r}p"))
                 } else {
                     direct_quality.clone()
                 },

@@ -7,6 +7,35 @@ use crate::tui::{
 
 impl App {
     pub(super) async fn handle_requests(&mut self, action: Action) -> Option<()> {
+        match &action {
+            Action::Suggest(..)
+            | Action::SuggestSuccess(..)
+            | Action::SelectSuggestion { .. }
+            | Action::Search { .. }
+            | Action::FetchHomepage { .. }
+            | Action::SelectBrowse(..)
+            | Action::SelectAddonCatalog(..)
+            | Action::SearchSuccess { .. }
+            | Action::SearchFailure(..)
+            | Action::HomepageSuccess { .. }
+            | Action::HomepageFailure(..) => self.handle_search_requests(action).await,
+            Action::FetchDetails(..)
+            | Action::FetchPreview(..)
+            | Action::PreviewSuccess(..)
+            | Action::PosterSuccess(..)
+            | Action::SearchPosterLoaded(..)
+            | Action::PreviewFailure(..) => self.handle_preview_requests(action).await,
+            Action::DetailsSuccess(..) | Action::DetailsFailure(..) => {
+                self.handle_details_requests(action).await
+            }
+            Action::InitStreamPool(..)
+            | Action::FetchEpisodeStreams { .. }
+            | Action::EpisodeStreamsReady(..)
+            | Action::EpisodeStreamsFailed(..) => self.handle_stream_requests(action).await,
+            _ => None,
+        }
+    }
+    async fn handle_search_requests(&mut self, action: Action) -> Option<()> {
         match action {
             Action::Suggest(query) => {
                 self.state.active_suggest_request =
@@ -593,6 +622,9 @@ impl App {
                 if request_id != self.state.active_homepage_request {
                     return None;
                 }
+                if !self.state.is_homepage_mode {
+                    return None;
+                }
                 log::error!("discover failed: {err}");
                 self.state.is_loading = false;
                 self.state.has_search_settled = true;
@@ -604,7 +636,12 @@ impl App {
                 self.state
                     .set_status_default(format!("Discover failed: {}", err));
             }
-
+            _ => return None,
+        }
+        None
+    }
+    async fn handle_preview_requests(&mut self, action: Action) -> Option<()> {
+        match action {
             Action::FetchDetails(id, force_refresh) => {
                 let context = self.prepare_details_request(&id);
                 self.run_details_request(id, force_refresh, context);
@@ -817,7 +854,12 @@ impl App {
                 self.state
                     .set_status_default(format!("Preview failed: {}", err));
             }
-
+            _ => return None,
+        }
+        None
+    }
+    async fn handle_details_requests(&mut self, action: Action) -> Option<()> {
+        match action {
             Action::DetailsSuccess(context, request_id, id, details) => {
                 let mut details = *details;
                 if request_id != self.state.active_details_request {
@@ -1183,7 +1225,12 @@ impl App {
                     }
                 }
             }
-
+            _ => return None,
+        }
+        None
+    }
+    async fn handle_stream_requests(&mut self, action: Action) -> Option<()> {
+        match action {
             Action::InitStreamPool(subject_id) => {
                 self.state.is_loading = true;
                 self.state.is_fetching_streams = true;
@@ -1328,9 +1375,20 @@ impl App {
                             return;
                         }
 
-                        let (releases, blocked_addons) = service
+                        let (releases, blocked_addons) = match service
                             .aggregate_addon_streams(&addons, &id, season, episode, is_series)
-                            .await;
+                            .await
+                        {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                sender
+                                    .send(Action::EpisodeStreamsFailed(
+                                        context, request_id, id, season, episode, e,
+                                    ))
+                                    .ok();
+                                return;
+                            }
+                        };
 
                         if !blocked_addons.is_empty() {
                             sender

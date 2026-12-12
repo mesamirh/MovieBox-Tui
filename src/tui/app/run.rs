@@ -461,6 +461,7 @@ impl App {
             | Action::ShowAddonManager
             | Action::AddonAddManifest(..)
             | Action::AddonToggleEnabled(..)
+            | Action::AddonInstalled(..)
             | Action::AddonRemove(..)
             | Action::AddonInputToggle(..) => {
                 self.handle_addons(action).await;

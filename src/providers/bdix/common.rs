@@ -11,7 +11,7 @@ pub fn build_bdix_client(user_agent: Option<&str>) -> reqwest::Client {
     if let Some(ua) = user_agent {
         builder = builder.user_agent(ua);
     }
-    builder.build().unwrap_or_default()
+    builder.build().expect("http client build")
 }
 
 pub fn detect_audio_language(text: &str) -> Option<String> {
@@ -40,28 +40,23 @@ pub fn detect_audio_language(text: &str) -> Option<String> {
 }
 
 pub fn detect_resolution(text: &str) -> Option<String> {
-    let lower = text.to_lowercase();
-    if lower.contains("2160p") || lower.contains("4k") {
-        Some("4K".to_string())
-    } else if lower.contains("1080p") {
-        Some("1080p".to_string())
-    } else if lower.contains("720p") {
-        Some("720p".to_string())
-    } else if lower.contains("480p") {
-        Some("480p".to_string())
-    } else {
-        None
-    }
+    crate::providers::models::parse_resolution(text).map(crate::providers::models::resolution_label)
 }
 
 pub fn detect_codec(text: &str) -> Option<String> {
     let lower = text.to_lowercase();
-    if lower.contains("x265") || lower.contains("hevc") {
+    if lower.contains("x265")
+        || lower.contains("h265")
+        || lower.contains("h.265")
+        || lower.contains("hevc")
+    {
         Some("HEVC".to_string())
-    } else if lower.contains("x264") || lower.contains("h264") {
+    } else if lower.contains("x264") || lower.contains("h264") || lower.contains("h.264") {
         Some("x264".to_string())
     } else if lower.contains("av1") {
         Some("AV1".to_string())
+    } else if lower.contains("remux") {
+        Some("REMUX".to_string())
     } else {
         None
     }

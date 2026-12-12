@@ -316,16 +316,14 @@ impl App {
         let Ok(json) = serde_json::to_string_pretty(&self.state.tv_playlists) else {
             return;
         };
-        tokio::task::spawn_blocking(move || {
-            if let Some(app_dir) = path.parent()
-                && std::fs::create_dir_all(app_dir).is_err()
-            {
-                return;
-            }
-            if let Err(error) = crate::cache::atomic_write_file(&path, json.as_bytes()) {
-                log::warn!("failed to save tv playlists: {error}");
-            }
-        });
+        if let Some(app_dir) = path.parent()
+            && std::fs::create_dir_all(app_dir).is_err()
+        {
+            return;
+        }
+        if let Err(error) = crate::cache::atomic_write_file(&path, json.as_bytes()) {
+            log::warn!("failed to save tv playlists: {error}");
+        }
     }
 
     fn load_tv_playlists_from_config(&mut self) {

@@ -66,7 +66,11 @@ pub enum Action {
     PreviewSuccess(u64, String, Box<crate::providers::models::MediaDetails>),
     PreviewFailure(u64, String),
     PlayStream,
-    ShowSubtitlePopup(String, Vec<crate::providers::models::SubtitleOption>),
+    ShowSubtitlePopup(
+        String,
+        Vec<crate::providers::models::SubtitleOption>,
+        Box<(u64, String, usize, usize)>,
+    ),
     ShowDownloadSubtitlePopup(
         Vec<crate::providers::models::SubtitleOption>,
         Box<(u64, String)>,
@@ -154,6 +158,7 @@ pub enum Action {
     },
     PlayersDetected(Vec<crate::tui::state::PlayerKind>, bool),
     AddonsRefreshed(Vec<crate::providers::addons::models::InstalledAddon>),
+    AddonInstalled(Box<crate::providers::addons::models::InstalledAddon>),
     MarkWatched(Box<crate::history::WatchHistoryItem>),
     UpdateProgress {
         item: Box<crate::history::WatchHistoryItem>,

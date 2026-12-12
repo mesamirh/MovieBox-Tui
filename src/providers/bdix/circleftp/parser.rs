@@ -43,11 +43,9 @@ pub fn circleftp_search_to_catalog(response: &CircleFtpSearchResponse) -> Vec<Ca
                 }
             });
 
-            let poster_url = post
-                .image
-                .as_ref()
-                .or(post.image_sm.as_ref())
-                .map(|img| format!("{}{}", super::client::UPLOADS_URL, img));
+            let poster_url = post.image.as_ref().or(post.image_sm.as_ref()).map(|img| {
+                crate::providers::models::absolutize_url(super::client::UPLOADS_URL, img)
+            });
 
             items.push(CatalogItem {
                 id: ProviderMediaId {

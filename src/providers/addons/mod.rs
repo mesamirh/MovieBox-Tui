@@ -40,7 +40,11 @@ impl Provider for AddonClient {
         }
 
         let mut combined = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         for addon in catalog_addons {
+            if std::time::Instant::now() > deadline {
+                break;
+            }
             let base_url = Self::base_addon_url(&addon.manifest_url);
             let combos: Vec<(String, String)> = if addon.catalogs.is_empty() {
                 vec![
@@ -54,11 +58,28 @@ impl Provider for AddonClient {
                     .map(|c| (c.r#type.clone(), c.id.clone()))
                     .collect()
             };
-            let futs = combos
+            let futs: Vec<_> = combos
                 .iter()
-                .map(|(t, id)| self.fetch_catalog_search(&base_url, t, id, query));
-            for metas in futures::future::join_all(futs).await.into_iter().flatten() {
-                combined.extend(metas);
+                .map(|(t, id)| {
+                    let this = self.clone();
+                    let base_url = base_url.clone();
+                    let t = t.clone();
+                    let id = id.clone();
+                    let query = query.to_string();
+                    async move { this.fetch_catalog_search(&base_url, &t, &id, &query).await }
+                })
+                .collect();
+            {
+                use futures::StreamExt;
+                let mut stream = futures::stream::iter(futs).buffer_unordered(6);
+                while let Some(metas) = stream.next().await {
+                    if std::time::Instant::now() > deadline {
+                        break;
+                    }
+                    if let Ok(metas) = metas {
+                        combined.extend(metas);
+                    }
+                }
             }
             if !combined.is_empty() {
                 break;
@@ -85,20 +106,10 @@ impl Provider for AddonClient {
         };
 
         let addons = self.resolve_addons().await;
-        let mut target_addons: Vec<_> = addons
+        let target_addons: Vec<_> = addons
             .iter()
             .filter(|a| a.enabled && a.provides_meta)
             .collect();
-
-        for addon in &addons {
-            if addon.enabled
-                && !target_addons
-                    .iter()
-                    .any(|m| m.manifest_url == addon.manifest_url)
-            {
-                target_addons.push(addon);
-            }
-        }
 
         let types_to_try: Vec<&str> = if let Some(hint) = &type_hint {
             let mut types = vec![hint.as_str()];
@@ -113,10 +124,23 @@ impl Provider for AddonClient {
         };
 
         let mut best_detail: Option<models::MetaDetail> = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
 
         for addon in &target_addons {
+            if std::time::Instant::now() > deadline {
+                break;
+            }
             let base_url = Self::base_addon_url(&addon.manifest_url);
-            for t in &types_to_try {
+            let candidate_types: Vec<&str> = if addon.types.is_empty() {
+                types_to_try.clone()
+            } else {
+                types_to_try
+                    .iter()
+                    .filter(|t| addon.types.iter().any(|at| at.eq_ignore_ascii_case(t)))
+                    .copied()
+                    .collect()
+            };
+            for t in &candidate_types {
                 if let Ok(d) = self.fetch_meta(&base_url, t, clean_id).await {
                     let has_valid_id = d.id == clean_id;
                     let has_title = !d.name.trim().is_empty()

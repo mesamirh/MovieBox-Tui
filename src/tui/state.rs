@@ -282,7 +282,7 @@ pub struct AppState {
     pub cancel_download: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub download_dir: Option<std::path::PathBuf>,
 
-    pub download_queue: std::collections::VecDeque<(usize, usize)>,
+    pub download_queue: std::collections::VecDeque<(String, usize, usize)>,
     pub download_queue_total: usize,
 
     pub language_chosen: bool,
@@ -550,6 +550,8 @@ impl AppState {
         self.pending_episode_fetch = None;
         self.poster_image = None;
         self.poster_protocol = None;
+        self.auto_play_on_ready = false;
+        self.reset_download_queue();
     }
 
     pub fn set_mode(&mut self, mode: AppMode) {
@@ -1101,10 +1103,11 @@ impl AppState {
         self.search_poster_protocols.clear();
     }
 
-    pub fn enqueue_season_download(&mut self, season: usize, episodes: &[usize]) {
+    pub fn enqueue_season_download(&mut self, subject_id: &str, season: usize, episodes: &[usize]) {
         self.download_queue.clear();
         for &ep in episodes {
-            self.download_queue.push_back((season, ep));
+            self.download_queue
+                .push_back((subject_id.to_string(), season, ep));
         }
         self.download_queue_total = self.download_queue.len();
     }

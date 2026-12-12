@@ -314,12 +314,6 @@ pub struct MetaItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CatalogResponse {
-    #[serde(default)]
-    pub metas: Vec<MetaItem>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetaVideo {
     #[serde(default)]
     pub id: Option<String>,

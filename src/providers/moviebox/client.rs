@@ -59,7 +59,7 @@ impl MovieBoxClient {
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .pool_max_idle_per_host(4)
             .build()
-            .unwrap_or_default();
+            .expect("http client build");
 
         let (user_agent, client_info) =
             crate::providers::moviebox::crypto::generate_client_info_and_ua();
@@ -176,6 +176,12 @@ impl MovieBoxClient {
             return;
         };
         if !token.is_empty() {
+            {
+                let guard = self.session.read().unwrap_or_else(|e| e.into_inner());
+                if guard.as_ref().is_some_and(|s| s.token == token) {
+                    return;
+                }
+            }
             let uid = json
                 .get("uid")
                 .or_else(|| json.get("userId"))
@@ -295,6 +301,13 @@ impl MovieBoxClient {
 
                     match self.parse_response(resp).await {
                         Ok(val) => return Ok(val),
+                        Err(e @ ScraperError::ApiStatus(code)) => {
+                            log::warn!(
+                                "moviebox host {idx} returned terminal status {code}: {}",
+                                crate::logging::sanitize_url(&url)
+                            );
+                            return Err(e);
+                        }
                         Err(error) => {
                             log::warn!(
                                 "moviebox host {idx} parse failed: {error} [{}]",

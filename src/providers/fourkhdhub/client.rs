@@ -99,7 +99,7 @@ impl FourKHdHubClient {
         let referer = self.base_url.as_str().trim_end_matches('/').to_string();
         use futures::StreamExt;
         let mut resolve_tasks = futures::stream::FuturesUnordered::new();
-        for mirror in &release.mirrors {
+        for mirror in release.mirrors.iter().take(12) {
             let client = self.client.clone();
             let mirror_url = mirror.resolver_url.clone();
             let mirror_label = mirror.label.clone();
@@ -178,7 +178,7 @@ impl FourKHdHubClient {
                     if let Ok((is_seekable, resolved_score, playable_url, label, headers)) =
                         preflight_res
                     {
-                        if is_seekable && resolved_score <= 1 {
+                        if is_seekable && resolved_score == 0 {
                             log::info!(
                                 "4KHDHub seekable mirror playable: {label} ({})",
                                 crate::logging::sanitize_url(&playable_url)
@@ -267,18 +267,11 @@ impl FourKHdHubClient {
                 || content_type.contains("application/zip")
                 || content_type.contains("text/plain")
             {
-                let body_bytes = response.bytes().await.unwrap_or_default();
+                let body_bytes = crate::net::read_capped(response, 64 * 1024)
+                    .await
+                    .unwrap_or_default();
                 let body_lower = String::from_utf8_lossy(&body_bytes).to_ascii_lowercase();
-                if body_lower.contains("failed to extract link")
-                    || body_lower.contains("token expired")
-                    || body_lower.contains("file not found")
-                    || body_lower.contains("404 not found")
-                    || body_lower.contains("link has expired")
-                    || body_lower.contains("expired")
-                    || body_lower.contains("access denied")
-                    || body_lower.contains("downloadquotaexceeded")
-                    || body_lower.contains("generate link again")
-                {
+                if body_reports_expired(&body_lower) {
                     return Err(FourKHdHubError::NoPlayableMirror(
                         "upstream mirror reported expired file link".into(),
                     ));
@@ -316,18 +309,12 @@ impl FourKHdHubClient {
                     || wrapped_type.contains("application/zip")
                     || wrapped_type.contains("text/plain")
                 {
-                    let wrapped_bytes = wrapped_response.bytes().await.unwrap_or_default();
+                    let wrapped_bytes = crate::net::read_capped(wrapped_response, 64 * 1024)
+                        .await
+                        .unwrap_or_default();
                     let wrapped_lower =
                         String::from_utf8_lossy(&wrapped_bytes).to_ascii_lowercase();
-                    if wrapped_lower.contains("failed to extract link")
-                        || wrapped_lower.contains("token expired")
-                        || wrapped_lower.contains("file not found")
-                        || wrapped_lower.contains("404 not found")
-                        || wrapped_lower.contains("expired")
-                        || wrapped_lower.contains("access denied")
-                        || wrapped_lower.contains("downloadquotaexceeded")
-                        || wrapped_lower.contains("generate link again")
-                    {
+                    if body_reports_expired(&wrapped_lower) {
                         return Err(FourKHdHubError::NoPlayableMirror(
                             "upstream mirror reported expired file link".into(),
                         ));
@@ -366,6 +353,22 @@ impl FourKHdHubClient {
     }
 }
 
+fn body_reports_expired(body_lower: &str) -> bool {
+    [
+        "failed to extract link",
+        "token expired",
+        "file not found",
+        "404 not found",
+        "link has expired",
+        "expired",
+        "access denied",
+        "downloadquotaexceeded",
+        "generate link again",
+    ]
+    .iter()
+    .any(|p| body_lower.contains(p))
+}
+
 fn build_client() -> reqwest::Client {
     crate::net::http_client_builder()
         .timeout(std::time::Duration::from_secs(20))
@@ -387,7 +390,7 @@ fn build_client() -> reqwest::Client {
             }
         }))
         .build()
-        .unwrap_or_default()
+        .expect("http client build")
 }
 
 #[cfg(test)]

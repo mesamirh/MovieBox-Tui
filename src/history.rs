@@ -107,11 +107,6 @@ impl WatchHistoryItem {
         ("━".repeat(filled), "─".repeat(empty))
     }
 
-    pub fn progress_bar(&self, width: usize) -> String {
-        let (filled, empty) = self.progress_bar_parts(width);
-        format!("{filled}{empty}")
-    }
-
     pub fn formatted_progress(&self) -> String {
         let pos = crate::tui::text::format_duration(self.progress_seconds);
         if let Some(dur) = self.duration_seconds {
@@ -176,8 +171,16 @@ impl WatchHistoryItem {
             cover_url: self.cover_url.clone(),
             season: self.season,
             episode: self.episode.max(1),
-            provider: crate::models::ProviderKind::parse(&self.provider)
-                .unwrap_or(crate::models::ProviderKind::MovieBox),
+            provider: match crate::models::ProviderKind::parse(&self.provider) {
+                Some(p) => p,
+                None => {
+                    log::warn!(
+                        "unknown stored provider '{}' in watch history; using MovieBox",
+                        self.provider
+                    );
+                    crate::models::ProviderKind::MovieBox
+                }
+            },
         }
     }
 }
@@ -258,6 +261,11 @@ impl HistoryManager {
                         Self::default()
                     }
                 } else {
+                    log::warn!(
+                        "failed to read watch history from {}; rotating it aside and starting empty",
+                        crate::logging::sanitize_path(path)
+                    );
+                    crate::config::rotate_corrupt_file(path, "watch history");
                     Self::default()
                 }
             } else {
@@ -324,6 +332,34 @@ impl HistoryManager {
             }
         }
         self.consolidate_recent();
+        self.prune_watched();
+    }
+
+    fn prune_watched(&mut self) {
+        const MAX_WATCHED: usize = 2000;
+        if self.watched.len() <= MAX_WATCHED {
+            return;
+        }
+        let prefixes: Vec<String> = self
+            .recent
+            .iter()
+            .map(|i| {
+                let k = Self::key(&i.provider, &i.subject_id, 0, 0);
+                k.trim_end_matches("::0::0").to_string()
+            })
+            .collect();
+        self.watched.retain(|k| {
+            prefixes
+                .iter()
+                .any(|p| k.starts_with(p.as_str()) && k[p.len()..].starts_with("::"))
+        });
+        if self.watched.len() > MAX_WATCHED {
+            let excess = self.watched.len() - MAX_WATCHED;
+            let drop: Vec<String> = self.watched.iter().take(excess).cloned().collect();
+            for k in drop {
+                self.watched.remove(&k);
+            }
+        }
     }
 
     fn consolidate_recent(&mut self) {
@@ -419,6 +455,7 @@ impl HistoryManager {
             let excess = self.recent.len() - 100;
             self.recent.drain(0..excess);
         }
+        self.prune_watched();
         self.save();
     }
 
@@ -466,6 +503,7 @@ impl HistoryManager {
             let excess = self.recent.len() - 100;
             self.recent.drain(0..excess);
         }
+        self.prune_watched();
         self.save();
     }
     pub fn record_start(&mut self, item: &WatchHistoryItem, start_pos: u64) {
@@ -496,6 +534,7 @@ impl HistoryManager {
             let excess = self.recent.len() - 100;
             self.recent.drain(0..excess);
         }
+        self.prune_watched();
         self.save();
     }
 
@@ -565,9 +604,22 @@ impl HistoryManager {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    if let Ok(state) = serde_json::from_str::<PendingPlaybackState>(&content) {
-                        pending_files.push((path, state));
+                match fs::read_to_string(&path) {
+                    Ok(content) => match serde_json::from_str::<PendingPlaybackState>(&content) {
+                        Ok(state) => pending_files.push((path, state)),
+                        Err(e) => {
+                            log::warn!(
+                                "rotating unparseable pending playback state {}: {e}",
+                                crate::logging::sanitize_path(&path)
+                            );
+                            crate::config::rotate_corrupt_file(&path, "pending playback state");
+                        }
+                    },
+                    Err(e) => {
+                        log::warn!(
+                            "could not read pending playback state {}: {e}",
+                            crate::logging::sanitize_path(&path)
+                        );
                     }
                 }
             }

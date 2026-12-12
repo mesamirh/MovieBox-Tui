@@ -48,8 +48,16 @@ impl FavoriteItem {
             cover_url: self.cover_url.clone(),
             season: 0,
             episode: 1,
-            provider: crate::models::ProviderKind::parse(&self.provider)
-                .unwrap_or(crate::models::ProviderKind::MovieBox),
+            provider: match crate::models::ProviderKind::parse(&self.provider) {
+                Some(p) => p,
+                None => {
+                    log::warn!(
+                        "unknown stored provider '{}' in favorites; using MovieBox",
+                        self.provider
+                    );
+                    crate::models::ProviderKind::MovieBox
+                }
+            },
         }
     }
 

@@ -103,13 +103,7 @@ impl CircleFtpClient {
             .get("image")
             .or(json.get("imageSm"))
             .and_then(|v| v.as_str())
-            .map(|s| {
-                if crate::net::is_http_url(s) {
-                    s.to_string()
-                } else {
-                    format!("{UPLOADS_URL}{}", s.trim_start_matches('/'))
-                }
-            });
+            .map(|s| crate::providers::models::absolutize_url(UPLOADS_URL, s));
 
         let mut seasons = Vec::new();
         if media_type == MediaType::Series {
@@ -235,9 +229,8 @@ impl CircleFtpClient {
         let mut releases = Vec::new();
         let r#type = json.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
-        let quality_str = json.get("quality").and_then(|v| v.as_str()).unwrap_or("HD");
-        let quality = crate::providers::bdix::common::detect_resolution(quality_str)
-            .or_else(|| Some(quality_str.to_string()));
+        let quality_str = json.get("quality").and_then(|v| v.as_str()).unwrap_or("");
+        let quality = crate::providers::bdix::common::detect_resolution(quality_str);
 
         let title_str = json.get("title").and_then(|v| v.as_str()).unwrap_or("");
         let codec = crate::providers::bdix::common::detect_codec(title_str);
@@ -305,6 +298,12 @@ impl CircleFtpClient {
             }
         }
 
+        if releases.is_empty() {
+            return Err(CircleFtpError::Parse(format!(
+                "circleftp response for {id} had no playable link (type '{}')",
+                r#type
+            )));
+        }
         Ok(releases)
     }
 }

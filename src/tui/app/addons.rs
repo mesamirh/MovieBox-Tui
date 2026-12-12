@@ -7,13 +7,7 @@ impl App {
     pub(super) async fn handle_addons(&mut self, action: Action) -> Option<()> {
         match action {
             Action::SwitchToStreamingMode => {
-                self.reset_mode_state();
-                self.state.set_mode(crate::tui::state::AppMode::Streaming);
-                if self.state.active_provider == crate::providers::models::ProviderKind::Addons {
-                    self.state.active_provider = crate::providers::models::ProviderKind::MovieBox;
-                }
-                self.announce_mode();
-                self.persist_config();
+                self.switch_mode(crate::tui::state::AppMode::Streaming, false);
             }
 
             Action::ShowAddonManager => {
@@ -45,22 +39,8 @@ impl App {
                         Ok(manifest) => {
                             let installed = InstalledAddon::from_manifest(url.clone(), &manifest);
                             sender
-                                .send(Action::SetStatus(format!(
-                                    "Installed {} v{}",
-                                    installed.name,
-                                    installed.version.as_deref().unwrap_or("1.0.0")
-                                )))
+                                .send(Action::AddonInstalled(Box::new(installed)))
                                 .ok();
-                            let _ = tokio::task::spawn_blocking(move || {
-                                let mut addons = crate::config::load_addons();
-                                addons.retain(|existing| {
-                                    existing.manifest_url != installed.manifest_url
-                                });
-                                addons.push(installed);
-                                crate::config::save_addons(&addons);
-                            })
-                            .await;
-                            sender.send(Action::ShowAddonManager).ok();
                         }
                         Err(err) => {
                             sender
@@ -71,6 +51,25 @@ impl App {
                         }
                     }
                 });
+            }
+
+            Action::AddonInstalled(installed) => {
+                self.state
+                    .installed_addons
+                    .retain(|existing| existing.manifest_url != installed.manifest_url);
+                self.state.set_status_long(format!(
+                    "Installed {} v{}",
+                    installed.name,
+                    installed.version.as_deref().unwrap_or("1.0.0")
+                ));
+                self.state.installed_addons.push(*installed);
+                self.save_installed_addons();
+                self.state.addon_manager_popup = true;
+                self.state.input_mode = crate::tui::state::InputMode::Normal;
+                self.state.addon_manager_selected =
+                    usize::from(!self.state.installed_addons.is_empty());
+                self.state.addon_input_active = false;
+                self.state.addon_input_buffer.clear();
             }
 
             Action::AddonToggleEnabled(index) => {

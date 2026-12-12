@@ -49,15 +49,11 @@ fn parse_title_and_year(raw_title: &str) -> (String, Option<String>) {
 }
 
 fn quality_score(name: &str) -> u8 {
-    let lower = name.to_lowercase();
-    if lower.contains("2160p") || lower.contains("4k") {
-        3
-    } else if lower.contains("1080p") {
-        2
-    } else if lower.contains("720p") {
-        1
-    } else {
-        0
+    match crate::providers::models::parse_resolution(name) {
+        Some(r) if r >= 2160 => 3,
+        Some(1080) => 2,
+        Some(720) => 1,
+        _ => 0,
     }
 }
 
@@ -140,6 +136,7 @@ impl DhakaFlixClient {
 
             futures.push(async move {
                 let mut server_results: Vec<(CatalogItem, u8)> = Vec::new();
+                let mut parsed_ok = false;
                 match client.post(&url).json(&body).send().await {
                     Ok(resp) if !resp.status().is_success() => {
                         log::warn!(
@@ -155,6 +152,7 @@ impl DhakaFlixClient {
                         if let Ok(text) = crate::net::read_capped_text(resp, 8 * 1024 * 1024).await
                         {
                             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                                parsed_ok = true;
                                 if let Some(search_arr) =
                                     json.get("search").and_then(|v| v.as_array())
                                 {
@@ -220,12 +218,20 @@ impl DhakaFlixClient {
                         }
                     }
                 }
-                server_results
+                (server_results, parsed_ok)
             });
         }
 
         let results_array = futures::future::join_all(futures).await;
-        let all_results: Vec<(CatalogItem, u8)> = results_array.into_iter().flatten().collect();
+        if !results_array.is_empty() && results_array.iter().all(|(_, ok)| !ok) {
+            return Err(DhakaFlixError::Parse(
+                "all dhakaflix servers failed or returned invalid data".to_string(),
+            ));
+        }
+        let all_results: Vec<(CatalogItem, u8)> = results_array
+            .into_iter()
+            .flat_map(|(results, _)| results)
+            .collect();
         let mut all_results = Self::dedup_best_quality(all_results);
 
         let item_ids: Vec<(usize, String)> = all_results
@@ -330,101 +336,130 @@ impl DhakaFlixClient {
         })
     }
 
-    pub async fn streams(&self, id: &str) -> Result<Vec<Release>, DhakaFlixError> {
-        let mut releases = Vec::new();
-
+    pub async fn streams(
+        &self,
+        id: &str,
+        season: Option<usize>,
+        episode: Option<usize>,
+    ) -> Result<Vec<Release>, DhakaFlixError> {
         let Some((base_url, path)) = parse_dhakaflix_id(id) else {
-            return Ok(releases);
+            return Err(DhakaFlixError::Parse("invalid dhakaflix id".to_string()));
         };
         let path_parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        if path_parts.last().is_none() {
+            return Ok(Vec::new());
+        }
 
-        if path_parts.last().is_some() {
-            let mut api_href = "/";
-            for (s_base, s_href) in SERVERS {
-                if base_url == *s_base {
-                    api_href = *s_href;
-                    break;
-                }
-            }
-
-            let api_url = format!("{}{}", base_url, api_href);
-            let body = json!({
-                "action": "get",
-                "items": {
-                    "href": path,
-                    "what": 1
-                }
-            });
-
-            let resp = self
-                .client
-                .post(&api_url)
-                .json(&body)
-                .send()
-                .await?
-                .error_for_status()?;
-            if let Ok(bytes) = crate::net::read_capped(resp, 8 * 1024 * 1024).await
-                && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes)
-            {
-                if let Some(items_arr) = json.get("items").and_then(|v| v.as_array()) {
-                    for item in items_arr {
-                        if let (Some(item_href), Some(size)) = (
-                            item.get("href").and_then(|v| v.as_str()),
-                            item.get("size").and_then(|v| v.as_u64()),
-                        ) {
-                            let filename = item_href
-                                .split('/')
-                                .next_back()
-                                .unwrap_or("Unknown")
-                                .to_string();
-                            let filename_decoded = percent_encoding::percent_decode_str(&filename)
-                                .decode_utf8_lossy()
-                                .to_string();
-
-                            let f_lower = filename_decoded.to_lowercase();
-                            if !f_lower.ends_with(".mkv")
-                                && !f_lower.ends_with(".mp4")
-                                && !f_lower.ends_with(".avi")
-                                && !f_lower.ends_with(".webm")
-                            {
-                                continue;
-                            }
-
-                            let quality =
-                                crate::providers::bdix::common::detect_resolution(&f_lower)
-                                    .or_else(|| Some("HD".to_string()));
-                            let language =
-                                crate::providers::bdix::common::detect_audio_language(&f_lower);
-                            let codec = crate::providers::bdix::common::detect_codec(&f_lower);
-
-                            let Some(resolver_url) =
-                                join_under_share(base_url, api_href, item_href)
-                            else {
-                                continue;
-                            };
-                            releases.push(Release {
-                                provider: ProviderKind::BdixDhakaFlix,
-                                filename: filename_decoded,
-                                quality,
-                                codec,
-                                language,
-                                size_bytes: Some(size),
-                                season: None,
-                                episode: None,
-                                mirrors: vec![crate::providers::models::SourceMirror {
-                                    label: "DhakaFlix".to_string(),
-                                    resolver_url,
-                                    headers: vec![],
-                                    direct_file: true,
-                                }],
-                                resource_id: None,
-                            });
-                        }
-                    }
-                }
+        let mut api_href = "/";
+        for (s_base, s_href) in SERVERS {
+            if base_url == *s_base {
+                api_href = *s_href;
+                break;
             }
         }
 
+        let api_url = format!("{}{}", base_url, api_href);
+        let body = json!({
+            "action": "get",
+            "items": {
+                "href": path,
+                "what": 1
+            }
+        });
+
+        let resp = self
+            .client
+            .post(&api_url)
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?;
+        let bytes = crate::net::read_capped(resp, 8 * 1024 * 1024)
+            .await
+            .map_err(|e| DhakaFlixError::Parse(format!("dhakaflix items read failed: {e}")))?;
+        let json: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| DhakaFlixError::Parse(format!("dhakaflix items parse failed: {e}")))?;
+        let Some(items_arr) = json.get("items").and_then(|v| v.as_array()) else {
+            return Err(DhakaFlixError::Parse(
+                "dhakaflix response missing items array".to_string(),
+            ));
+        };
+
+        let target = match (season, episode) {
+            (Some(s), Some(e)) if s > 0 || e > 0 => Some((s, e)),
+            _ => None,
+        };
+
+        let mut releases = Vec::new();
+        for item in items_arr {
+            let (Some(item_href), Some(size)) = (
+                item.get("href").and_then(|v| v.as_str()),
+                item.get("size").and_then(|v| v.as_u64()),
+            ) else {
+                continue;
+            };
+            let filename = item_href
+                .split('/')
+                .next_back()
+                .unwrap_or("Unknown")
+                .to_string();
+            let filename_decoded = percent_encoding::percent_decode_str(&filename)
+                .decode_utf8_lossy()
+                .to_string();
+            let f_lower = filename_decoded.to_lowercase();
+            if !f_lower.ends_with(".mkv")
+                && !f_lower.ends_with(".mp4")
+                && !f_lower.ends_with(".avi")
+                && !f_lower.ends_with(".webm")
+            {
+                continue;
+            }
+
+            let parsed_se = crate::providers::models::parse_season_episode(&filename_decoded);
+            if let Some(t) = target
+                && parsed_se != Some(t)
+            {
+                continue;
+            }
+
+            let quality = crate::providers::bdix::common::detect_resolution(&f_lower);
+            let language = crate::providers::bdix::common::detect_audio_language(&f_lower);
+            let codec = crate::providers::bdix::common::detect_codec(&f_lower);
+
+            let Some(resolver_url) = join_under_share(base_url, api_href, item_href) else {
+                continue;
+            };
+            releases.push(Release {
+                provider: ProviderKind::BdixDhakaFlix,
+                filename: filename_decoded,
+                quality,
+                codec,
+                language,
+                size_bytes: Some(size),
+                season: parsed_se.map(|v| v.0),
+                episode: parsed_se.map(|v| v.1),
+                mirrors: vec![crate::providers::models::SourceMirror {
+                    label: "DhakaFlix".to_string(),
+                    resolver_url,
+                    headers: vec![],
+                    direct_file: true,
+                }],
+                resource_id: None,
+            });
+        }
+
+        if let Some(t) = target {
+            let filtered: Vec<Release> = releases
+                .iter()
+                .filter(|r| (r.season, r.episode) == (Some(t.0), Some(t.1)))
+                .cloned()
+                .collect();
+            if !filtered.is_empty() {
+                releases = filtered;
+            }
+        }
+
+        releases.sort_by_key(|r| (r.season.unwrap_or(0), r.episode.unwrap_or(0)));
         Ok(releases)
     }
 }
@@ -493,10 +528,10 @@ mod tests {
 
         let client = DhakaFlixClient::new();
         let id = format!("http://{addr}:/Movies/Inception/");
-        let releases = client.streams(&id).await.expect("streams");
+        let releases = client.streams(&id, None, None).await.expect("streams");
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].filename, "Inception.2010.2160p.HEVC.Dual.mkv");
-        assert_eq!(releases[0].quality.as_deref(), Some("4K"));
+        assert_eq!(releases[0].quality.as_deref(), Some("2160p"));
         assert_eq!(releases[0].codec.as_deref(), Some("HEVC"));
         assert_eq!(releases[0].language.as_deref(), Some("Dual Audio"));
         assert_eq!(releases[0].size_bytes, Some(4_294_967_296));

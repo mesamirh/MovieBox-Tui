@@ -351,7 +351,15 @@ impl App {
                         }
                     } else if col < layout.open_btn_end_x {
                         let url = crate::updater::check::release_tag_url(ver);
-                        let _ = crate::net::open_external_url(&url);
+                        if let Err(error) = crate::net::open_external_url(&url) {
+                            log::warn!("failed to open web browser: {error}");
+                            self.state.notify(
+                                NotificationKind::Warning,
+                                "Browser Launch Failed",
+                                format!("Could not open browser: {error}"),
+                            );
+                            return true;
+                        }
                     }
                     self.state.update_available = None;
                 }

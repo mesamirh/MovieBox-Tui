@@ -26,7 +26,7 @@ impl App {
 
     pub(super) fn playback_token_current(&self, generation: u64, subject_id: &str) -> bool {
         generation == self.state.provider_generation
-            && (subject_id.is_empty()
+            && ((subject_id.is_empty() && self.state.active_subject_id.is_none())
                 || self.state.active_subject_id.as_deref() == Some(subject_id))
     }
 
@@ -598,15 +598,24 @@ impl App {
                             if local_subtitle.is_some() && !android_sub_is_private {
                                 local_subtitle.clone()
                             } else if let Some(remote_sub) = &subtitle {
-                                if let Some(authority) = local_url
-                                    .strip_prefix("http://")
-                                    .and_then(|s| s.split('/').next())
-                                {
+                                let authority_token =
+                                    local_url.strip_prefix("http://").and_then(|s| {
+                                        let mut parts = s.split('/');
+                                        match (parts.next(), parts.next()) {
+                                            (Some(a), Some(t))
+                                                if !a.is_empty() && !t.is_empty() =>
+                                            {
+                                                Some(format!("{a}/{t}"))
+                                            }
+                                            _ => None,
+                                        }
+                                    });
+                                if let Some(authority_token) = authority_token {
                                     let encoded = percent_encoding::utf8_percent_encode(
                                         remote_sub,
                                         percent_encoding::NON_ALPHANUMERIC,
                                     );
-                                    Some(format!("http://{authority}/sub/{encoded}"))
+                                    Some(format!("http://{authority_token}/sub/{encoded}"))
                                 } else {
                                     None
                                 }
@@ -709,7 +718,9 @@ impl App {
                         false,
                     ))
             {
-                if let Err(e) = tokio::fs::write(&state_path, serialized).await {
+                if let Err(e) =
+                    crate::cache::atomic_write_file_async(&state_path, serialized.as_bytes()).await
+                {
                     log::warn!(
                         "failed to write initial playback state to {}: {e}",
                         crate::logging::sanitize_path(&state_path)
@@ -1099,7 +1110,16 @@ impl App {
                             match result {
                                 Ok(Ok(res)) => {
                                     sender
-                                        .send(Action::ShowSubtitlePopup(source_clone.url, res))
+                                        .send(Action::ShowSubtitlePopup(
+                                            source_clone.url,
+                                            res,
+                                            Box::new((
+                                                token_gen,
+                                                subject_id.clone(),
+                                                season,
+                                                episode,
+                                            )),
+                                        ))
                                         .ok();
                                 }
                                 Err(_) => {
@@ -1133,8 +1153,16 @@ impl App {
                     self.state.is_resolving_playback = false;
                 }
             }
-            Action::ShowSubtitlePopup(link, subtitles) => {
+            Action::ShowSubtitlePopup(link, subtitles, token) => {
                 self.state.is_resolving_playback = false;
+                let (token_gen, token_subj, token_season, token_episode) = *token;
+                if !self.playback_token_current(token_gen, &token_subj)
+                    || token_season != self.state.selected_season
+                    || token_episode != self.state.selected_episode
+                {
+                    self.state.pending_playback_source = None;
+                    return None;
+                }
                 self.state.pending_playback_source.as_ref()?;
                 let mut options = vec![("None".to_string(), "".to_string())];
                 options.extend(subtitles.into_iter().map(|s| (s.name, s.url)));
@@ -1340,6 +1368,41 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::clean_player_error;
+    use crate::player::ENV_LOCK;
+
+    fn save_display_env() -> (Option<String>, Option<String>, Option<String>) {
+        (
+            std::env::var("DISPLAY").ok(),
+            std::env::var("WAYLAND_DISPLAY").ok(),
+            std::env::var(crate::player::ENV_MOVIEBOX_PLAYER).ok(),
+        )
+    }
+
+    fn clear_display_env() {
+        unsafe {
+            std::env::remove_var("DISPLAY");
+            std::env::remove_var("WAYLAND_DISPLAY");
+            std::env::remove_var(crate::player::ENV_MOVIEBOX_PLAYER);
+        }
+    }
+
+    fn restore_display_env(orig: (Option<String>, Option<String>, Option<String>)) {
+        let (orig_display, orig_wayland, orig_player) = orig;
+        unsafe {
+            match orig_display {
+                Some(val) => std::env::set_var("DISPLAY", val),
+                None => std::env::remove_var("DISPLAY"),
+            }
+            match orig_wayland {
+                Some(val) => std::env::set_var("WAYLAND_DISPLAY", val),
+                None => std::env::remove_var("WAYLAND_DISPLAY"),
+            }
+            match orig_player {
+                Some(val) => std::env::set_var(crate::player::ENV_MOVIEBOX_PLAYER, val),
+                None => std::env::remove_var(crate::player::ENV_MOVIEBOX_PLAYER),
+            }
+        }
+    }
 
     #[test]
     fn failed_player_with_stderr_keeps_diagnostic() {
@@ -1413,6 +1476,12 @@ mod tests {
         app.handle_playback(crate::tui::action::Action::ShowSubtitlePopup(
             "https://example.com/video.mp4".to_string(),
             ext_captions,
+            Box::new((
+                app.state.provider_generation,
+                String::new(),
+                app.state.selected_season,
+                app.state.selected_episode,
+            )),
         ))
         .await;
 
@@ -1560,6 +1629,9 @@ mod tests {
     }
     #[tokio::test]
     async fn test_dispatch_playback_notifies_bad_player_path() {
+        let _guard = ENV_LOCK.lock().await;
+        let orig_env = save_display_env();
+        clear_display_env();
         let mut app = crate::tui::app::App::new();
         app.state.available_players.clear();
         app.state.default_player = Some("vlc".to_string());
@@ -1576,14 +1648,25 @@ mod tests {
         app.dispatch_playback_or_notify(source);
 
         let notif = app.state.notifications.back().expect("notification pushed");
-        assert_eq!(notif.title, "Invalid Player Path");
+        let (title, message) = (notif.title.clone(), notif.message.clone());
+        restore_display_env(orig_env);
+        assert_eq!(title, "Invalid Player Path");
         assert_eq!(
-            notif.message,
+            message,
             "Player path not found: D:\\PortableApps\\VLC\\vlc.exe"
         );
     }
     #[tokio::test]
     async fn test_explicit_player_incompatible_does_not_launch_alternative() {
+        let _guard = ENV_LOCK.lock().await;
+        let orig_display = std::env::var("DISPLAY").ok();
+        let orig_wayland = std::env::var("WAYLAND_DISPLAY").ok();
+        let orig_player = std::env::var(crate::player::ENV_MOVIEBOX_PLAYER).ok();
+        unsafe {
+            std::env::remove_var("DISPLAY");
+            std::env::remove_var("WAYLAND_DISPLAY");
+            std::env::remove_var(crate::player::ENV_MOVIEBOX_PLAYER);
+        }
         let mut app = crate::tui::app::App::new();
         app.state.available_players = vec![
             crate::tui::state::PlayerKind::Mpv,
@@ -1601,18 +1684,36 @@ mod tests {
         };
 
         let resolution = app.resolve_playback_player(&source);
+
+        app.state.is_resolving_playback = true;
+        app.dispatch_playback_or_notify(source);
+        let pending_none = app.state.pending_playback_source.is_none();
+        unsafe {
+            match orig_display {
+                Some(val) => std::env::set_var("DISPLAY", val),
+                None => std::env::remove_var("DISPLAY"),
+            }
+            match orig_wayland {
+                Some(val) => std::env::set_var("WAYLAND_DISPLAY", val),
+                None => std::env::remove_var("WAYLAND_DISPLAY"),
+            }
+            match orig_player {
+                Some(val) => std::env::set_var(crate::player::ENV_MOVIEBOX_PLAYER, val),
+                None => std::env::remove_var(crate::player::ENV_MOVIEBOX_PLAYER),
+            }
+        }
         assert_eq!(
             resolution,
             super::PlaybackResolution::Available(crate::tui::state::PlayerKind::AndroidIntent)
         );
-
-        app.state.is_resolving_playback = true;
-        app.dispatch_playback_or_notify(source);
-        assert!(app.state.pending_playback_source.is_none());
+        assert!(pending_none);
     }
 
     #[tokio::test]
     async fn test_vlc_resolves_as_available_for_cookie_source() {
+        let _guard = ENV_LOCK.lock().await;
+        let orig_env = save_display_env();
+        clear_display_env();
         let mut app = crate::tui::app::App::new();
         app.state.available_players = vec![
             crate::tui::state::PlayerKind::Mpv,
@@ -1630,6 +1731,7 @@ mod tests {
         };
 
         let resolution = app.resolve_playback_player(&source);
+        restore_display_env(orig_env);
         assert_eq!(
             resolution,
             super::PlaybackResolution::Available(crate::tui::state::PlayerKind::Vlc)
@@ -1652,6 +1754,15 @@ mod tests {
     }
     #[tokio::test]
     async fn test_android_player_allows_unauthenticated_and_referer_streams() {
+        let _guard = ENV_LOCK.lock().await;
+        let orig_display = std::env::var("DISPLAY").ok();
+        let orig_wayland = std::env::var("WAYLAND_DISPLAY").ok();
+        let orig_player = std::env::var(crate::player::ENV_MOVIEBOX_PLAYER).ok();
+        unsafe {
+            std::env::remove_var("DISPLAY");
+            std::env::remove_var("WAYLAND_DISPLAY");
+            std::env::remove_var(crate::player::ENV_MOVIEBOX_PLAYER);
+        }
         let mut app = crate::tui::app::App::new();
         app.state.available_players = vec![crate::tui::state::PlayerKind::AndroidIntent];
         app.state.default_player = Some("android".to_string());
@@ -1664,10 +1775,7 @@ mod tests {
             source_label: "CircleFTP".to_string(),
             max_height: None,
         };
-        assert_eq!(
-            app.resolve_playback_player(&bdix_source),
-            super::PlaybackResolution::Available(crate::tui::state::PlayerKind::AndroidIntent)
-        );
+        let r_bdix_source = app.resolve_playback_player(&bdix_source);
 
         let fourk_source = crate::providers::models::PlaybackSource {
             provider: crate::providers::models::ProviderKind::FourKHdHub,
@@ -1680,10 +1788,7 @@ mod tests {
             source_label: "1080p".to_string(),
             max_height: None,
         };
-        assert_eq!(
-            app.resolve_playback_player(&fourk_source),
-            super::PlaybackResolution::Available(crate::tui::state::PlayerKind::AndroidIntent)
-        );
+        let r_fourk_source = app.resolve_playback_player(&fourk_source);
 
         let auth_source = crate::providers::models::PlaybackSource {
             provider: crate::providers::models::ProviderKind::MovieBox,
@@ -1693,13 +1798,29 @@ mod tests {
             source_label: "Multi-Res".to_string(),
             max_height: None,
         };
-        assert_eq!(
-            app.resolve_playback_player(&auth_source),
-            super::PlaybackResolution::Available(crate::tui::state::PlayerKind::AndroidIntent)
-        );
+        let r_auth_source = app.resolve_playback_player(&auth_source);
+        unsafe {
+            match orig_display {
+                Some(val) => std::env::set_var("DISPLAY", val),
+                None => std::env::remove_var("DISPLAY"),
+            }
+            match orig_wayland {
+                Some(val) => std::env::set_var("WAYLAND_DISPLAY", val),
+                None => std::env::remove_var("WAYLAND_DISPLAY"),
+            }
+            match orig_player {
+                Some(val) => std::env::set_var(crate::player::ENV_MOVIEBOX_PLAYER, val),
+                None => std::env::remove_var(crate::player::ENV_MOVIEBOX_PLAYER),
+            }
+        }
+        for resolved in [r_bdix_source, r_fourk_source, r_auth_source] {
+            assert_eq!(
+                resolved,
+                super::PlaybackResolution::Available(crate::tui::state::PlayerKind::AndroidIntent)
+            );
+        }
     }
 
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     #[tokio::test]
     async fn test_graphical_session_overrides_stale_android_default_player() {
         let _guard = ENV_LOCK.lock().await;
@@ -1724,10 +1845,7 @@ mod tests {
             source_label: "1080p".to_string(),
             max_height: None,
         };
-        assert_eq!(
-            app.resolve_playback_player(&source),
-            super::PlaybackResolution::Available(crate::tui::state::PlayerKind::Mpv)
-        );
+        let resolution = app.resolve_playback_player(&source);
         unsafe {
             if let Some(val) = orig_display {
                 std::env::set_var("DISPLAY", val);
@@ -1740,6 +1858,10 @@ mod tests {
                 std::env::remove_var(crate::player::ENV_MOVIEBOX_PLAYER);
             }
         }
+        assert_eq!(
+            resolution,
+            super::PlaybackResolution::Available(crate::tui::state::PlayerKind::Mpv)
+        );
     }
 
     #[tokio::test]
@@ -1766,10 +1888,7 @@ mod tests {
             source_label: "1080p".to_string(),
             max_height: None,
         };
-        assert_eq!(
-            app.resolve_playback_player(&source),
-            super::PlaybackResolution::Available(crate::tui::state::PlayerKind::AndroidIntent)
-        );
+        let resolution = app.resolve_playback_player(&source);
         unsafe {
             if let Some(val) = orig_display {
                 std::env::set_var("DISPLAY", val);
@@ -1782,6 +1901,10 @@ mod tests {
                 std::env::remove_var(crate::player::ENV_MOVIEBOX_PLAYER);
             }
         }
+        assert_eq!(
+            resolution,
+            super::PlaybackResolution::Available(crate::tui::state::PlayerKind::AndroidIntent)
+        );
     }
 
     #[tokio::test]

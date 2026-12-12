@@ -270,6 +270,8 @@ impl App {
                     self.state.active_details_request.wrapping_add(1);
                 self.state.active_resource_request =
                     self.state.active_resource_request.wrapping_add(1);
+                self.state.active_homepage_request =
+                    self.state.active_homepage_request.wrapping_add(1);
                 self.reset_transient_overlays();
                 self.state.active_screen = Screen::Home;
                 self.state.input_mode = crate::tui::state::InputMode::Normal;
@@ -381,11 +383,14 @@ impl App {
                                 );
                             } else {
                                 self.state.streaming_enabled = enable_req;
-                                self.persist_config();
-                                if !self.state.streaming_enabled && !self.state.is_tv_mode {
-                                    if self.state.tv_enabled {
-                                        self.state.set_mode(crate::tui::state::AppMode::Tv);
-                                    }
+                                if !self.state.streaming_enabled
+                                    && !self.state.is_tv_mode
+                                    && self.state.tv_enabled
+                                {
+                                    self.switch_mode(crate::tui::state::AppMode::Tv, false);
+                                    self.state.show_settings_popup = true;
+                                } else {
+                                    self.persist_config();
                                 }
                             }
                         }
@@ -405,11 +410,14 @@ impl App {
                                 );
                             } else {
                                 self.state.tv_enabled = enable_req;
-                                self.persist_config();
-                                if !self.state.tv_enabled && self.state.is_tv_mode {
-                                    if self.state.streaming_enabled {
-                                        self.state.set_mode(crate::tui::state::AppMode::Streaming);
-                                    }
+                                if !self.state.tv_enabled
+                                    && self.state.is_tv_mode
+                                    && self.state.streaming_enabled
+                                {
+                                    self.switch_mode(crate::tui::state::AppMode::Streaming, false);
+                                    self.state.show_settings_popup = true;
+                                } else {
+                                    self.persist_config();
                                 }
                             }
                         }
@@ -511,11 +519,14 @@ impl App {
                                 );
                             } else {
                                 self.state.streaming_enabled = enable_req;
-                                self.persist_config();
-                                if !self.state.streaming_enabled && !self.state.is_tv_mode {
-                                    if self.state.tv_enabled {
-                                        self.state.set_mode(crate::tui::state::AppMode::Tv);
-                                    }
+                                if !self.state.streaming_enabled
+                                    && !self.state.is_tv_mode
+                                    && self.state.tv_enabled
+                                {
+                                    self.switch_mode(crate::tui::state::AppMode::Tv, false);
+                                    self.state.show_settings_popup = true;
+                                } else {
+                                    self.persist_config();
                                 }
                             }
                         }
@@ -535,11 +546,14 @@ impl App {
                                 );
                             } else {
                                 self.state.tv_enabled = enable_req;
-                                self.persist_config();
-                                if !self.state.tv_enabled && self.state.is_tv_mode {
-                                    if self.state.streaming_enabled {
-                                        self.state.set_mode(crate::tui::state::AppMode::Streaming);
-                                    }
+                                if !self.state.tv_enabled
+                                    && self.state.is_tv_mode
+                                    && self.state.streaming_enabled
+                                {
+                                    self.switch_mode(crate::tui::state::AppMode::Streaming, false);
+                                    self.state.show_settings_popup = true;
+                                } else {
+                                    self.persist_config();
                                 }
                             }
                         }

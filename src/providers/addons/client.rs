@@ -21,7 +21,7 @@ impl AddonClient {
             .connect_timeout(Duration::from_secs(8))
             .user_agent("MovieBox-Tui/1.0 (Addon-Client)")
             .build()
-            .unwrap_or_default();
+            .expect("http client build");
         Self {
             http,
             addons_override: None,

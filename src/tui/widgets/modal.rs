@@ -15,7 +15,6 @@ pub struct ModalFrame<'a> {
     border_style: Option<Style>,
     title_style: Option<Style>,
     title_bottom: Option<Line<'a>>,
-    title_bottom_alignment: Alignment,
 }
 
 impl<'a> ModalFrame<'a> {
@@ -27,17 +26,11 @@ impl<'a> ModalFrame<'a> {
             border_style: None,
             title_style: None,
             title_bottom: None,
-            title_bottom_alignment: Alignment::Center,
         }
     }
 
     pub fn title_bottom(mut self, bottom: Line<'a>) -> Self {
         self.title_bottom = Some(bottom);
-        self
-    }
-
-    pub fn title_bottom_alignment(mut self, alignment: Alignment) -> Self {
-        self.title_bottom_alignment = alignment;
         self
     }
 
@@ -67,7 +60,7 @@ impl<'a> ModalFrame<'a> {
         if let Some(bottom) = self.title_bottom.clone() {
             block = block
                 .title_bottom(bottom)
-                .title_alignment(self.title_bottom_alignment);
+                .title_alignment(Alignment::Center);
         }
         let inner = block.inner(area);
         frame.render_widget(block, area);

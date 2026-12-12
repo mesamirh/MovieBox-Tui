@@ -17,14 +17,14 @@ pub async fn aggregate_streams(
     season: usize,
     episode: usize,
     is_series: bool,
-) -> (Vec<Release>, Vec<String>) {
+) -> Result<(Vec<Release>, Vec<String>), String> {
     let stream_addons: Vec<&InstalledAddon> = addons
         .iter()
         .filter(|a| a.enabled && a.provides_stream)
         .collect();
 
     if stream_addons.is_empty() {
-        return (Vec::new(), Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
 
     let clean_id = clean_addon_subject_id(subject_id);
@@ -58,6 +58,9 @@ pub async fn aggregate_streams(
                 Ok(Ok(items)) => {
                     let mut releases = Vec::new();
                     for item in &items {
+                        if releases.len() >= 1000 {
+                            break;
+                        }
                         if let Some(rel) =
                             stream_item_to_release(&addon_name, item, season, episode)
                         {
@@ -65,18 +68,28 @@ pub async fn aggregate_streams(
                         }
                     }
                     if !items.is_empty() && releases.is_empty() {
-                        (releases, Some(addon_name))
+                        (releases, Some(addon_name), None, true)
                     } else {
-                        (releases, None)
+                        (releases, None, None, true)
                     }
                 }
                 Ok(Err(err)) => {
                     log::warn!("addon {addon_name} failed to fetch streams: {err}");
-                    (Vec::new(), None)
+                    (
+                        Vec::new(),
+                        None,
+                        Some(format!("{addon_name}: {err}")),
+                        false,
+                    )
                 }
                 Err(_) => {
                     log::warn!("addon {addon_name} timed out fetching streams");
-                    (Vec::new(), None)
+                    (
+                        Vec::new(),
+                        None,
+                        Some(format!("{addon_name}: timed out")),
+                        false,
+                    )
                 }
             }
         });
@@ -85,25 +98,33 @@ pub async fn aggregate_streams(
     let results = futures::future::join_all(tasks).await;
     let mut all_releases = Vec::new();
     let mut blocked_addons = Vec::new();
+    let mut any_ok = false;
+    let mut first_err: Option<String> = None;
 
     for res in results {
         all_releases.extend(res.0);
         if let Some(blocked) = res.1 {
             blocked_addons.push(blocked);
         }
+        any_ok |= res.3;
+        if first_err.is_none() {
+            first_err = res.2;
+        }
+    }
+    if !any_ok && let Some(err) = first_err {
+        return Err(err);
     }
 
     let mut deduplicated: Vec<Release> = Vec::new();
+    let mut by_url: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for rel in all_releases {
         let direct = rel.direct_url().unwrap_or("").to_string();
         if direct.is_empty() {
             deduplicated.push(rel);
             continue;
         }
-        if let Some(existing) = deduplicated
-            .iter_mut()
-            .find(|r| r.direct_url() == Some(&direct))
-        {
+        if let Some(&idx) = by_url.get(&direct) {
+            let existing = &mut deduplicated[idx];
             for m in rel.mirrors {
                 if !existing
                     .mirrors
@@ -114,6 +135,7 @@ pub async fn aggregate_streams(
                 }
             }
         } else {
+            by_url.insert(direct, deduplicated.len());
             deduplicated.push(rel);
         }
     }
@@ -138,17 +160,14 @@ pub async fn aggregate_streams(
         }
     });
 
-    (deduplicated, blocked_addons)
+    Ok((deduplicated, blocked_addons))
 }
 
 fn quality_score(quality: Option<&str>) -> u32 {
-    match quality {
-        Some("2160p") => 40,
-        Some("1080p") => 30,
-        Some("720p") => 20,
-        Some("480p") => 10,
-        _ => 0,
-    }
+    quality
+        .and_then(crate::providers::models::parse_resolution)
+        .map(|r| r as u32)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -223,8 +242,9 @@ mod tests {
         ];
 
         let client = AddonClient::new();
-        let (releases, blocked) =
-            aggregate_streams(&client, &addons, "tt1234567", 0, 0, false).await;
+        let (releases, blocked) = aggregate_streams(&client, &addons, "tt1234567", 0, 0, false)
+            .await
+            .expect("aggregate streams");
         assert_eq!(blocked, vec!["P2P Addon".to_string()]);
         assert_eq!(releases.len(), 2);
         assert_eq!(releases[0].quality.as_deref(), Some("2160p"));

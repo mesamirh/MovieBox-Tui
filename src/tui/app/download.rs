@@ -615,7 +615,9 @@ impl App {
                 if let Some(idx) = season_array_idx {
                     if idx < self.state.available_episode_numbers.len() {
                         let ep_numbers = self.state.available_episode_numbers[idx].clone();
-                        self.state.enqueue_season_download(season_num, &ep_numbers);
+                        let subject_id = self.state.active_subject_id.clone().unwrap_or_default();
+                        self.state
+                            .enqueue_season_download(&subject_id, season_num, &ep_numbers);
                         self.action_sender.send(Action::ProcessDownloadQueue).ok();
                     }
                 }
@@ -626,7 +628,24 @@ impl App {
                     return None;
                 }
 
-                if let Some((season, episode)) = self.state.download_queue.pop_front() {
+                if let Some((queued_subject, season, episode)) =
+                    self.state.download_queue.pop_front()
+                {
+                    let subject_matches =
+                        self.state.active_subject_id.as_deref() == Some(queued_subject.as_str())
+                            || self.state.selected_details.as_ref().is_some_and(|d| {
+                                d.sibling_ids().iter().any(|s| s == &queued_subject)
+                            });
+                    if !subject_matches {
+                        self.state.reset_download_queue();
+                        self.state.is_fetching_streams = false;
+                        self.state.notify(
+                            NotificationKind::Warning,
+                            "Season download cancelled",
+                            "Title changed before the queue finished.",
+                        );
+                        return None;
+                    }
                     self.state.selected_season = season;
                     self.state.selected_episode = episode;
                     let remaining = self.state.download_queue.len();
@@ -1386,7 +1405,9 @@ mod tests {
         let mut app = App::new();
         app.state.active_screen = Screen::Details;
         app.state.active_subject_id = Some("test_subject".to_string());
-        app.state.download_queue.push_back((2, 1));
+        app.state
+            .download_queue
+            .push_back(("test_subject".to_string(), 2, 1));
         app.state.download_queue_total = 1;
 
         app.handle_download(Action::ProcessDownloadQueue).await;
@@ -1419,7 +1440,7 @@ mod tests {
     async fn test_start_resilient_download_rejects_non_http_and_flag_like_urls() {
         let mut app = App::new();
         app.state.active_screen = Screen::Details;
-        app.state.download_queue.push_back((1, 2));
+        app.state.download_queue.push_back((String::new(), 1, 2));
         app.state.download_queue_total = 2;
 
         app.start_resilient_download(None, Some("--exec=calc".to_string()), vec![], None);

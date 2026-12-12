@@ -5,6 +5,9 @@ use std::{path::Path, process::Command};
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const ENV_MOVIEBOX_PLAYER: &str = "MOVIEBOX_PLAYER";
 
+#[cfg(test)]
+pub(crate) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(not(target_os = "windows"))]
 pub const STANDARD_UNIX_BIN_DIRS: &[&str] = &[
     "/opt/homebrew/bin",
@@ -100,22 +103,6 @@ pub fn supports_headers(kind: PlayerKind, headers: &[(String, String)]) -> bool 
         PlayerKind::Iina => true,
         PlayerKind::Vlc => true,
         PlayerKind::AndroidIntent => true,
-    }
-}
-
-pub fn header_capable_players() -> &'static [PlayerKind] {
-    #[cfg(target_os = "macos")]
-    {
-        &[
-            PlayerKind::Mpv,
-            PlayerKind::Iina,
-            PlayerKind::Vlc,
-            PlayerKind::AndroidIntent,
-        ]
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        &[PlayerKind::Mpv, PlayerKind::Vlc, PlayerKind::AndroidIntent]
     }
 }
 
@@ -941,20 +928,6 @@ pub fn windows_mpv_candidate_paths(
             }
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        for name in &[
-            "mpv.exe",
-            "mpv.com",
-            "mpvnet.exe",
-            "mpvnet.com",
-            r"mpv\mpv.exe",
-            r"mpv\mpv.com",
-            r"mpv.net\mpvnet.exe",
-            r"mpv.net\mpv.exe",
-        ] {
-            candidates.push(cwd.join(name).to_string_lossy().into_owned());
-        }
-    }
 
     if let Some(local) = localappdata {
         candidates.push(format!(r"{local}\Microsoft\WinGet\Links\mpv.exe"));
@@ -991,31 +964,6 @@ pub fn windows_mpv_candidate_paths(
     }
 
     if let Some(home) = userprofile {
-        for sub in &["Downloads", "Desktop"] {
-            let folder = home.join(sub);
-            candidates.push(folder.join("mpv.exe").to_string_lossy().into_owned());
-            candidates.push(folder.join("mpv.com").to_string_lossy().into_owned());
-            candidates.push(folder.join("mpvnet.exe").to_string_lossy().into_owned());
-
-            if folder.is_dir() {
-                if let Ok(entries) = std::fs::read_dir(&folder) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        let folder_name = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("")
-                            .to_ascii_lowercase();
-                        if folder_name.contains("mpv") && path.is_dir() {
-                            candidates.push(path.join("mpv.exe").to_string_lossy().into_owned());
-                            candidates.push(path.join("mpv.com").to_string_lossy().into_owned());
-                            candidates.push(path.join("mpvnet.exe").to_string_lossy().into_owned());
-                        }
-                    }
-                }
-            }
-        }
-
         candidates.push(
             home.join(r"scoop\shims\mpv.exe")
                 .to_string_lossy()
@@ -1108,11 +1056,6 @@ pub fn windows_vlc_candidate_paths(
             }
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        for name in &["vlc.exe", r"vlc\vlc.exe", r"VideoLAN\VLC\vlc.exe"] {
-            candidates.push(cwd.join(name).to_string_lossy().into_owned());
-        }
-    }
 
     if let Some(local) = localappdata {
         candidates.push(format!(r"{local}\Microsoft\WinGet\Links\vlc.exe"));
@@ -1144,28 +1087,6 @@ pub fn windows_vlc_candidate_paths(
     }
 
     if let Some(home) = userprofile {
-        for sub in &["Downloads", "Desktop"] {
-            let folder = home.join(sub);
-            candidates.push(folder.join("vlc.exe").to_string_lossy().into_owned());
-            if folder.is_dir() {
-                if let Ok(entries) = std::fs::read_dir(&folder) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        let folder_name = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("")
-                            .to_ascii_lowercase();
-                        if (folder_name.contains("vlc") || folder_name.contains("videolan"))
-                            && path.is_dir()
-                        {
-                            candidates.push(path.join("vlc.exe").to_string_lossy().into_owned());
-                        }
-                    }
-                }
-            }
-        }
-
         candidates.push(
             home.join(r"scoop\shims\vlc.exe")
                 .to_string_lossy()
@@ -1530,15 +1451,16 @@ fn validate_executable_candidate(raw: &str) -> Option<String> {
 }
 
 pub(crate) fn find_in_path(name: &str) -> Option<String> {
-    if std::path::Path::new(name).is_file() {
+    let explicit_path = name.contains('/') || name.contains('\\');
+    if explicit_path && std::path::Path::new(name).is_file() {
         return Some(name.to_string());
     }
     #[cfg(target_os = "windows")]
     {
-        if std::path::Path::new(&format!("{name}.exe")).is_file() {
+        if explicit_path && std::path::Path::new(&format!("{name}.exe")).is_file() {
             return Some(format!("{name}.exe"));
         }
-        if std::path::Path::new(&format!("{name}.com")).is_file() {
+        if explicit_path && std::path::Path::new(&format!("{name}.com")).is_file() {
             return Some(format!("{name}.com"));
         }
     }
@@ -1823,11 +1745,9 @@ mod tests {
                 .any(|a| a.starts_with("--mpv-ytdl-raw-options-append="))
         );
     }
-    static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn test_android_intent_commands_fallback_order() {
-        let _lock = ENV_MUTEX.lock().unwrap();
+    #[tokio::test]
+    async fn test_android_intent_commands_fallback_order() {
+        let _lock = ENV_LOCK.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let bin_dir = temp_dir.path().join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
@@ -1916,14 +1836,14 @@ mod tests {
         assert!(!args.iter().any(|a| a.starts_with("--ytdl-raw-options=")));
     }
 
-    #[test]
-    fn test_detect_prioritizes_android_intent_on_termux() {
+    #[tokio::test]
+    async fn test_detect_prioritizes_android_intent_on_termux() {
         let temp_dir = tempfile::tempdir().unwrap();
         let bin_dir = temp_dir.path().join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
         let termux_am = bin_dir.join("termux-am");
         std::fs::write(&termux_am, "#!/bin/sh\nexit 0").unwrap();
-        let _lock = ENV_MUTEX.lock().unwrap();
+        let _lock = ENV_LOCK.lock().await;
         unsafe {
             std::env::set_var("TERMUX_VERSION", "0.118.0");
             std::env::set_var("PREFIX", temp_dir.path().to_str().unwrap());
@@ -1963,12 +1883,12 @@ mod tests {
                 .any(|c| c.contains("mpv.net") && c.contains("mpvnet.exe"))
         );
         assert!(
-            candidates
+            !candidates
                 .iter()
                 .any(|c| c.contains("Downloads") && c.contains("mpv.exe"))
         );
         assert!(
-            candidates
+            !candidates
                 .iter()
                 .any(|c| c.contains("Desktop") && c.contains("mpv.exe"))
         );
@@ -2015,12 +1935,12 @@ mod tests {
                 .any(|c| c.contains("WinGet") && c.contains("vlc.exe"))
         );
         assert!(
-            candidates
+            !candidates
                 .iter()
                 .any(|c| c.contains("Downloads") && c.contains("vlc.exe"))
         );
         assert!(
-            candidates
+            !candidates
                 .iter()
                 .any(|c| c.contains("Desktop") && c.contains("vlc.exe"))
         );
@@ -2049,9 +1969,9 @@ mod tests {
         assert!(configured_executable("MOVIEBOX_VLC_PATH").is_none());
     }
 
-    #[test]
-    fn test_mpv_command_headers_and_arguments_assembly() {
-        let _lock = ENV_MUTEX.lock().unwrap();
+    #[tokio::test]
+    async fn test_mpv_command_headers_and_arguments_assembly() {
+        let _lock = ENV_LOCK.lock().await;
         let headers = vec![
             ("User-Agent".to_string(), "MovieBox-Tui/0.1.23".to_string()),
             ("Referer".to_string(), "https://upstream.cdn/".to_string()),
@@ -2134,9 +2054,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_has_graphical_display_detection() {
-        let _lock = ENV_MUTEX.lock().unwrap();
+    #[tokio::test]
+    async fn test_has_graphical_display_detection() {
+        let _lock = ENV_LOCK.lock().await;
         let orig_display = std::env::var("DISPLAY").ok();
         let orig_wayland = std::env::var("WAYLAND_DISPLAY").ok();
 
@@ -2331,9 +2251,9 @@ mod tests {
         assert!(!args.contains(&"--play-and-exit".to_string()));
     }
 
-    #[test]
-    fn test_mpv_command_keeps_open_invariants() {
-        let _lock = ENV_MUTEX.lock().unwrap();
+    #[tokio::test]
+    async fn test_mpv_command_keeps_open_invariants() {
+        let _lock = ENV_LOCK.lock().await;
         let cmd = mpv_command(
             "https://example.com/video.mkv",
             None,

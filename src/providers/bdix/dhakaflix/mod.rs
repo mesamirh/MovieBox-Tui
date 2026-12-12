@@ -14,7 +14,7 @@ impl Provider for client::DhakaFlixClient {
         ProviderCapabilities {
             supports_search: true,
             supports_pagination: false,
-            supports_series: true,
+            supports_series: false,
             supports_subtitles: false,
             supports_homepage: false,
         }
@@ -31,9 +31,11 @@ impl Provider for client::DhakaFlixClient {
     async fn episode_streams(
         &self,
         id: &str,
-        _season: usize,
-        _episode: usize,
+        season: usize,
+        episode: usize,
     ) -> Result<Vec<Release>, ProviderError> {
-        self.streams(id).await.map_err(ProviderError::from)
+        self.streams(id, Some(season), Some(episode))
+            .await
+            .map_err(ProviderError::from)
     }
 }

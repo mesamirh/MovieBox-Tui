@@ -39,6 +39,7 @@ pub fn resolution_badge_spans<'a>(
             480 | 540 | 576 => " 480p  ",
             360 => " 360p  ",
             _ if resolution > 0 => "  HD   ",
+            0 => "  ?    ",
             _ => "  SD   ",
         };
         let badge_bg = theme.surface0_color();
@@ -58,6 +59,7 @@ pub fn resolution_badge_spans<'a>(
             480 | 540 | 576 => ("[480p]", theme.text_dim.add_modifier(Modifier::BOLD)),
             360 => ("[360p]", theme.text_dim.add_modifier(Modifier::BOLD)),
             _ if resolution > 0 => ("[HD]", theme.text.add_modifier(Modifier::BOLD)),
+            0 => ("[?]", theme.text_dim),
             _ => ("[SD]", theme.text_dim),
         };
         return vec![Span::styled(format!("{:<7}", label), style), Span::raw(" ")];
@@ -120,6 +122,11 @@ pub fn resolution_badge_spans<'a>(
             theme.surface2_color(),
             theme.text.fg.unwrap_or(theme.base),
             "  HD   ",
+        ),
+        0 => (
+            theme.surface2_color(),
+            theme.text_dim.fg.unwrap_or(theme.base),
+            "  ?    ",
         ),
         _ => (
             theme.surface2_color(),

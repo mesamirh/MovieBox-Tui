@@ -70,7 +70,7 @@ impl DramachiClient {
         let client = crate::net::http_client_builder()
             .timeout(Duration::from_secs(15))
             .build()
-            .unwrap_or_default();
+            .expect("http client build");
         Self {
             client,
             base_url: base_url.into(),
@@ -152,7 +152,7 @@ impl DramachiClient {
             let poster_url = item
                 .thumb
                 .filter(|t| !t.trim().is_empty())
-                .map(|t| format!("{IMAGE_CDN_BASE}{}", t.trim()));
+                .map(|t| crate::providers::models::absolutize_url(IMAGE_CDN_BASE, &t));
 
             results.push(CatalogItem {
                 id: ProviderMediaId {
@@ -204,7 +204,7 @@ impl DramachiClient {
             .thumb
             .as_deref()
             .filter(|t| !t.trim().is_empty())
-            .map(|t| format!("{IMAGE_CDN_BASE}{}", t.trim()));
+            .map(|t| crate::providers::models::absolutize_url(IMAGE_CDN_BASE, t));
 
         let genres: Vec<String> = album
             .genres
@@ -273,22 +273,20 @@ impl DramachiClient {
 
             if media_type == MediaType::Series {
                 let mut season_rips = Vec::new();
-                for key in &sorted_season_keys {
-                    let rip_for_season = seasons_map
-                        .get(key)
-                        .and_then(|g| g.versions.as_ref())
-                        .and_then(|versions| {
-                            if let Some(target) = target_dub_rip {
-                                versions
-                                    .iter()
-                                    .find(|v| v.rip == target)
-                                    .map(|v| v.rip.clone())
-                            } else {
-                                None
-                            }
-                            .or_else(|| versions.first().map(|v| v.rip.clone()))
-                        })
-                        .unwrap_or_else(|| key.clone());
+                for key in sorted_season_keys.iter().take(100) {
+                    let versions = seasons_map.get(key).and_then(|g| g.versions.as_ref());
+                    let rip_for_season = match (target_dub_rip, versions) {
+                        (Some(target), Some(vs)) => match vs.iter().find(|v| v.rip == target) {
+                            Some(v) => v.rip.clone(),
+                            None => continue,
+                        },
+                        (Some(_), None) => key.clone(),
+                        (None, Some(vs)) => vs
+                            .first()
+                            .map(|v| v.rip.clone())
+                            .unwrap_or_else(|| key.clone()),
+                        (None, None) => key.clone(),
+                    };
 
                     let season_num = extract_leading_season_number(key).unwrap_or(1);
                     season_rips.push((season_num, rip_for_season));
@@ -299,10 +297,7 @@ impl DramachiClient {
                     .map(|(season_num, rip)| {
                         let rip_clone = rip.clone();
                         async move {
-                            let episodes = self
-                                .fetch_episodes(title_id, &rip_clone)
-                                .await
-                                .unwrap_or_default();
+                            let episodes = self.fetch_episodes(title_id, &rip_clone).await?;
                             let eps_models = if !episodes.is_empty() {
                                 let mut seen_ep_numbers = std::collections::HashSet::new();
                                 let mut unique_eps = Vec::new();
@@ -322,22 +317,40 @@ impl DramachiClient {
                                 unique_eps.sort_by_key(|e| e.number);
                                 unique_eps
                             } else {
-                                vec![Episode {
-                                    season: season_num,
-                                    number: 1,
-                                    title: None,
-                                    overview: None,
-                                }]
+                                Vec::new()
                             };
-                            Season {
+                            Ok::<Season, DramachiError>(Season {
                                 number: season_num,
                                 episodes: eps_models,
-                            }
+                            })
                         }
                     })
                     .collect();
 
-                seasons_vec = futures::future::join_all(season_futures).await;
+                let mut first_err: Option<DramachiError> = None;
+                let mut any_ok = false;
+                {
+                    use futures::StreamExt;
+                    let mut stream = futures::stream::iter(season_futures).buffer_unordered(6);
+                    while let Some(result) = stream.next().await {
+                        match result {
+                            Ok(season) => {
+                                any_ok = true;
+                                seasons_vec.push(season);
+                            }
+                            Err(e) => {
+                                log::warn!("dramachi season episode fetch failed: {e}");
+                                if first_err.is_none() {
+                                    first_err = Some(e);
+                                }
+                            }
+                        }
+                    }
+                }
+                seasons_vec.sort_by_key(|s| s.number);
+                if !any_ok && let Some(e) = first_err {
+                    return Err(e);
+                }
             }
         }
 
@@ -397,6 +410,7 @@ impl DramachiClient {
             .map_err(|e| DramachiError::Parsing(format!("failed to parse episode list: {e}")))?;
 
         let mut episodes = data.episode_list.unwrap_or_default();
+        episodes.truncate(5000);
         episodes.sort_by_key(|ep| parse_episode_number(&ep.f_title).unwrap_or(usize::MAX));
         if let Ok(mut lock) = self.eplist_cache.lock() {
             if lock.len() >= 16 {
@@ -489,15 +503,18 @@ impl DramachiClient {
                         .and_then(|v| v.first())
                         .map(|v| v.rip.clone());
                     if resolved_rip.is_none() {
-                        return Ok(Vec::new());
+                        return Err(DramachiError::NotFound);
                     }
                 } else {
-                    resolved_rip = seasons_map
-                        .values()
-                        .next()
-                        .and_then(|g| g.versions.as_ref())
-                        .and_then(|v| v.first())
-                        .map(|v| v.rip.clone());
+                    let mut keys: Vec<&String> = seasons_map.keys().collect();
+                    keys.sort_by_key(|k| extract_leading_season_number(k).unwrap_or(usize::MAX));
+                    resolved_rip = keys.into_iter().find_map(|k| {
+                        seasons_map
+                            .get(k)
+                            .and_then(|g| g.versions.as_ref())
+                            .and_then(|v| v.first())
+                            .map(|v| v.rip.clone())
+                    });
                 }
             }
 
@@ -528,6 +545,7 @@ impl DramachiClient {
 
         let stream_futs: Vec<_> = matched_items
             .into_iter()
+            .take(1000)
             .filter(|ep| !ep.fid.is_empty() && !ep.disk.is_empty())
             .map(|ep| {
                 let ep_fid = ep.fid.clone();
@@ -569,11 +587,16 @@ impl DramachiClient {
             })
             .collect();
 
-        let mut releases: Vec<Release> = futures::future::join_all(stream_futs)
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
+        let mut releases: Vec<Release> = Vec::new();
+        {
+            use futures::StreamExt;
+            let mut stream = futures::stream::iter(stream_futs).buffer_unordered(6);
+            while let Some(item) = stream.next().await {
+                if let Some(release) = item {
+                    releases.push(release);
+                }
+            }
+        }
 
         releases.sort_by_key(|r| std::cmp::Reverse(r.resolution_i64()));
 

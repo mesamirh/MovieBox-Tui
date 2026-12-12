@@ -239,28 +239,54 @@ pub fn load() -> Config {
         return Config::default();
     };
     if path.exists() {
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            let mut val: serde_json::Value = match serde_json::from_str(&content) {
-                Ok(v) => v,
-                Err(e) => {
-                    log::warn!("config invalid JSON: {e}; resetting");
-                    serde_json::Value::default()
-                }
-            };
-            let old_bdix = val
-                .get("bdix_enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if let Some(obj) = val.as_object_mut() {
-                obj.remove("bdix_enabled");
+        let content = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!(
+                    "failed to read config from {}; using defaults: {e}",
+                    crate::logging::sanitize_path(&path)
+                );
+                return Config::default();
             }
-            if let Ok(mut config) = serde_json::from_value::<Config>(val) {
-                if old_bdix {
-                    config.bdix_circleftp_enabled = true;
-                    config.bdix_dhakaflix_enabled = true;
-                }
-                return config;
+        };
+        let mut val: serde_json::Value = match serde_json::from_str(&content) {
+            Ok(v) => v,
+            Err(e) => {
+                log::warn!("config invalid JSON: {e}; resetting");
+                rotate_corrupt_file(&path, "config");
+                return Config::default();
             }
+        };
+        let old_bdix = val
+            .get("bdix_enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if let Some(obj) = val.as_object_mut() {
+            obj.remove("bdix_enabled");
+        }
+        let mut merged = serde_json::to_value(Config::default()).unwrap_or_default();
+        if let Some(obj) = val.as_object() {
+            for (key, value) in obj {
+                let mut trial = merged.clone();
+                if let Some(trial_obj) = trial.as_object_mut() {
+                    trial_obj.insert(key.clone(), value.clone());
+                }
+                if serde_json::from_value::<Config>(trial.clone()).is_ok() {
+                    merged = trial;
+                } else {
+                    log::warn!("ignoring invalid config field '{key}'");
+                }
+            }
+        } else {
+            rotate_corrupt_file(&path, "config");
+            return Config::default();
+        }
+        if let Ok(mut config) = serde_json::from_value::<Config>(merged) {
+            if old_bdix {
+                config.bdix_circleftp_enabled = true;
+                config.bdix_dhakaflix_enabled = true;
+            }
+            return config;
         }
         rotate_corrupt_file(&path, "config");
     }

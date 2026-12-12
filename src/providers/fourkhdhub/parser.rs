@@ -177,7 +177,7 @@ pub fn parse_releases(
         if filename.is_empty() || is_archive(&filename) {
             continue;
         }
-        let parsed_episode = parse_season_episode(&filename);
+        let parsed_episode = crate::providers::models::parse_season_episode(&filename);
         if season > 0 && parsed_episode != Some((season, episode)) {
             continue;
         }
@@ -199,6 +199,7 @@ pub fn parse_releases(
                         && !href.contains("greenmountmotors."),
                 })
             })
+            .take(12)
             .collect::<Vec<_>>();
         if mirrors.is_empty() {
             continue;
@@ -211,7 +212,7 @@ pub fn parse_releases(
         let release = grouped.entry(key).or_insert_with(|| Release {
             provider: ProviderKind::FourKHdHub,
             quality: detect_quality(&filename),
-            codec: detect_codec(&filename),
+            codec: crate::providers::bdix::common::detect_codec(&filename),
             language: detect_language(&filename).or_else(|| page_language.clone()),
             size_bytes: size_text
                 .as_deref()
@@ -248,7 +249,8 @@ fn parse_seasons(document: &Html) -> Result<Vec<Season>, FourKHdHubError> {
     let mut seasons: BTreeMap<usize, BTreeMap<usize, Episode>> = BTreeMap::new();
     for node in document.select(item) {
         let filename = text_of(node.select(title).next()).unwrap_or_default();
-        let Some((season, episode)) = parse_season_episode(&filename) else {
+        let Some((season, episode)) = crate::providers::models::parse_season_episode(&filename)
+        else {
             continue;
         };
         seasons
@@ -350,75 +352,9 @@ fn parse_season_count(value: &str) -> Option<usize> {
         .max()
 }
 
-fn parse_season_episode(value: &str) -> Option<(usize, usize)> {
-    let upper = value.to_ascii_uppercase();
-    let bytes = upper.as_bytes();
-    for index in 0..bytes.len().saturating_sub(4) {
-        if bytes[index] != b'S' {
-            continue;
-        }
-        let Some(season_end) = bytes[index + 1..]
-            .iter()
-            .position(|byte| !byte.is_ascii_digit())
-            .map(|offset| index + 1 + offset)
-        else {
-            continue;
-        };
-        if season_end == index + 1 || bytes.get(season_end) != Some(&b'E') {
-            continue;
-        }
-        let episode_end = bytes[season_end + 1..]
-            .iter()
-            .position(|byte| !byte.is_ascii_digit())
-            .map(|offset| season_end + 1 + offset)
-            .unwrap_or(bytes.len());
-        if episode_end == season_end + 1 {
-            continue;
-        }
-        if let (Ok(season), Ok(episode)) = (
-            upper[index + 1..season_end].parse(),
-            upper[season_end + 1..episode_end].parse(),
-        ) {
-            return Some((season, episode));
-        }
-    }
-    None
-}
-
 fn detect_quality(value: &str) -> Option<String> {
-    let lower = value.to_ascii_lowercase();
-    if lower.contains("2160p")
-        || lower.contains("2160")
-        || lower.contains("4k")
-        || lower.contains("uhd")
-    {
-        Some("2160p".to_string())
-    } else if lower.contains("1080p") || lower.contains("1080") || lower.contains("fhd") {
-        Some("1080p".to_string())
-    } else if lower.contains("720p") || lower.contains("720") || lower.contains("hd") {
-        Some("720p".to_string())
-    } else if lower.contains("480p") || lower.contains("480") || lower.contains("sd") {
-        Some("480p".to_string())
-    } else {
-        None
-    }
-}
-
-fn detect_codec(value: &str) -> Option<String> {
-    let lower = value.to_ascii_lowercase();
-    if lower.contains("av1") {
-        Some("AV1".into())
-    } else if lower.contains("h.265") || lower.contains("h265") || lower.contains("x265") {
-        Some("H.265".into())
-    } else if lower.contains("hevc") {
-        Some("HEVC".into())
-    } else if lower.contains("h.264") || lower.contains("h264") || lower.contains("x264") {
-        Some("H.264".into())
-    } else if lower.contains("remux") {
-        Some("REMUX".into())
-    } else {
-        None
-    }
+    crate::providers::models::parse_resolution(value)
+        .map(crate::providers::models::resolution_label)
 }
 
 fn detect_language(value: &str) -> Option<String> {

@@ -85,7 +85,7 @@ pub fn parse_jwt_claims(token: &str) -> (Option<String>, Option<u64>) {
         if let Some(n) = v.as_u64() {
             Some(n)
         } else if let Some(n) = v.as_i64() {
-            Some(n as u64)
+            u64::try_from(n).ok()
         } else if let Some(s) = v.as_str() {
             s.parse::<u64>().ok()
         } else {
