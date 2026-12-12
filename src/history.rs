@@ -242,14 +242,19 @@ pub struct HistoryManager {
 
 impl HistoryManager {
     pub fn new() -> Self {
-        let mut history = if let Some(path) = crate::config::history_path() {
+        let path = crate::config::history_path();
+        Self::load_from_path(path.as_deref())
+    }
+
+    pub fn load_from_path(path: Option<&std::path::Path>) -> Self {
+        let mut history = if let Some(path) = path {
             if path.exists() {
-                if let Ok(content) = fs::read_to_string(&path) {
+                if let Ok(content) = fs::read_to_string(path) {
                     if let Ok(mut hist) = serde_json::from_str::<Self>(&content) {
                         hist.hydrate_watched_index();
                         hist
                     } else {
-                        crate::config::rotate_corrupt_file(&path, "watch history");
+                        crate::config::rotate_corrupt_file(path, "watch history");
                         Self::default()
                     }
                 } else {
@@ -268,10 +273,14 @@ impl HistoryManager {
 
     pub fn save(&self) {
         if let Some(path) = crate::config::history_path() {
-            if let Ok(content) = serde_json::to_string(self) {
-                if let Err(error) = crate::cache::atomic_write_file(&path, content.as_bytes()) {
-                    log::warn!("failed to save watch history: {error}");
-                }
+            self.save_to_path(&path);
+        }
+    }
+
+    pub fn save_to_path(&self, path: &std::path::Path) {
+        if let Ok(content) = serde_json::to_string(self) {
+            if let Err(error) = crate::cache::atomic_write_file(path, content.as_bytes()) {
+                log::warn!("failed to save watch history: {error}");
             }
         }
     }
@@ -797,5 +806,26 @@ mod tests {
         assert!(manager.is_watched("moviebox", "mb_flip", 0, 0));
         assert!(manager.recent[0].completed);
         assert_eq!(manager.recent[0].progress_seconds, 1200);
+    }
+
+    #[test]
+    fn test_history_load_and_save_at_explicit_path() {
+        let dir = std::env::temp_dir().join(format!("mb_hist_explicit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.json");
+
+        let mut manager = HistoryManager::load_from_path(Some(&path));
+        assert!(manager.recent.is_empty());
+
+        let item = dummy_item("moviebox", "mb_path", "Path Test", 1, "2025", 0, 0);
+        manager.update_progress(item, 900, Some(1800), false);
+        manager.save_to_path(&path);
+
+        let reloaded = HistoryManager::load_from_path(Some(&path));
+        assert_eq!(reloaded.recent.len(), 1);
+        assert_eq!(reloaded.recent[0].subject_id, "mb_path");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

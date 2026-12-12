@@ -57,9 +57,9 @@ impl App {
         self.state.dirty = true;
         self.persist_config();
         if provider == ProviderKind::MovieBox {
-            let client = self.service.client.clone();
+            let service = self.service.clone();
             tokio::spawn(async move {
-                let _ = client.init().await;
+                let _ = service.init_moviebox().await;
             });
         }
         if let Some(query) = previous_query.filter(|q| !q.is_empty() && !q.starts_with('/')) {
@@ -367,10 +367,7 @@ impl App {
                     self.state.subtitle_list.clear();
                     self.state.subtitle_list_state.select(None);
                     if is_dl {
-                        self.state.is_waiting_for_download_stream = false;
-                        self.state.download_queue.clear();
-                        self.state.download_queue_total = 0;
-                        self.state.season_subtitle_preference = None;
+                        self.state.reset_download_queue();
                         self.state
                             .set_status_default("Download subtitle selection cancelled.");
                     } else {
@@ -772,7 +769,7 @@ impl App {
                             url: link,
                             headers: vec![(
                                 "User-Agent".to_string(),
-                                self.service.client.user_agent().to_string(),
+                                self.service.user_agent().to_string(),
                             )],
                             subtitle: sub_url,
                             source_label: "Direct".to_string(),

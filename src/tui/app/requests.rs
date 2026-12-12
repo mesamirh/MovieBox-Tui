@@ -1271,7 +1271,7 @@ impl App {
 
                 if context.provider == ProviderKind::Addons {
                     let sender = self.action_sender.clone();
-                    let client = self.service.addon_client.clone();
+                    let service = self.service.clone();
                     let addons = self.state.installed_addons.clone();
                     let id = subject_id.clone();
                     let is_series = self
@@ -1297,10 +1297,8 @@ impl App {
                             return;
                         }
 
-                        let (releases, blocked_addons) =
-                            crate::providers::addons::aggregate_streams(
-                                &client, &addons, &id, season, episode, is_series,
-                            )
+                        let (releases, blocked_addons) = service
+                            .aggregate_addon_streams(&addons, &id, season, episode, is_series)
                             .await;
 
                         if !blocked_addons.is_empty() {
@@ -1352,53 +1350,12 @@ impl App {
                     || context.provider.is_bdix()
                 {
                     let sender = self.action_sender.clone();
-                    let fourk_client = self.service.fourk_client.clone();
-                    let dramachi_client = self.service.dramachi_client.clone();
-                    let circleftp_client = self.service.circleftp_client.clone();
-                    let dhakaflix_client = self.service.dhakaflix_client.clone();
+                    let service = self.service.clone();
                     let id = subject_id.clone();
                     self.request_tasks.spawn_streams(async move {
-                        let result = match context.provider {
-                            ProviderKind::FourKHdHub => {
-                                if let Some(client) = fourk_client.as_ref() {
-                                    crate::providers::ReleaseProvider::episode_streams(
-                                        client, &id, season, episode,
-                                    )
-                                    .await
-                                } else {
-                                    Err(crate::providers::models::ProviderError::Unavailable(
-                                        "4KHDHub provider is unavailable".to_string(),
-                                    ))
-                                }
-                            }
-                            ProviderKind::Dramachi => {
-                                crate::providers::ReleaseProvider::episode_streams(
-                                    &dramachi_client,
-                                    &id,
-                                    season,
-                                    episode,
-                                )
-                                .await
-                            }
-                            ProviderKind::BdixCircleFtp => {
-                                crate::providers::ReleaseProvider::episode_streams(
-                                    &circleftp_client,
-                                    &id,
-                                    season,
-                                    episode,
-                                )
-                                .await
-                            }
-                            _ => {
-                                crate::providers::ReleaseProvider::episode_streams(
-                                    &dhakaflix_client,
-                                    &id,
-                                    season,
-                                    episode,
-                                )
-                                .await
-                            }
-                        };
+                        let result = service
+                            .episode_streams(context.provider, &id, season, episode)
+                            .await;
                         match result {
                             Ok(releases) if !releases.is_empty() => {
                                 let id_clone = id.clone();
@@ -1471,15 +1428,14 @@ impl App {
                     }
                 }
 
-                let client = self.service.client.clone();
+                let service = self.service.clone();
                 let sender = self.action_sender.clone();
                 let id_clone = subject_id.clone();
 
                 self.request_tasks.spawn_streams(async move {
-                    match crate::providers::ReleaseProvider::episode_streams(
-                        &client, &id_clone, season, episode,
-                    )
-                    .await
+                    match service
+                        .episode_streams(ProviderKind::MovieBox, &id_clone, season, episode)
+                        .await
                     {
                         Ok(streams) => {
                             sender
@@ -1768,10 +1724,7 @@ impl App {
                     return None;
                 }
                 self.state.auto_play_on_ready = false;
-                self.state.is_waiting_for_download_stream = false;
-                self.state.download_queue.clear();
-                self.state.download_queue_total = 0;
-                self.state.season_subtitle_preference = None;
+                self.state.reset_download_queue();
                 self.state.is_loading = false;
                 self.state.is_fetching_streams = false;
                 self.state.has_streams_settled = true;

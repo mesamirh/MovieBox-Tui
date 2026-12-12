@@ -886,32 +886,29 @@ impl App {
                             source_label: first_mirror.label.clone(),
                             max_height,
                         };
-                        let client = if release.provider == ProviderKind::Addons
+                        if release.provider == ProviderKind::Addons
                             || release.provider == ProviderKind::Dramachi
                             || release.provider == ProviderKind::BdixCircleFtp
                             || release.provider == ProviderKind::BdixDhakaFlix
                         {
                             self.dispatch_playback_or_notify(direct_source);
                             return None;
-                        } else {
-                            match self.service.fourk_client.clone() {
-                                Some(client) => client,
-                                None => {
-                                    self.state.is_resolving_playback = false;
-                                    self.action_sender
-                                        .send(Action::SetStatus(
-                                            "Error: 4KHDHub provider is unavailable".to_string(),
-                                        ))
-                                        .ok();
-                                    return None;
-                                }
-                            }
-                        };
+                        }
+                        if !self.service.has_provider(ProviderKind::FourKHdHub) {
+                            self.state.is_resolving_playback = false;
+                            self.action_sender
+                                .send(Action::SetStatus(
+                                    "Error: 4KHDHub provider is unavailable".to_string(),
+                                ))
+                                .ok();
+                            return None;
+                        }
+                        let service = self.service.clone();
                         let sender = self.action_sender.clone();
                         self.request_tasks.spawn_playback_resolve(async move {
                             let result = tokio::time::timeout(
                                 std::time::Duration::from_secs(18),
-                                client.resolve_release(
+                                service.resolve_fourk_release(
                                     &release,
                                     crate::providers::ResolutionIntent::Playback,
                                 ),
@@ -926,8 +923,8 @@ impl App {
                                     sender.send(Action::PlayerExited).ok();
                                     sender
                                         .send(Action::SetStatus(format!(
-                                            "Error: 4KHDHub: {}",
-                                            error.user_message()
+                                            "Error: {}",
+                                            error.user_message(ProviderKind::FourKHdHub)
                                         )))
                                         .ok();
                                 }
@@ -1050,7 +1047,7 @@ impl App {
                             url: link,
                             headers: vec![(
                                 "User-Agent".to_string(),
-                                self.service.client.user_agent().to_string(),
+                                self.service.user_agent().to_string(),
                             )],
                             subtitle: None,
                             source_label: "Direct".to_string(),

@@ -215,19 +215,26 @@ pub async fn atomic_write_file_async(path: &std::path::Path, bytes: &[u8]) -> st
         .map_err(|err| std::io::Error::other(format!("atomic write task failed: {err}")))?
 }
 
-pub fn get_provider_cache_dir(provider: ProviderKind, subdir: &str) -> PathBuf {
-    crate::config::cache_dir()
-        .join(provider.cache_key())
-        .join(subdir)
+pub fn get_provider_cache_dir_in(
+    cache_root: &Path,
+    provider: ProviderKind,
+    subdir: &str,
+) -> PathBuf {
+    cache_root.join(provider.cache_key()).join(subdir)
 }
 
-pub fn get_provider_stream_path(
+pub fn get_provider_cache_dir(provider: ProviderKind, subdir: &str) -> PathBuf {
+    get_provider_cache_dir_in(&crate::config::cache_dir(), provider, subdir)
+}
+
+pub fn get_provider_stream_path_in(
+    cache_root: &Path,
     provider: ProviderKind,
     subject_id: &str,
     season: usize,
     episode: usize,
 ) -> PathBuf {
-    let mut path = get_provider_cache_dir(provider, "streams");
+    let mut path = get_provider_cache_dir_in(cache_root, provider, "streams");
     let schema = match provider {
         ProviderKind::FourKHdHub => "v4_",
         ProviderKind::MovieBox => "v2_",
@@ -236,6 +243,21 @@ pub fn get_provider_stream_path(
     let hashed_id = md5_hex(subject_id);
     path.push(format!("{schema}{hashed_id}_{season}_{episode}.cache"));
     path
+}
+
+pub fn get_provider_stream_path(
+    provider: ProviderKind,
+    subject_id: &str,
+    season: usize,
+    episode: usize,
+) -> PathBuf {
+    get_provider_stream_path_in(
+        &crate::config::cache_dir(),
+        provider,
+        subject_id,
+        season,
+        episode,
+    )
 }
 
 pub fn get_provider_stream_cache_typed(
@@ -951,5 +973,14 @@ mod tests {
             resource_id: Some("res1".to_string()),
         };
         assert_eq!(min_stream_cookie_expiry(&[release]), Some(1899999999));
+    }
+
+    #[test]
+    fn test_get_provider_stream_path_in_uses_explicit_root() {
+        let root = Path::new("/tmp/custom_cache_root");
+        let path = get_provider_stream_path_in(root, ProviderKind::MovieBox, "subj_42", 1, 2);
+        assert!(path.starts_with(root));
+        assert!(path.to_string_lossy().contains("streams"));
+        assert!(path.to_string_lossy().ends_with("_1_2.cache"));
     }
 }

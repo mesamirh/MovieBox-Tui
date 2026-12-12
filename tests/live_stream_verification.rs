@@ -631,11 +631,18 @@ async fn test_live_fourkhdhub_game_of_thrones_resolution() {
 #[ignore = "live network test; run with cargo test --test live_stream_verification -- --ignored"]
 async fn test_live_moviebox_captions_end_to_end() {
     let service = moviebox_tui::service::MovieBoxService::new();
-    service.client.init().await.expect("client init successful");
+    service
+        .init_moviebox()
+        .await
+        .expect("client init successful");
 
     let releases = service
-        .client
-        .episode_streams("4179386086617137184", 0, 0)
+        .episode_streams(
+            moviebox_tui::providers::ProviderKind::MovieBox,
+            "4179386086617137184",
+            0,
+            0,
+        )
         .await
         .expect("fetch movie streams");
     assert!(!releases.is_empty(), "releases should not be empty");
@@ -678,12 +685,19 @@ async fn test_live_moviebox_captions_end_to_end() {
 #[ignore = "live network test; run with cargo test --test live_stream_verification -- --ignored"]
 async fn test_live_moviebox_breaking_bad_series_captions_latency() {
     let service = moviebox_tui::service::MovieBoxService::new();
-    service.client.init().await.expect("client init successful");
+    service
+        .init_moviebox()
+        .await
+        .expect("client init successful");
 
     let subject_id = "6207982430134357800";
     let releases = service
-        .client
-        .episode_streams(subject_id, 1, 1)
+        .episode_streams(
+            moviebox_tui::providers::ProviderKind::MovieBox,
+            subject_id,
+            1,
+            1,
+        )
         .await
         .expect("fetch episode streams");
     assert!(!releases.is_empty());

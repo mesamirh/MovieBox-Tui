@@ -30,9 +30,7 @@ impl Provider for AddonClient {
     }
 
     async fn search(&self, query: &str, _page: usize) -> Result<Vec<CatalogItem>, ProviderError> {
-        let addons = tokio::task::spawn_blocking(crate::config::load_addons)
-            .await
-            .unwrap_or_default();
+        let addons = self.resolve_addons().await;
         let catalog_addons: Vec<_> = addons
             .iter()
             .filter(|a| a.enabled && (a.provides_meta || a.provides_catalog))
@@ -81,9 +79,7 @@ impl Provider for AddonClient {
             _ => (None, id),
         };
 
-        let addons = tokio::task::spawn_blocking(crate::config::load_addons)
-            .await
-            .unwrap_or_default();
+        let addons = self.resolve_addons().await;
         let mut target_addons: Vec<_> = addons
             .iter()
             .filter(|a| a.enabled && a.provides_meta)
@@ -155,5 +151,20 @@ impl Provider for AddonClient {
         }
 
         Err(ProviderError::NotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_addon_client_with_addons_empty_returns_unavailable() {
+        let client = AddonClient::new().with_addons(Vec::new());
+        let err = client
+            .search("matrix", 1)
+            .await
+            .expect_err("empty injected addons should return unavailable");
+        assert!(matches!(err, ProviderError::Unavailable(_)));
     }
 }

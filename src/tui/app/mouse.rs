@@ -396,10 +396,7 @@ impl App {
                     self.state.subtitle_list.clear();
                     self.state.subtitle_list_state.select(None);
                     if is_dl {
-                        self.state.is_waiting_for_download_stream = false;
-                        self.state.download_queue.clear();
-                        self.state.download_queue_total = 0;
-                        self.state.season_subtitle_preference = None;
+                        self.state.reset_download_queue();
                         self.state
                             .set_status_default("Download subtitle selection cancelled.");
                     } else {

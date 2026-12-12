@@ -1100,6 +1100,37 @@ impl AppState {
         self.poster_protocol = None;
         self.search_poster_protocols.clear();
     }
+
+    pub fn enqueue_season_download(&mut self, season: usize, episodes: &[usize]) {
+        self.download_queue.clear();
+        for &ep in episodes {
+            self.download_queue.push_back((season, ep));
+        }
+        self.download_queue_total = self.download_queue.len();
+    }
+
+    pub fn reset_download_queue(&mut self) {
+        self.is_waiting_for_download_stream = false;
+        self.download_queue.clear();
+        self.download_queue_total = 0;
+        self.season_subtitle_preference = None;
+    }
+
+    pub fn finish_download_queue(&mut self) -> Option<usize> {
+        if self.download_queue_total > 0 {
+            let total = self.download_queue_total;
+            self.download_queue_total = 0;
+            self.season_subtitle_preference = None;
+            Some(total)
+        } else {
+            None
+        }
+    }
+
+    pub fn download_queue_completed_count(&self) -> usize {
+        self.download_queue_total
+            .saturating_sub(self.download_queue.len() + 1)
+    }
 }
 
 pub fn cycle_list_selection(state: &mut ListState, total_items: usize, forward: bool) {

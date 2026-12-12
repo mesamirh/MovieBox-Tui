@@ -106,6 +106,10 @@ impl Default for App {
 
 impl App {
     pub fn new() -> Self {
+        Self::with_service(std::sync::Arc::new(crate::service::MovieBoxService::new()))
+    }
+
+    pub fn with_service(service: std::sync::Arc<crate::service::MovieBoxService>) -> Self {
         let (action_sender, action_receiver) = mpsc::unbounded_channel();
         let mut state = AppState::default();
 
@@ -186,8 +190,7 @@ impl App {
             }
         };
 
-        let service = std::sync::Arc::new(crate::service::MovieBoxService::new());
-        if service.fourk_client.is_none() {
+        if !service.has_provider(crate::providers::ProviderKind::FourKHdHub) {
             log::warn!("4KHDHub client unavailable; provider will be disabled");
         }
 

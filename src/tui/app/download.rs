@@ -127,7 +127,7 @@ impl App {
 
         let cancel = self.state.cancel_download.clone();
         let sender = self.action_sender.clone();
-        let user_agent = self.service.client.user_agent().to_string();
+        let user_agent = self.service.user_agent().to_string();
 
         let mut client_builder = crate::net::http_client_builder_base()
             .connect_timeout(std::time::Duration::from_secs(15))
@@ -157,14 +157,14 @@ impl App {
                 log::warn!(
                     "failed to build custom download client ({err}), falling back to default"
                 );
-                self.service.http_client.clone()
+                self.service.http_client().clone()
             });
 
         let is_dash = crate::player::is_dash_url(&link);
 
         self.request_tasks.cancel_download();
         let validation_base_dir = base_dir.clone();
-        let sub_http_client = self.service.http_client.clone();
+        let sub_http_client = self.service.http_client().clone();
         let sub_headers = headers.clone();
         let handle = tokio::spawn(async move {
             if let Err(error) = prepare_target_dir(&validation_base_dir, &target_dir).await {
@@ -589,7 +589,7 @@ impl App {
                                 release.provider.label()
                             ),
                         );
-                        let client = if release.provider == ProviderKind::Addons
+                        if release.provider == ProviderKind::Addons
                             || release.provider == ProviderKind::Dramachi
                             || release.provider == ProviderKind::BdixCircleFtp
                             || release.provider == ProviderKind::BdixDhakaFlix
@@ -605,25 +605,22 @@ impl App {
                                 ))
                                 .ok();
                             return None;
-                        } else {
-                            match self.service.fourk_client.clone() {
-                                Some(client) => client,
-                                None => {
-                                    self.state.is_resolving_playback = false;
-                                    self.action_sender
-                                        .send(Action::SetStatus(
-                                            "Error: 4KHDHub provider is unavailable".to_string(),
-                                        ))
-                                        .ok();
-                                    return None;
-                                }
-                            }
-                        };
+                        }
+                        if !self.service.has_provider(ProviderKind::FourKHdHub) {
+                            self.state.is_resolving_playback = false;
+                            self.action_sender
+                                .send(Action::SetStatus(
+                                    "Error: 4KHDHub provider is unavailable".to_string(),
+                                ))
+                                .ok();
+                            return None;
+                        }
+                        let service = self.service.clone();
                         let sender = self.action_sender.clone();
                         self.request_tasks.spawn_playback_resolve(async move {
                             let result = tokio::time::timeout(
                                 std::time::Duration::from_secs(18),
-                                client.resolve_release(
+                                service.resolve_fourk_release(
                                     &release,
                                     crate::providers::ResolutionIntent::Download,
                                 ),
@@ -646,10 +643,9 @@ impl App {
                                     log::error!("4KHDHub download resolve failed: {error}");
                                     sender.send(Action::PlayerExited).ok();
                                     sender
-                                        .send(Action::DownloadFailed(format!(
-                                            "4KHDHub: {}",
-                                            error.user_message()
-                                        )))
+                                        .send(Action::DownloadFailed(
+                                            error.user_message(ProviderKind::FourKHdHub),
+                                        ))
                                         .ok();
                                 }
                                 Err(_) => {
@@ -743,12 +739,7 @@ impl App {
                 if let Some(idx) = season_array_idx {
                     if idx < self.state.available_episode_numbers.len() {
                         let ep_numbers = self.state.available_episode_numbers[idx].clone();
-                        self.state.download_queue.clear();
-
-                        for ep in ep_numbers {
-                            self.state.download_queue.push_back((season_num, ep));
-                        }
-                        self.state.download_queue_total = self.state.download_queue.len();
+                        self.state.enqueue_season_download(season_num, &ep_numbers);
                         self.action_sender.send(Action::ProcessDownloadQueue).ok();
                     }
                 }
@@ -817,13 +808,12 @@ impl App {
                             force_refresh: false,
                         })
                         .ok();
-                } else if self.state.download_queue_total > 0 {
+                } else if let Some(total) = self.state.finish_download_queue() {
                     self.state.notify(
                         NotificationKind::Success,
                         "Season downloaded",
-                        format!("{} files completed.", self.state.download_queue_total),
+                        format!("{total} files completed."),
                     );
-                    self.state.download_queue_total = 0;
                 }
             }
 
@@ -858,8 +848,7 @@ impl App {
                 self.state.download_title = None;
                 if self.state.download_queue_total > 0 {
                     let total = self.state.download_queue_total;
-                    let remaining = self.state.download_queue.len();
-                    let completed = total.saturating_sub(remaining + 1);
+                    let completed = self.state.download_queue_completed_count();
                     self.state.notify(
                         NotificationKind::Error,
                         "Season Download Halted",
@@ -869,8 +858,7 @@ impl App {
                     self.state
                         .notify(NotificationKind::Error, "Download Failed", error);
                 }
-                self.state.download_queue.clear();
-                self.state.download_queue_total = 0;
+                self.state.reset_download_queue();
             }
             Action::DownloadPaused(path) => {
                 self.state.download_progress = None;
@@ -878,8 +866,7 @@ impl App {
                 self.state.download_title = None;
                 if self.state.download_queue_total > 0 {
                     let total = self.state.download_queue_total;
-                    let remaining = self.state.download_queue.len();
-                    let completed = total.saturating_sub(remaining + 1);
+                    let completed = self.state.download_queue_completed_count();
                     self.state.notify(
                         NotificationKind::Warning,
                         "Season Download Paused",
@@ -896,8 +883,7 @@ impl App {
                         format!("Paused {file_name}"),
                     );
                 }
-                self.state.download_queue.clear();
-                self.state.download_queue_total = 0;
+                self.state.reset_download_queue();
             }
             Action::ClearDownload => {
                 self.state.download_progress = None;
@@ -905,13 +891,12 @@ impl App {
                 self.state.download_title = None;
                 if !self.state.download_queue.is_empty() {
                     self.action_sender.send(Action::ProcessDownloadQueue).ok();
-                } else if self.state.download_queue_total > 0 {
+                } else if let Some(total) = self.state.finish_download_queue() {
                     self.state.notify(
                         NotificationKind::Success,
                         "Season downloaded",
-                        format!("{} files completed.", self.state.download_queue_total),
+                        format!("{total} files completed."),
                     );
-                    self.state.download_queue_total = 0;
                 }
             }
             Action::CancelDownload => {

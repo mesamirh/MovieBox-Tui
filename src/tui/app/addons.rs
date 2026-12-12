@@ -37,11 +37,11 @@ impl App {
                     self.persist_config();
                 }
                 self.state.set_status_long("Verifying addon manifest...");
-                let client = self.service.addon_client.clone();
+                let service = self.service.clone();
                 let sender = self.action_sender.clone();
 
                 tokio::spawn(async move {
-                    match client.fetch_manifest(&url).await {
+                    match service.fetch_addon_manifest(&url).await {
                         Ok(manifest) => {
                             let installed = InstalledAddon::from_manifest(url.clone(), &manifest);
                             sender

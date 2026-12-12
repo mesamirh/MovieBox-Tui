@@ -1,23 +1,23 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::models::BrowseMetrics;
-use crate::providers::Provider;
 use crate::providers::bdix::circleftp::CircleFtpClient;
 use crate::providers::bdix::dhakaflix::client::DhakaFlixClient;
 use crate::providers::fourkhdhub::FourKHdHubClient;
 use crate::providers::models::{CatalogItem, MediaDetails, ProviderError, ProviderKind};
 use crate::providers::moviebox::client::MovieBoxClient;
+use crate::providers::{DynProvider, DynReleaseProvider};
 
 #[derive(Clone)]
 pub struct MovieBoxService {
-    pub client: MovieBoxClient,
-    pub fourk_client: Option<FourKHdHubClient>,
-    pub circleftp_client: CircleFtpClient,
-    pub dhakaflix_client: DhakaFlixClient,
-    pub addon_client: crate::providers::addons::AddonClient,
-    pub dramachi_client: crate::providers::dramachi::DramachiClient,
-    pub http_client: reqwest::Client,
+    providers: HashMap<ProviderKind, Arc<dyn DynProvider>>,
+    release_providers: HashMap<ProviderKind, Arc<dyn DynReleaseProvider>>,
+    moviebox_client: MovieBoxClient,
+    fourk_client: Option<FourKHdHubClient>,
+    addon_client: crate::providers::addons::AddonClient,
+    http_client: reqwest::Client,
 }
 
 impl Default for MovieBoxService {
@@ -33,35 +33,91 @@ impl MovieBoxService {
             .build()
             .unwrap_or_default();
 
+        let moviebox_client = MovieBoxClient::new();
+        let fourk_client = FourKHdHubClient::new().ok();
+        let circleftp_client = CircleFtpClient::new();
+        let dhakaflix_client = DhakaFlixClient::new();
+        let addon_client = crate::providers::addons::AddonClient::new();
+        let dramachi_client = crate::providers::dramachi::DramachiClient::new();
+
+        let mut providers: HashMap<ProviderKind, Arc<dyn DynProvider>> = HashMap::new();
+        let mut release_providers: HashMap<ProviderKind, Arc<dyn DynReleaseProvider>> =
+            HashMap::new();
+
+        let mb_arc = Arc::new(moviebox_client.clone());
+        providers.insert(ProviderKind::MovieBox, mb_arc.clone());
+        release_providers.insert(ProviderKind::MovieBox, mb_arc);
+
+        if let Some(ref fourk) = fourk_client {
+            let fourk_arc = Arc::new(fourk.clone());
+            providers.insert(ProviderKind::FourKHdHub, fourk_arc.clone());
+            release_providers.insert(ProviderKind::FourKHdHub, fourk_arc);
+        }
+
+        let cf_arc = Arc::new(circleftp_client);
+        providers.insert(ProviderKind::BdixCircleFtp, cf_arc.clone());
+        release_providers.insert(ProviderKind::BdixCircleFtp, cf_arc);
+
+        let df_arc = Arc::new(dhakaflix_client);
+        providers.insert(ProviderKind::BdixDhakaFlix, df_arc.clone());
+        release_providers.insert(ProviderKind::BdixDhakaFlix, df_arc);
+
+        providers.insert(ProviderKind::Addons, Arc::new(addon_client.clone()));
+
+        let dramachi_arc = Arc::new(dramachi_client);
+        providers.insert(ProviderKind::Dramachi, dramachi_arc.clone());
+        release_providers.insert(ProviderKind::Dramachi, dramachi_arc);
+
         Self {
-            client: MovieBoxClient::new(),
-            fourk_client: FourKHdHubClient::new().ok(),
-            circleftp_client: CircleFtpClient::new(),
-            dhakaflix_client: DhakaFlixClient::new(),
-            addon_client: crate::providers::addons::AddonClient::new(),
-            dramachi_client: crate::providers::dramachi::DramachiClient::new(),
+            providers,
+            release_providers,
+            moviebox_client,
+            fourk_client,
+            addon_client,
             http_client,
         }
     }
 
+    pub fn with_provider(mut self, provider: Arc<dyn DynProvider>) -> Self {
+        self.providers.insert(provider.id(), provider);
+        self
+    }
+
+    pub fn with_release_provider(
+        mut self,
+        kind: ProviderKind,
+        provider: Arc<dyn DynReleaseProvider>,
+    ) -> Self {
+        self.release_providers.insert(kind, provider);
+        self
+    }
+
+    pub fn has_provider(&self, provider: ProviderKind) -> bool {
+        self.providers.contains_key(&provider)
+    }
+
+    pub fn http_client(&self) -> &reqwest::Client {
+        &self.http_client
+    }
+
+    pub fn user_agent(&self) -> &str {
+        self.moviebox_client.user_agent()
+    }
+
+    pub async fn init_moviebox(&self) -> Result<(), String> {
+        self.moviebox_client.init().await.map_err(|e| e.to_string())
+    }
+
     pub fn capabilities(&self, provider: ProviderKind) -> crate::providers::ProviderCapabilities {
-        match provider {
-            ProviderKind::MovieBox => Provider::capabilities(&self.client),
-            ProviderKind::FourKHdHub => self
-                .fourk_client
-                .as_ref()
-                .map(Provider::capabilities)
-                .unwrap_or_default(),
-            ProviderKind::BdixCircleFtp => Provider::capabilities(&self.circleftp_client),
-            ProviderKind::BdixDhakaFlix => Provider::capabilities(&self.dhakaflix_client),
-            ProviderKind::Addons => Provider::capabilities(&self.addon_client),
-            ProviderKind::Dramachi => Provider::capabilities(&self.dramachi_client),
-        }
+        self.providers
+            .get(&provider)
+            .map(|p| p.capabilities())
+            .unwrap_or_default()
     }
 
     pub async fn suggest(&self, query: &str) -> Result<Vec<String>, String> {
         let payload = self
-            .client
+            .moviebox_client
             .suggest(query)
             .await
             .map_err(|e| e.to_string())?;
@@ -74,23 +130,65 @@ impl MovieBoxService {
         query: &str,
         page: usize,
     ) -> Result<Vec<CatalogItem>, ProviderError> {
-        match provider {
-            ProviderKind::MovieBox => Provider::search(&self.client, query, page).await,
-            ProviderKind::FourKHdHub => {
-                let fourk = self.fourk_client.as_ref().ok_or_else(|| {
-                    ProviderError::Unavailable("4KHDHub is unavailable".to_string())
-                })?;
-                Provider::search(fourk, query, page).await
-            }
-            ProviderKind::BdixCircleFtp => {
-                Provider::search(&self.circleftp_client, query, page).await
-            }
-            ProviderKind::BdixDhakaFlix => {
-                Provider::search(&self.dhakaflix_client, query, page).await
-            }
-            ProviderKind::Addons => Provider::search(&self.addon_client, query, page).await,
-            ProviderKind::Dramachi => Provider::search(&self.dramachi_client, query, page).await,
-        }
+        let adapter = self
+            .providers
+            .get(&provider)
+            .ok_or_else(|| ProviderError::Unavailable(format!("{provider:?} is unavailable")))?;
+        adapter.search(query, page).await
+    }
+
+    pub async fn episode_streams(
+        &self,
+        provider: ProviderKind,
+        id: &str,
+        season: usize,
+        episode: usize,
+    ) -> Result<Vec<crate::providers::models::Release>, ProviderError> {
+        let adapter = self
+            .release_providers
+            .get(&provider)
+            .ok_or_else(|| ProviderError::Unavailable(format!("{provider:?} is unavailable")))?;
+        adapter.episode_streams(id, season, episode).await
+    }
+
+    pub async fn resolve_fourk_release(
+        &self,
+        release: &crate::providers::models::Release,
+        intent: crate::providers::ResolutionIntent,
+    ) -> Result<crate::providers::models::PlaybackSource, ProviderError> {
+        let fourk = self.fourk_client.as_ref().ok_or_else(|| {
+            ProviderError::Unavailable("4KHDHub provider is unavailable".to_string())
+        })?;
+        fourk
+            .resolve_release(release, intent)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn fetch_addon_manifest(
+        &self,
+        url: &str,
+    ) -> Result<crate::providers::addons::AddonManifest, String> {
+        self.addon_client.fetch_manifest(url).await
+    }
+
+    pub async fn aggregate_addon_streams(
+        &self,
+        addons: &[crate::providers::addons::InstalledAddon],
+        id: &str,
+        season: usize,
+        episode: usize,
+        is_series: bool,
+    ) -> (Vec<crate::providers::models::Release>, Vec<String>) {
+        crate::providers::addons::aggregate_streams(
+            &self.addon_client,
+            addons,
+            id,
+            season,
+            episode,
+            is_series,
+        )
+        .await
     }
 
     pub async fn fetch_addon_catalog(
@@ -142,23 +240,11 @@ impl MovieBoxService {
         provider: ProviderKind,
         subject_id: &str,
     ) -> Result<MediaDetails, ProviderError> {
-        match provider {
-            ProviderKind::MovieBox => Provider::details(&self.client, subject_id).await,
-            ProviderKind::FourKHdHub => {
-                let fourk = self.fourk_client.as_ref().ok_or_else(|| {
-                    ProviderError::Unavailable("4KHDHub is unavailable".to_string())
-                })?;
-                Provider::details(fourk, subject_id).await
-            }
-            ProviderKind::BdixCircleFtp => {
-                Provider::details(&self.circleftp_client, subject_id).await
-            }
-            ProviderKind::BdixDhakaFlix => {
-                Provider::details(&self.dhakaflix_client, subject_id).await
-            }
-            ProviderKind::Addons => Provider::details(&self.addon_client, subject_id).await,
-            ProviderKind::Dramachi => Provider::details(&self.dramachi_client, subject_id).await,
-        }
+        let adapter = self
+            .providers
+            .get(&provider)
+            .ok_or_else(|| ProviderError::Unavailable(format!("{provider:?} is unavailable")))?;
+        adapter.details(subject_id).await
     }
 
     pub async fn homepage(
@@ -173,7 +259,7 @@ impl MovieBoxService {
         String,
     > {
         let payload = self
-            .client
+            .moviebox_client
             .get_homepage(tab_id, page)
             .await
             .map_err(|e| e.to_string())?;
@@ -181,7 +267,7 @@ impl MovieBoxService {
     }
 
     pub async fn fetch_collection_resolutions(&self, subject_id: &str) -> Result<Vec<u32>, String> {
-        self.client
+        self.moviebox_client
             .fetch_collection_resolutions(subject_id)
             .await
             .map_err(|e| e.to_string())
@@ -212,11 +298,13 @@ impl MovieBoxService {
         let mut all_captions = Vec::new();
         let mut seen_urls = std::collections::HashSet::new();
 
-        let primary_fut = self.client.get_ext_captions(subject_id, resource_id);
+        let primary_fut = self
+            .moviebox_client
+            .get_ext_captions(subject_id, resource_id);
         let mut sibling_futs = Vec::new();
         for sib in sibling_ids.iter().take(3) {
             if !sib.is_empty() && sib != subject_id {
-                let client = &self.client;
+                let client = &self.moviebox_client;
                 sibling_futs.push(async move {
                     tokio::time::timeout(std::time::Duration::from_secs(6), async move {
                         let page = if episode > 0 { (episode - 1) / 20 + 1 } else { 1 };
@@ -708,5 +796,121 @@ mod tests {
             subtitle_extension_from_url("https://cdn.example.com/subs/unknown?format=text"),
             "srt"
         );
+    }
+
+    #[tokio::test]
+    async fn test_service_dispatches_through_injected_provider_adapter() {
+        struct FakeMovieBoxProvider;
+
+        impl crate::providers::Provider for FakeMovieBoxProvider {
+            fn id(&self) -> ProviderKind {
+                ProviderKind::MovieBox
+            }
+
+            fn capabilities(&self) -> crate::providers::ProviderCapabilities {
+                crate::providers::ProviderCapabilities {
+                    supports_search: true,
+                    supports_pagination: true,
+                    supports_series: false,
+                    supports_subtitles: false,
+                    supports_homepage: false,
+                }
+            }
+
+            async fn search(
+                &self,
+                query: &str,
+                page: usize,
+            ) -> Result<Vec<CatalogItem>, ProviderError> {
+                Ok(vec![CatalogItem {
+                    id: crate::providers::models::ProviderMediaId {
+                        provider: ProviderKind::MovieBox,
+                        value: format!("fake-{query}-{page}"),
+                    },
+                    title: format!("Fake {query}"),
+                    year: Some("2026".to_string()),
+                    media_type: crate::providers::models::MediaType::Movie,
+                    poster_url: None,
+                    season_count: None,
+                }])
+            }
+
+            async fn details(&self, id: &str) -> Result<MediaDetails, ProviderError> {
+                Ok(MediaDetails {
+                    id: crate::providers::models::ProviderMediaId {
+                        provider: ProviderKind::MovieBox,
+                        value: id.to_string(),
+                    },
+                    title: "Fake Detail".to_string(),
+                    media_type: crate::providers::models::MediaType::Movie,
+                    year: None,
+                    description: None,
+                    tagline: None,
+                    imdb_rating: None,
+                    director: None,
+                    stars: None,
+                    prints: None,
+                    audios: None,
+                    poster_url: None,
+                    duration: None,
+                    genres: Vec::new(),
+                    seasons: Vec::new(),
+                    dubs: Vec::new(),
+                })
+            }
+        }
+
+        let service = MovieBoxService::new().with_provider(Arc::new(FakeMovieBoxProvider));
+        let caps = service.capabilities(ProviderKind::MovieBox);
+        assert!(!caps.supports_series);
+
+        let results = service
+            .search_typed(ProviderKind::MovieBox, "matrix", 2)
+            .await
+            .expect("search should succeed");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id.value, "fake-matrix-2");
+
+        let details = service
+            .details_typed(ProviderKind::MovieBox, "fake-matrix-2")
+            .await
+            .expect("details should succeed");
+        assert_eq!(details.title, "Fake Detail");
+    }
+
+    #[tokio::test]
+    async fn test_service_dispatches_through_injected_release_provider() {
+        struct FakeReleaseProvider;
+
+        impl crate::providers::ReleaseProvider for FakeReleaseProvider {
+            async fn episode_streams(
+                &self,
+                id: &str,
+                season: usize,
+                episode: usize,
+            ) -> Result<Vec<crate::providers::models::Release>, ProviderError> {
+                Ok(vec![crate::providers::models::Release {
+                    provider: ProviderKind::Dramachi,
+                    filename: format!("{id}-S{season:02}E{episode:02}.mp4"),
+                    quality: Some("1080p".to_string()),
+                    codec: None,
+                    language: None,
+                    size_bytes: None,
+                    season: Some(season),
+                    episode: Some(episode),
+                    mirrors: Vec::new(),
+                    resource_id: None,
+                }])
+            }
+        }
+
+        let service = MovieBoxService::new()
+            .with_release_provider(ProviderKind::Dramachi, Arc::new(FakeReleaseProvider));
+        let releases = service
+            .episode_streams(ProviderKind::Dramachi, "drama-1", 1, 3)
+            .await
+            .expect("episode_streams should succeed");
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].filename, "drama-1-S01E03.mp4");
     }
 }

@@ -13,6 +13,10 @@ pub use models::{
     ProviderKind, ProviderMediaId, Release, ResolutionIntent, Season, SourceMirror, SubtitleOption,
 };
 use serde::{Deserialize, Serialize};
+use std::future::Future;
+use std::pin::Pin;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderCapabilities {
@@ -35,20 +39,78 @@ impl Default for ProviderCapabilities {
     }
 }
 
-#[allow(async_fn_in_trait)]
 pub trait Provider: Send + Sync {
     fn id(&self) -> ProviderKind;
     fn capabilities(&self) -> ProviderCapabilities;
-    async fn search(&self, query: &str, page: usize) -> Result<Vec<CatalogItem>, ProviderError>;
-    async fn details(&self, id: &str) -> Result<MediaDetails, ProviderError>;
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        page: usize,
+    ) -> impl Future<Output = Result<Vec<CatalogItem>, ProviderError>> + Send + 'a;
+    fn details<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl Future<Output = Result<MediaDetails, ProviderError>> + Send + 'a;
 }
 
-#[allow(async_fn_in_trait)]
 pub trait ReleaseProvider: Send + Sync {
-    async fn episode_streams(
-        &self,
-        id: &str,
+    fn episode_streams<'a>(
+        &'a self,
+        id: &'a str,
         season: usize,
         episode: usize,
-    ) -> Result<Vec<Release>, ProviderError>;
+    ) -> impl Future<Output = Result<Vec<Release>, ProviderError>> + Send + 'a;
+}
+
+pub trait DynProvider: Send + Sync {
+    fn id(&self) -> ProviderKind;
+    fn capabilities(&self) -> ProviderCapabilities;
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        page: usize,
+    ) -> BoxFuture<'a, Result<Vec<CatalogItem>, ProviderError>>;
+    fn details<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<MediaDetails, ProviderError>>;
+}
+
+impl<T: Provider> DynProvider for T {
+    fn id(&self) -> ProviderKind {
+        Provider::id(self)
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        Provider::capabilities(self)
+    }
+
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        page: usize,
+    ) -> BoxFuture<'a, Result<Vec<CatalogItem>, ProviderError>> {
+        Box::pin(Provider::search(self, query, page))
+    }
+
+    fn details<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<MediaDetails, ProviderError>> {
+        Box::pin(Provider::details(self, id))
+    }
+}
+
+pub trait DynReleaseProvider: Send + Sync {
+    fn episode_streams<'a>(
+        &'a self,
+        id: &'a str,
+        season: usize,
+        episode: usize,
+    ) -> BoxFuture<'a, Result<Vec<Release>, ProviderError>>;
+}
+
+impl<T: ReleaseProvider> DynReleaseProvider for T {
+    fn episode_streams<'a>(
+        &'a self,
+        id: &'a str,
+        season: usize,
+        episode: usize,
+    ) -> BoxFuture<'a, Result<Vec<Release>, ProviderError>> {
+        Box::pin(ReleaseProvider::episode_streams(self, id, season, episode))
+    }
 }

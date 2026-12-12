@@ -29,9 +29,9 @@ impl App {
         let mut events = EventHandler::new(Duration::from_millis(100));
 
         if self.state.active_provider == ProviderKind::MovieBox {
-            let client = self.service.client.clone();
+            let service = self.service.clone();
             tokio::spawn(async move {
-                let _ = client.init().await;
+                let _ = service.init_moviebox().await;
             });
         }
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 #[derive(Clone, Debug)]
 pub struct AddonClient {
     http: Client,
+    addons_override: Option<Vec<super::models::InstalledAddon>>,
 }
 
 impl Default for AddonClient {
@@ -21,7 +22,24 @@ impl AddonClient {
             .user_agent("MovieBox-Tui/1.0 (Addon-Client)")
             .build()
             .unwrap_or_default();
-        Self { http }
+        Self {
+            http,
+            addons_override: None,
+        }
+    }
+
+    pub fn with_addons(mut self, addons: Vec<super::models::InstalledAddon>) -> Self {
+        self.addons_override = Some(addons);
+        self
+    }
+
+    pub(crate) async fn resolve_addons(&self) -> Vec<super::models::InstalledAddon> {
+        if let Some(ref addons) = self.addons_override {
+            return addons.clone();
+        }
+        tokio::task::spawn_blocking(crate::config::load_addons)
+            .await
+            .unwrap_or_default()
     }
 
     pub fn normalize_manifest_url(raw: &str) -> String {
