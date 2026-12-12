@@ -16,6 +16,7 @@ const WATCHDOG_IDLE_SECS: u64 = 600;
 const DASH_RANGE_CHUNK_BYTES: usize = 95 * 1024;
 const MAX_CACHED_SEGMENTS: usize = 24;
 const MAX_SEGMENT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_FULL_SEGMENT_BYTES: usize = 128 * 1024 * 1024;
 const PREFETCH_LOOKAHEAD: u32 = 3;
 
 type CachedSegment = (String, String, Arc<[u8]>);
@@ -80,6 +81,7 @@ impl Drop for InFlightGuard {
 #[derive(Clone)]
 struct ProxyContext {
     proxy_port: u16,
+    token: String,
     client: reqwest::Client,
     auth_headers: Arc<Vec<(String, String)>>,
     target_host: Option<String>,
@@ -113,7 +115,11 @@ pub fn spawn_sidecar(
         .or_else(|| std::env::args().next().map(PathBuf::from))
         .ok_or_else(|| "unable to locate current executable".to_string())?;
 
-    let headers_json = serde_json::to_string(headers).unwrap_or_else(|_| "[]".to_string());
+    let token = {
+        use rand::RngExt;
+        format!("{:032x}", rand::rng().random::<u128>())
+    };
+    let headers_json = serde_json::json!({"token": token, "headers": headers}).to_string();
     let sub_arg = subtitle_url.unwrap_or("");
     let height_arg = max_height.map(|h| h.to_string()).unwrap_or_default();
 
@@ -179,7 +185,10 @@ pub fn spawn_sidecar(
         format!("/https/{target_url}")
     };
 
-    Ok((format!("http://127.0.0.1:{port}{proxy_path}"), child))
+    Ok((
+        format!("http://127.0.0.1:{port}/{token}{proxy_path}"),
+        child,
+    ))
 }
 
 pub async fn run_sidecar(
@@ -195,8 +204,26 @@ pub async fn run_sidecar(
     })
     .await
     .unwrap_or_default();
-    let headers: Vec<(String, String)> =
-        serde_json::from_str(headers_line.trim()).unwrap_or_default();
+    let (token, headers): (String, Vec<(String, String)>) =
+        match serde_json::from_str::<serde_json::Value>(headers_line.trim()) {
+            Ok(serde_json::Value::Object(map)) => {
+                let token = map
+                    .get("token")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let headers = map
+                    .get("headers")
+                    .map(|v| serde_json::from_value(v.clone()).unwrap_or_default())
+                    .unwrap_or_default();
+                (token, headers)
+            }
+            _ => (String::new(), Vec::new()),
+        };
+    if token.is_empty() {
+        log::error!("proxy sidecar received no token on stdin; exiting");
+        return;
+    }
 
     let client = crate::net::http_client_builder_base()
         .http1_only()
@@ -205,12 +232,12 @@ pub async fn run_sidecar(
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 10 {
                 attempt.error("too many redirects")
-            } else if !is_safe_proxy_url(attempt.url().as_str())
-                || (attempt.url().scheme() == "http"
-                    && attempt
-                        .previous()
-                        .last()
-                        .is_some_and(|u| u.scheme() == "https"))
+            } else if (attempt.url().scheme() == "http"
+                && attempt
+                    .previous()
+                    .last()
+                    .is_some_and(|u| u.scheme() == "https"))
+                || !is_safe_proxy_url(attempt.url().as_str())
             {
                 attempt.stop()
             } else {
@@ -218,7 +245,7 @@ pub async fn run_sidecar(
             }
         }))
         .build()
-        .unwrap_or_default();
+        .expect("http client build");
 
     let listener = match TcpListener::bind("127.0.0.1:0").await {
         Ok(l) => l,
@@ -255,6 +282,7 @@ pub async fn run_sidecar(
 
     let ctx = ProxyContext {
         proxy_port: port,
+        token: token.clone(),
         client,
         auth_headers: Arc::new(headers),
         target_host: extract_host_authority(&target_url),
@@ -365,6 +393,28 @@ pub(crate) fn should_forward_header(forward_all: bool, name: &str) -> bool {
     forward_all || name.eq_ignore_ascii_case("user-agent") || name.eq_ignore_ascii_case("referer")
 }
 
+async fn read_line_capped(
+    reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
+) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let mut limited = tokio::io::AsyncReadExt::take(&mut *reader, MAX_LINE_BYTES as u64 + 2);
+    let n = limited.read_until(b'\n', &mut buf).await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > MAX_LINE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "request line too large",
+        ));
+    }
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+fn is_too_large(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::InvalidData
+}
+
 async fn handle_connection(
     stream: TcpStream,
     ctx: &ProxyContext,
@@ -380,41 +430,69 @@ async fn handle_connection(
     let mut writer = tokio::io::BufWriter::with_capacity(128 * 1024, writer);
 
     loop {
-        let mut request_line = String::new();
-        let n = buf_reader.read_line(&mut request_line).await?;
-        if n == 0 {
-            return Ok(());
-        }
-        if request_line.len() > MAX_LINE_BYTES {
-            writer
-                .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                .await?;
-            writer.flush().await?;
-            return Ok(());
-        }
+        let request_line = match read_line_capped(&mut buf_reader).await {
+            Ok(Some(line)) => line,
+            Ok(None) => return Ok(()),
+            Err(e) if is_too_large(&e) => {
+                writer
+                    .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await?;
+                writer.flush().await?;
+                return Ok(());
+            }
+            Err(e) => return Err(Box::new(e)),
+        };
 
         let mut parts = request_line.split_whitespace();
         let method = parts.next().unwrap_or("GET");
-        let path_and_query = parts.next().unwrap_or("/");
+        let path_and_query_raw = parts.next().unwrap_or("/");
+        let path_and_query_owned;
+        let path_and_query: &str = if ctx.token.is_empty() {
+            path_and_query_raw
+        } else {
+            let expected = format!("/{}/", ctx.token);
+            match path_and_query_raw.strip_prefix(expected.as_str()) {
+                Some(rest) => {
+                    path_and_query_owned = format!("/{rest}");
+                    &path_and_query_owned
+                }
+                None => {
+                    let response =
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    writer.write_all(response.as_bytes()).await?;
+                    writer.flush().await?;
+                    return Ok(());
+                }
+            }
+        };
 
         let mut range_header = None;
         let mut client_close = false;
         let mut header_count = 0usize;
         loop {
-            let mut header_line = String::new();
-            if buf_reader.read_line(&mut header_line).await? == 0 {
-                break;
-            }
+            let header_line = match read_line_capped(&mut buf_reader).await {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(e) if is_too_large(&e) => {
+                    writer
+                        .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await?;
+                    writer.flush().await?;
+                    return Ok(());
+                }
+                Err(e) => return Err(Box::new(e)),
+            };
             let trimmed = header_line.trim();
             if trimmed.is_empty() {
                 break;
             }
-            if header_line.len() > MAX_LINE_BYTES {
-                break;
-            }
             header_count += 1;
             if header_count > MAX_HEADERS {
-                break;
+                writer
+                    .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await?;
+                writer.flush().await?;
+                return Ok(());
             }
             if let Some((name, val)) = trimmed.split_once(':') {
                 if name.trim().eq_ignore_ascii_case("range") {
@@ -528,7 +606,7 @@ async fn handle_connection(
                         (seg_status, String::new(), seg_bytes.as_ref())
                     };
                     let response_hdr = format!(
-                        "HTTP/1.1 {} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{content_range_hdr}Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: {conn_hdr}\r\n\r\n",
+                        "HTTP/1.1 {} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{content_range_hdr}Accept-Ranges: bytes\r\nConnection: {conn_hdr}\r\n\r\n",
                         out_status.as_u16(),
                         out_status.canonical_reason().unwrap_or("OK"),
                         body_slice.len()
@@ -619,6 +697,7 @@ async fn handle_connection(
             let rewritten = rewrite_dash_manifest(
                 &manifest_str,
                 proxy_port,
+                &ctx.token,
                 target_host,
                 subtitle_url,
                 max_height,
@@ -668,7 +747,10 @@ async fn handle_connection(
                 }
                 Ok(Some(Err(e))) => return Err(Box::new(e)),
                 Ok(None) => break,
-                Err(_elapsed) => break,
+                Err(_elapsed) => {
+                    writer.flush().await?;
+                    return Ok(());
+                }
             }
         }
         writer.flush().await?;
@@ -691,6 +773,24 @@ fn is_m4s_segment(url: &str) -> bool {
 }
 
 async fn warmup_dash_sidecar(ctx: &ProxyContext, mpd_url: &str) {
+    if !is_safe_proxy_url(mpd_url) {
+        log::warn!(
+            "warmup blocked unsafe manifest URL: {}",
+            crate::logging::sanitize_url(mpd_url)
+        );
+        return;
+    }
+    if let (Some(allowed), Some(actual)) = (
+        ctx.target_host.as_deref(),
+        extract_host_authority(mpd_url).as_deref(),
+    ) && allowed != actual
+    {
+        log::warn!(
+            "warmup blocked manifest URL off target host: {}",
+            crate::logging::sanitize_url(mpd_url)
+        );
+        return;
+    }
     let mut req = ctx.client.get(mpd_url);
     for (name, val) in ctx.auth_headers.iter() {
         req = req.header(name.as_str(), val.as_str());
@@ -711,6 +811,7 @@ async fn warmup_dash_sidecar(ctx: &ProxyContext, mpd_url: &str) {
     let rewritten = rewrite_dash_manifest(
         &manifest_str,
         ctx.proxy_port,
+        &ctx.token,
         ctx.target_host.as_deref(),
         ctx.subtitle_url.as_deref(),
         ctx.max_height,
@@ -735,7 +836,14 @@ async fn warmup_dash_sidecar(ctx: &ProxyContext, mpd_url: &str) {
         "chunk-stream3-00001.m4s".to_string(),
     ] {
         let seg_url = format!("{base_dir}/{rel}");
-        if !ctx.segment_cache.contains_or_in_flight(&seg_url) {
+        let seg_host_ok = match (
+            ctx.target_host.as_deref(),
+            extract_host_authority(&seg_url).as_deref(),
+        ) {
+            (Some(allowed), Some(actual)) => allowed == actual,
+            _ => true,
+        };
+        if seg_host_ok && !ctx.segment_cache.contains_or_in_flight(&seg_url) {
             let cache_clone = Arc::clone(&ctx.segment_cache);
             let client_clone = ctx.client.clone();
             let headers_clone = Arc::clone(&ctx.auth_headers);
@@ -818,6 +926,16 @@ fn parse_content_range_total(header_val: &str) -> Option<usize> {
     total_str.trim().parse::<usize>().ok()
 }
 
+fn parse_content_range_start_end(header_val: &str) -> Option<(usize, usize)> {
+    let spec = header_val.trim().strip_prefix("bytes ")?;
+    let (range, _) = spec.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    Some((
+        start.trim().parse::<usize>().ok()?,
+        end.trim().parse::<usize>().ok()?,
+    ))
+}
+
 fn parse_byte_range_request(header_val: &str, total: usize) -> Option<(usize, usize)> {
     if total == 0 {
         return None;
@@ -840,13 +958,16 @@ fn parse_byte_range_request(header_val: &str, total: usize) -> Option<(usize, us
     }
 }
 
+type SegmentResult =
+    Result<(reqwest::StatusCode, String, Arc<[u8]>), Box<dyn std::error::Error + Send + Sync>>;
+
 async fn fetch_or_get_segment(
     cache: &Arc<SegmentCache>,
     client: &reqwest::Client,
     url: &str,
     auth_headers: &[(String, String)],
     forward_all_headers: bool,
-) -> Result<(reqwest::StatusCode, String, Arc<[u8]>), reqwest::Error> {
+) -> SegmentResult {
     if let Some((ct, data)) = cache.get(url) {
         return Ok((reqwest::StatusCode::OK, ct, data));
     }
@@ -890,23 +1011,75 @@ async fn fetch_or_get_segment(
     Ok((status, content_type, data))
 }
 
-async fn fetch_m4s_chunked(
+fn build_segment_request(
     client: &reqwest::Client,
     url: &str,
+    range: Option<String>,
     auth_headers: &[(String, String)],
     forward_all_headers: bool,
-) -> Result<(reqwest::StatusCode, String, Arc<[u8]>), reqwest::Error> {
-    let first_end = DASH_RANGE_CHUNK_BYTES - 1;
-    let mut req = client
-        .get(url)
-        .header("Range", format!("bytes=0-{first_end}"));
+) -> reqwest::RequestBuilder {
+    let mut req = client.get(url);
+    if let Some(range) = range {
+        req = req.header("Range", range);
+    }
     for (name, val) in auth_headers {
         if should_forward_header(forward_all_headers, name) {
             req = req.header(name.as_str(), val.as_str());
         }
     }
+    req
+}
 
-    let res = req.send().await?;
+async fn fetch_segment_full(
+    client: &reqwest::Client,
+    url: &str,
+    auth_headers: &[(String, String)],
+    forward_all_headers: bool,
+) -> SegmentResult {
+    let res = build_segment_request(client, url, None, auth_headers, forward_all_headers)
+        .send()
+        .await?;
+    let status = res.status();
+    let content_type = res
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    if !status.is_success() {
+        let body = crate::net::read_capped(res, 64 * 1024)
+            .await
+            .unwrap_or_default();
+        return Ok((status, content_type, Arc::from(body.as_slice())));
+    }
+    let body = crate::net::read_capped(res, MAX_FULL_SEGMENT_BYTES)
+        .await
+        .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        })?;
+    Ok((
+        reqwest::StatusCode::OK,
+        content_type,
+        Arc::from(body.as_slice()),
+    ))
+}
+
+async fn fetch_m4s_chunked(
+    client: &reqwest::Client,
+    url: &str,
+    auth_headers: &[(String, String)],
+    forward_all_headers: bool,
+) -> SegmentResult {
+    let first_end = DASH_RANGE_CHUNK_BYTES - 1;
+    let res = build_segment_request(
+        client,
+        url,
+        Some(format!("bytes=0-{first_end}")),
+        auth_headers,
+        forward_all_headers,
+    )
+    .send()
+    .await?;
     let status = res.status();
     let content_type = res
         .headers()
@@ -916,33 +1089,48 @@ async fn fetch_m4s_chunked(
         .to_string();
 
     if !status.is_success() {
-        let body = res.bytes().await.unwrap_or_default();
-        return Ok((status, content_type, Arc::from(body.as_ref())));
+        let body = crate::net::read_capped(res, 64 * 1024)
+            .await
+            .unwrap_or_default();
+        return Ok((status, content_type, Arc::from(body.as_slice())));
     }
 
     if status == reqwest::StatusCode::OK {
-        let body = res.bytes().await?;
+        let body = crate::net::read_capped(res, MAX_FULL_SEGMENT_BYTES)
+            .await
+            .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+                Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            })?;
         return Ok((
             reqwest::StatusCode::OK,
             content_type,
-            Arc::from(body.as_ref()),
+            Arc::from(body.as_slice()),
         ));
     }
 
-    let total_opt = res
+    let content_range = res
         .headers()
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok())
-        .and_then(parse_content_range_total);
-    let first_chunk = res.bytes().await?;
-
-    let Some(total) = total_opt.filter(|&t| t > first_chunk.len() && t <= MAX_SEGMENT_BYTES) else {
-        return Ok((
-            reqwest::StatusCode::OK,
-            content_type,
-            Arc::from(first_chunk.as_ref()),
-        ));
+        .map(str::to_string);
+    let total_opt = content_range.as_deref().and_then(parse_content_range_total);
+    let Some(total) = total_opt.filter(|&t| t <= MAX_SEGMENT_BYTES) else {
+        return fetch_segment_full(client, url, auth_headers, forward_all_headers).await;
     };
+
+    let expected_first = (first_end + 1).min(total);
+    if let Some((rs, re)) = content_range
+        .as_deref()
+        .and_then(parse_content_range_start_end)
+        && (rs != 0 || re + 1 != expected_first)
+    {
+        return fetch_segment_full(client, url, auth_headers, forward_all_headers).await;
+    }
+
+    let first_chunk = res.bytes().await?;
+    if first_chunk.len() != expected_first {
+        return fetch_segment_full(client, url, auth_headers, forward_all_headers).await;
+    }
 
     let mut ranges = Vec::new();
     let mut pos = first_chunk.len();
@@ -956,21 +1144,45 @@ async fn fetch_m4s_chunked(
     assembled.extend_from_slice(&first_chunk);
     for batch in ranges.chunks(16) {
         let chunk_futs = batch.iter().copied().map(|(start, end)| async move {
-            let mut sub_req = client
-                .get(url)
-                .header("Range", format!("bytes={start}-{end}"));
-            for (name, val) in auth_headers {
-                if should_forward_header(forward_all_headers, name) {
-                    sub_req = sub_req.header(name.as_str(), val.as_str());
-                }
+            let sub_res = build_segment_request(
+                client,
+                url,
+                Some(format!("bytes={start}-{end}")),
+                auth_headers,
+                forward_all_headers,
+            )
+            .send()
+            .await
+            .ok()?;
+            if !sub_res.status().is_success() {
+                return None;
             }
-            let sub_res = sub_req.send().await?.error_for_status()?;
-            sub_res.bytes().await
+            if let Some((rs, re)) = sub_res
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range_start_end)
+                && (rs != start || re != end)
+            {
+                return None;
+            }
+            let bytes = sub_res.bytes().await.ok()?;
+            if bytes.len() != end - start + 1 {
+                return None;
+            }
+            Some(bytes)
         });
-        let batch_chunks = futures::future::try_join_all(chunk_futs).await?;
-        for chunk in batch_chunks {
+        let batch_chunks = futures::future::join_all(chunk_futs).await;
+        if batch_chunks.iter().any(Option::is_none) {
+            return fetch_segment_full(client, url, auth_headers, forward_all_headers).await;
+        }
+        for chunk in batch_chunks.into_iter().flatten() {
             assembled.extend_from_slice(&chunk);
         }
+    }
+
+    if assembled.len() != total {
+        return fetch_segment_full(client, url, auth_headers, forward_all_headers).await;
     }
 
     Ok((reqwest::StatusCode::OK, content_type, Arc::from(assembled)))
@@ -1008,7 +1220,6 @@ fn format_proxy_response_headers(
         }
     }
 
-    out.extend_from_slice(b"Access-Control-Allow-Origin: *\r\n");
     if is_srt {
         out.extend_from_slice(b"Content-Type: application/x-subrip\r\n");
     } else if is_vtt {
@@ -1135,6 +1346,7 @@ fn filter_dash_representations(manifest: &str, max_height: u64) -> String {
 fn rewrite_dash_manifest(
     manifest: &str,
     proxy_port: u16,
+    token: &str,
     target_host: Option<&str>,
     subtitle_url: Option<&str>,
     max_height: Option<u64>,
@@ -1152,8 +1364,13 @@ fn rewrite_dash_manifest(
     let https_prefix = format!("https://{host}/");
     let http_prefix = format!("http://{host}/");
 
-    let proxy_https = format!("http://127.0.0.1:{proxy_port}/https/{host}/");
-    let proxy_http = format!("http://127.0.0.1:{proxy_port}/http/{host}/");
+    let token_prefix = if token.is_empty() {
+        String::new()
+    } else {
+        format!("/{token}")
+    };
+    let proxy_https = format!("http://127.0.0.1:{proxy_port}{token_prefix}/https/{host}/");
+    let proxy_http = format!("http://127.0.0.1:{proxy_port}{token_prefix}/http/{host}/");
 
     let mut rewritten = filtered_manifest
         .replace(&https_prefix, &proxy_https)
@@ -1163,7 +1380,8 @@ fn rewrite_dash_manifest(
         if !sub.is_empty() {
             let encoded_sub =
                 percent_encoding::utf8_percent_encode(sub, percent_encoding::NON_ALPHANUMERIC);
-            let sub_proxy_url = format!("http://127.0.0.1:{proxy_port}/sub/{encoded_sub}");
+            let sub_proxy_url =
+                format!("http://127.0.0.1:{proxy_port}{token_prefix}/sub/{encoded_sub}");
             let sub_mime = match crate::service::subtitle_extension_from_url(sub) {
                 "vtt" => "text/vtt",
                 "ass" | "ssa" => "text/x-ssa",
@@ -1190,6 +1408,32 @@ fn rewrite_dash_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_content_range_total() {
+        assert_eq!(parse_content_range_total("bytes 0-99/1234"), Some(1234));
+        assert_eq!(parse_content_range_total("bytes 0-99/*"), None);
+        assert_eq!(parse_content_range_total("garbage"), None);
+        assert_eq!(parse_content_range_total("bytes 0-99/"), None);
+    }
+
+    #[test]
+    fn test_parse_byte_range_request() {
+        assert_eq!(parse_byte_range_request("bytes=0-99", 1234), Some((0, 99)));
+        assert_eq!(
+            parse_byte_range_request("bytes=1200-", 1234),
+            Some((1200, 1233))
+        );
+        assert_eq!(
+            parse_byte_range_request("bytes=0-99999", 1234),
+            Some((0, 1233))
+        );
+        assert_eq!(parse_byte_range_request("bytes=1234-2000", 1234), None);
+        assert_eq!(parse_byte_range_request("bytes=500-100", 1234), None);
+        assert_eq!(parse_byte_range_request("bytes=-100", 1234), None);
+        assert_eq!(parse_byte_range_request("items=0-99", 1234), None);
+        assert_eq!(parse_byte_range_request("bytes=0-99", 0), None);
+    }
 
     #[test]
     fn test_extract_target_url() {
@@ -1287,20 +1531,28 @@ mod tests {
 </Period>
 </MPD>"#;
 
-        let rewritten =
-            rewrite_dash_manifest(manifest, 8888, Some("sacdn.example.com"), None, None);
+        let rewritten = rewrite_dash_manifest(
+            manifest,
+            8888,
+            "tok123",
+            Some("sacdn.example.com"),
+            None,
+            None,
+        );
         assert!(
             rewritten.contains("https://standards.iso.org/schema.xsd"),
             "XML namespace schema must not be corrupted"
         );
 
         assert!(
-            rewritten.contains("http://127.0.0.1:8888/https/sacdn.example.com/dash/123/1080.mp4"),
+            rewritten
+                .contains("http://127.0.0.1:8888/tok123/https/sacdn.example.com/dash/123/1080.mp4"),
             "Matching host BaseURL must be rewritten to proxy route"
         );
 
         assert!(
-            rewritten.contains("http://127.0.0.1:8888/https/sacdn.example.com/dash/123/init.m4s"),
+            rewritten
+                .contains("http://127.0.0.1:8888/tok123/https/sacdn.example.com/dash/123/init.m4s"),
             "Matching host initialization URL must be rewritten to proxy route"
         );
 
@@ -1314,7 +1566,7 @@ mod tests {
     fn test_rewrite_dash_manifest_with_explicit_port() {
         let manifest = r#"<MPD><Period><BaseURL>https://cdn.example.com:8080/dash/seg.mp4</BaseURL></Period></MPD>"#;
         let rewritten =
-            rewrite_dash_manifest(manifest, 9999, Some("cdn.example.com:8080"), None, None);
+            rewrite_dash_manifest(manifest, 9999, "", Some("cdn.example.com:8080"), None, None);
         assert!(
             rewritten.contains("http://127.0.0.1:9999/https/cdn.example.com:8080/dash/seg.mp4"),
             "Port must be preserved in proxy route"
@@ -1330,7 +1582,7 @@ mod tests {
 
         let url = "https://cdn.example.com/subs.SRT?token=abc123&expires=999#top";
         let out = String::from_utf8(format_proxy_response_headers(&headers, url, false)).unwrap();
-        assert_eq!(out.matches("Access-Control-Allow-Origin: *").count(), 1);
+        assert_eq!(out.matches("Access-Control-Allow-Origin").count(), 0);
         assert_eq!(out.matches("Content-Type: application/x-subrip").count(), 1);
         assert_eq!(out.matches("Connection: close").count(), 1);
         assert!(!out.contains("text/plain"));
@@ -1346,7 +1598,7 @@ mod tests {
 
         let url = "https://cdn.example.com/subs.vtt";
         let out = String::from_utf8(format_proxy_response_headers(&headers, url, false)).unwrap();
-        assert_eq!(out.matches("Access-Control-Allow-Origin: *").count(), 1);
+        assert_eq!(out.matches("Access-Control-Allow-Origin").count(), 0);
         assert_eq!(out.matches("Content-Type: text/vtt").count(), 1);
         assert!(!out.contains("application/octet-stream"));
         assert!(out.contains("content-length: 500"));
@@ -1360,7 +1612,7 @@ mod tests {
 
         let url = "https://cdn.example.com/video.mp4";
         let out = String::from_utf8(format_proxy_response_headers(&headers, url, true)).unwrap();
-        assert_eq!(out.matches("Access-Control-Allow-Origin: *").count(), 1);
+        assert_eq!(out.matches("Access-Control-Allow-Origin").count(), 0);
         assert!(out.contains("content-type: video/mp4"));
         assert!(!out.contains("application/x-subrip"));
         assert!(!out.contains("text/vtt"));
@@ -1543,6 +1795,7 @@ mod tests {
         let target_url = format!("http://{addr}/dash/index.mpd");
         let ctx = ProxyContext {
             proxy_port: addr.port(),
+            token: String::new(),
             client: crate::net::http_client_builder_base().build().unwrap(),
             auth_headers: Arc::new(Vec::new()),
             target_host: Some(addr.to_string()),

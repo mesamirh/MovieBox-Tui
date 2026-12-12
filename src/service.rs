@@ -30,10 +30,16 @@ impl MovieBoxService {
         let http_client = crate::net::http_client_builder()
             .timeout(std::time::Duration::from_secs(15))
             .build()
-            .unwrap_or_default();
+            .expect("http client build");
 
         let moviebox_client = MovieBoxClient::new();
-        let fourk_client = FourKHdHubClient::new().ok();
+        let fourk_client = match FourKHdHubClient::new() {
+            Ok(client) => Some(client),
+            Err(e) => {
+                log::warn!("4KHDHub provider disabled: {e}");
+                None
+            }
+        };
         let circleftp_client = CircleFtpClient::new();
         let dhakaflix_client = DhakaFlixClient::new();
         let addon_client = crate::providers::addons::AddonClient::new();
@@ -161,7 +167,7 @@ impl MovieBoxService {
         season: usize,
         episode: usize,
         is_series: bool,
-    ) -> (Vec<crate::providers::models::Release>, Vec<String>) {
+    ) -> Result<(Vec<crate::providers::models::Release>, Vec<String>), String> {
         crate::providers::addons::aggregate_streams(
             &self.addon_client,
             addons,
@@ -320,13 +326,17 @@ impl MovieBoxService {
 
         let (primary_res, sibling_results) =
             tokio::join!(primary_fut, futures::future::join_all(sibling_futs));
-        if let Ok(payload) = primary_res {
-            Self::append_unique_captions(
-                &mut all_captions,
-                &mut seen_urls,
-                crate::providers::moviebox::adapt::captions_json_to_options(&payload),
-            );
-        }
+        let primary_err = match primary_res {
+            Ok(payload) => {
+                Self::append_unique_captions(
+                    &mut all_captions,
+                    &mut seen_urls,
+                    crate::providers::moviebox::adapt::captions_json_to_options(&payload),
+                );
+                None
+            }
+            Err(e) => Some(e.to_string()),
+        };
         for res in sibling_results {
             Self::append_unique_captions(&mut all_captions, &mut seen_urls, res);
         }
@@ -357,6 +367,12 @@ impl MovieBoxService {
             tokio::task::spawn_blocking(move || {
                 crate::cache::set_captions_cache_typed(&sid, &rid, &to_cache);
             });
+        }
+
+        if deduplicated.is_empty()
+            && let Some(err) = primary_err
+        {
+            return Err(err);
         }
 
         Ok(deduplicated)

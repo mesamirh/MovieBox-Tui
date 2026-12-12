@@ -180,6 +180,7 @@ where
     let mut last_report = Instant::now() - Duration::from_secs(1);
     let mut last_error = None;
     let mut segmented_disabled = false;
+    let mut unknown_total_resume = false;
 
     for attempt in 1..=MAX_ATTEMPTS {
         let is_segmented_state = metadata.segments.is_some();
@@ -218,7 +219,8 @@ where
             }
         };
 
-        if response.status() == StatusCode::RANGE_NOT_SATISFIABLE && metadata.total == Some(offset)
+        if response.status() == StatusCode::RANGE_NOT_SATISFIABLE
+            && (metadata.total == Some(offset) || (unknown_total_resume && offset > 0))
         {
             finalize(&partial, &metadata_path, destination).await?;
             return Ok(DownloadOutcome::Completed { bytes: offset });
@@ -255,7 +257,7 @@ where
                     .get(CONTENT_RANGE)
                     .and_then(|value| value.to_str().ok())
                     .and_then(|cr| parse_content_range(cr).ok())
-                    .and_then(|(_, t)| t)
+                    .and_then(|(_, _, t)| t)
             } else {
                 response.content_length()
             };
@@ -287,9 +289,15 @@ where
                 )
                 .await
                 {
-                    Err(DownloadError::InvalidRange(_))
-                    | Err(DownloadError::Http(_))
-                    | Err(DownloadError::Network(_)) => {
+                    Err(
+                        e @ (DownloadError::InvalidRange(_)
+                        | DownloadError::Http(_)
+                        | DownloadError::Network(_)),
+                    ) => {
+                        log::warn!(
+                            "segmented download failed ({e}); discarding partial and falling back to sequential"
+                        );
+                        last_error = Some(e);
                         let _ = tokio::fs::remove_file(&partial).await;
                         metadata = ResumeMetadata::default();
                         write_metadata(&metadata_path, &metadata).await?;
@@ -305,17 +313,24 @@ where
                 continue;
             }
         }
+        let mut expected_final: Option<u64> = None;
+        let mut unknown_total_partial = false;
         let response_total = if response.status() == StatusCode::PARTIAL_CONTENT {
             let content_range = response
                 .headers()
                 .get(CONTENT_RANGE)
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| DownloadError::InvalidRange("Content-Range missing".into()))?;
-            let (start, total) = parse_content_range(content_range)?;
+            let (start, range_end, total) = parse_content_range(content_range)?;
             if start != offset {
                 return Err(DownloadError::InvalidRange(format!(
                     "requested byte {offset}, received {start}"
                 )));
+            }
+            if total.is_some_and(|t| range_end.checked_add(1) == Some(t)) {
+                expected_final = total;
+            } else if total.is_none() {
+                unknown_total_partial = true;
             }
             total
         } else {
@@ -325,6 +340,25 @@ where
             }
             response.content_length()
         };
+
+        let cur_etag = header_string(&response, ETAG);
+        let cur_last_modified = header_string(&response, LAST_MODIFIED);
+        let validators_untrusted = metadata.etag.is_none() && metadata.last_modified.is_none();
+        let validator_changed =
+            (metadata.etag.is_some() && cur_etag.is_some() && metadata.etag != cur_etag)
+                || (metadata.last_modified.is_some()
+                    && cur_last_modified.is_some()
+                    && metadata.last_modified != cur_last_modified);
+        if offset > 0 && (validator_changed || validators_untrusted) {
+            truncate(&partial).await?;
+            metadata = ResumeMetadata::default();
+            write_metadata(&metadata_path, &metadata).await?;
+            last_error = Some(DownloadError::InvalidRange(
+                "remote file changed or has no validators to verify resume; partial reset".into(),
+            ));
+            retry_delay(attempt).await;
+            continue;
+        }
 
         if offset > 0
             && let (Some(previous), Some(current)) = (metadata.total, response_total)
@@ -355,6 +389,7 @@ where
             .open(&partial)
             .await?;
         let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, raw_file);
+        let this_response_len = response.content_length();
         let mut response = response;
         let mut downloaded = offset;
         let transfer_started = Instant::now();
@@ -388,12 +423,22 @@ where
                 Ok(Ok(None)) => {
                     file.flush().await?;
                     file.get_mut().sync_data().await?;
-                    if let Some(expected) = metadata.total
-                        && downloaded != expected
-                    {
+                    if unknown_total_partial && metadata.total.is_none() {
+                        unknown_total_resume = true;
                         last_error = Some(DownloadError::Incomplete {
                             downloaded,
-                            expected,
+                            expected: downloaded.saturating_add(1),
+                        });
+                        break;
+                    }
+                    let expected = metadata.total.or(expected_final);
+                    let len_mismatch =
+                        this_response_len.is_some_and(|cl| downloaded.saturating_sub(offset) != cl);
+                    if len_mismatch || expected.is_some_and(|exp| downloaded != exp) {
+                        last_error = Some(DownloadError::Incomplete {
+                            downloaded,
+                            expected: expected
+                                .unwrap_or_else(|| offset + this_response_len.unwrap_or(0)),
                         });
                         break;
                     }
@@ -669,7 +714,7 @@ async fn download_segment(
             .get(CONTENT_RANGE)
             .and_then(|value| value.to_str().ok())
             .ok_or_else(|| DownloadError::InvalidRange("Content-Range missing".into()))?;
-        let (received_start, received_total) = parse_content_range(content_range)?;
+        let (received_start, _received_end, received_total) = parse_content_range(content_range)?;
         if received_start != requested_start || received_total != Some(total) {
             return Err(DownloadError::InvalidRange(format!(
                 "worker requested {requested_start}-{end}/{total}, received {content_range}"
@@ -805,24 +850,30 @@ fn metadata_matches(previous: &ResumeMetadata, current: &ResumeMetadata) -> bool
 
     match (&previous.last_modified, &current.last_modified) {
         (Some(a), Some(b)) => a == b,
-        (None, None) => previous.etag.is_none() && current.etag.is_none(),
+        (None, None) => true,
         _ => false,
     }
 }
 
-fn parse_content_range(value: &str) -> Result<(u64, Option<u64>), DownloadError> {
+fn parse_content_range(value: &str) -> Result<(u64, u64, Option<u64>), DownloadError> {
     let value = value
         .strip_prefix("bytes ")
         .ok_or_else(|| DownloadError::InvalidRange(value.into()))?;
     let (range, total) = value
         .split_once('/')
         .ok_or_else(|| DownloadError::InvalidRange(value.into()))?;
-    let (start, _) = range
+    let (start, end) = range
         .split_once('-')
         .ok_or_else(|| DownloadError::InvalidRange(value.into()))?;
     let start = start
         .parse()
         .map_err(|_| DownloadError::InvalidRange(value.into()))?;
+    let end = end
+        .parse()
+        .map_err(|_| DownloadError::InvalidRange(value.into()))?;
+    if end < start {
+        return Err(DownloadError::InvalidRange(value.into()));
+    }
     let total = if total == "*" {
         None
     } else {
@@ -832,7 +883,7 @@ fn parse_content_range(value: &str) -> Result<(u64, Option<u64>), DownloadError>
                 .map_err(|_| DownloadError::InvalidRange(value.into()))?,
         )
     };
-    Ok((start, total))
+    Ok((start, end, total))
 }
 
 fn sidecar_path(destination: &Path, suffix: &str) -> PathBuf {
@@ -877,12 +928,14 @@ async fn finalize(
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(e);
     }
-    if tokio::fs::rename(&tmp, destination).await.is_err() {
-        let _ = tokio::fs::remove_file(destination).await;
-        if let Err(e) = tokio::fs::rename(&tmp, destination).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(e);
-        }
+    if let Ok(mut tmp_file) = tokio::fs::OpenOptions::new().write(true).open(&tmp).await {
+        use tokio::io::AsyncWriteExt;
+        let _ = tmp_file.flush().await;
+        let _ = tmp_file.sync_data().await;
+    }
+    if let Err(e) = tokio::fs::rename(&tmp, destination).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
     }
     let _ = tokio::fs::remove_file(partial).await;
     let _ = tokio::fs::remove_file(metadata).await;
@@ -930,12 +983,14 @@ mod tests {
 
     #[test]
     fn test_parse_content_range_valid() {
-        let (start, total) = parse_content_range("bytes 0-1023/2048").unwrap();
+        let (start, end, total) = parse_content_range("bytes 0-1023/2048").unwrap();
         assert_eq!(start, 0);
+        assert_eq!(end, 1023);
         assert_eq!(total, Some(2048));
 
-        let (start, total) = parse_content_range("bytes 500-999/*").unwrap();
+        let (start, end, total) = parse_content_range("bytes 500-999/*").unwrap();
         assert_eq!(start, 500);
+        assert_eq!(end, 999);
         assert_eq!(total, None);
     }
 

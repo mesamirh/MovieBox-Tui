@@ -471,8 +471,8 @@ pub fn score(url: &str, label: &str, intent: ResolutionIntent) -> u8 {
                 || value.contains("r2.cloudflarestorage.com")
                 || value.contains("fsl server")
                 || value.contains("r2.dev")
-                || value.contains("workers.dev")
                 || value.contains("watch online")
+                || value.contains("workers.dev")
             {
                 0
             } else if value.contains("storage.googleapis.com")

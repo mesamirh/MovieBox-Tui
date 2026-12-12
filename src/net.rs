@@ -92,8 +92,18 @@ fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
 }
 
 fn name_allows_non_public(name: &str) -> bool {
-    if name.parse::<std::net::IpAddr>().is_ok() {
-        return true;
+    let name = name.trim_end_matches('.');
+    if let Ok(ip) = name.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unique_local()
+                    || v6
+                        .to_ipv4_mapped()
+                        .is_some_and(|v4| v4.is_loopback() || v4.is_private())
+            }
+        };
     }
     let lower = name.trim_end_matches('.').to_ascii_lowercase();
     lower == "localhost"
@@ -219,7 +229,7 @@ pub async fn probe_url(url: &str, timeout: std::time::Duration) -> bool {
     static PROBE_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
         http_client_builder_base()
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+            .expect("http client build")
     });
     match tokio::time::timeout(timeout, PROBE_CLIENT.head(url).send()).await {
         Ok(Ok(resp)) if resp.status().is_success() || resp.status().is_redirection() => {
@@ -406,5 +416,49 @@ mod tests {
             filter_public_addrs("127.0.0.1", vec![loopback]),
             vec![loopback]
         );
+        let link_local = SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(169, 254, 169, 254)),
+            0,
+        );
+        assert!(filter_public_addrs("169.254.169.254", vec![link_local]).is_empty());
+        assert_eq!(
+            filter_public_addrs("127.0.0.1.", vec![loopback]),
+            vec![loopback]
+        );
+        let mapped = SocketAddr::new(
+            std::net::IpAddr::V6(std::net::Ipv6Addr::from([
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 169, 254, 169, 254,
+            ])),
+            0,
+        );
+        assert!(filter_public_addrs("::ffff:169.254.169.254", vec![mapped]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_read_capped_enforces_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789",
+                        )
+                        .await;
+                }
+            }
+        });
+        let url = format!("http://{addr}/data");
+        let client = reqwest::Client::new();
+
+        let resp = client.get(&url).send().await.unwrap();
+        assert!(read_capped(resp, 4).await.is_err());
+
+        let resp = client.get(&url).send().await.unwrap();
+        assert_eq!(read_capped(resp, 64).await.unwrap(), b"0123456789");
     }
 }

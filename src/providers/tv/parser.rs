@@ -13,6 +13,7 @@ impl Default for M3UParser {
     }
 }
 const MAX_PLAYLIST_BYTES: usize = 15 * 1024 * 1024;
+const MAX_CHANNELS: usize = 100_000;
 
 impl M3UParser {
     pub fn new() -> Self {
@@ -22,7 +23,7 @@ impl M3UParser {
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .unwrap_or_default();
+            .expect("http client build");
         Self { cache_dir, client }
     }
 
@@ -115,7 +116,7 @@ impl M3UParser {
 
     pub fn parse_m3u(&self, content: &str) -> Vec<Channel> {
         let estimated = content.as_bytes().iter().filter(|&&b| b == b'\n').count() / 2;
-        let mut channels = Vec::with_capacity(estimated.max(16));
+        let mut channels = Vec::with_capacity(estimated.clamp(16, MAX_CHANNELS));
         let mut current_channel = Channel::default();
 
         for line in content.lines() {
@@ -146,6 +147,10 @@ impl M3UParser {
                     current_channel.id = current_channel.name.clone();
                 }
                 channels.push(std::mem::take(&mut current_channel));
+                if channels.len() >= MAX_CHANNELS {
+                    log::warn!("tv playlist exceeded {MAX_CHANNELS} channels; truncating");
+                    break;
+                }
             }
         }
 
