@@ -75,26 +75,6 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
         let mut placeholders = 0;
         let mut play_info_error = None;
 
-        match details_res {
-            Ok(json) => {
-                for rel in adapt::moviebox_detector_json_to_releases(
-                    &json,
-                    season,
-                    episode,
-                    self.user_agent(),
-                ) {
-                    if let Some(url) = rel.direct_url() {
-                        let base = url.split('?').next().unwrap_or(url).to_string();
-                        if !base.is_empty() && !seen_urls.insert(base) {
-                            continue;
-                        }
-                    }
-                    releases.push(rel);
-                }
-            }
-            Err(error) => log::warn!("moviebox subject details failed: {error}"),
-        }
-
         match play_info_res {
             Ok(json) => {
                 placeholders += placeholder_stream_count(&json);
@@ -104,19 +84,27 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
                     episode,
                     self.user_agent(),
                 ) {
-                    if let Some(url) = rel.direct_url() {
-                        let base = url.split('?').next().unwrap_or(url).to_string();
-                        if !base.is_empty() && !seen_urls.insert(base) {
-                            continue;
-                        }
-                    }
-                    releases.push(rel);
+                    push_unique_release(&mut releases, &mut seen_urls, rel);
                 }
             }
             Err(error) => {
                 log::warn!("moviebox play-info failed: {error}");
                 play_info_error = Some(error);
             }
+        }
+
+        match details_res {
+            Ok(json) => {
+                for rel in adapt::moviebox_detector_json_to_releases(
+                    &json,
+                    season,
+                    episode,
+                    self.user_agent(),
+                ) {
+                    push_unique_release(&mut releases, &mut seen_urls, rel);
+                }
+            }
+            Err(error) => log::warn!("moviebox subject details failed: {error}"),
         }
 
         let items = match resources_res {
@@ -171,13 +159,7 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
                 };
                 rel = recovered;
             }
-            if let Some(url) = rel.direct_url() {
-                let base = url.split('?').next().unwrap_or(url).to_string();
-                if !base.is_empty() && !seen_urls.insert(base) {
-                    continue;
-                }
-            }
-            releases.push(rel);
+            push_unique_release(&mut releases, &mut seen_urls, rel);
         }
 
         if releases.is_empty() {
@@ -196,6 +178,38 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
 
         Ok(releases)
     }
+}
+
+fn has_cookie_header(release: &crate::providers::models::Release) -> bool {
+    release.mirrors.iter().any(|mirror| {
+        mirror
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+    })
+}
+
+fn push_unique_release(
+    releases: &mut Vec<crate::providers::models::Release>,
+    seen_urls: &mut std::collections::HashSet<String>,
+    rel: crate::providers::models::Release,
+) {
+    if let Some(url) = rel.direct_url() {
+        let base = url.split('?').next().unwrap_or(url).to_string();
+        if !base.is_empty() && !seen_urls.insert(base.clone()) {
+            if has_cookie_header(&rel)
+                && let Some(existing) = releases.iter_mut().find(|r| {
+                    !has_cookie_header(r)
+                        && r.direct_url()
+                            .is_some_and(|u| u.split('?').next().unwrap_or(u) == base)
+                })
+            {
+                *existing = rel;
+            }
+            return;
+        }
+    }
+    releases.push(rel);
 }
 
 use client::{MovieBoxClient, ScraperError};
@@ -562,5 +576,52 @@ mod tests {
         );
         let err = empty_streams_error(0, None);
         assert!(err.to_string().contains("No stream sources"));
+    }
+
+    #[test]
+    fn test_play_info_headers_beat_detector_and_resource_duplicates() {
+        let stream_url = "https://sbcdn7.hakunaymatata.com/low/480p/21508460/v1/377798/index.mpd";
+        let detector_payload = json!({
+            "title": "Obsession",
+            "resourceDetectors": [{
+                "downloadUrl": stream_url,
+                "resourceLink": "Obsession 480P",
+                "resourceId": "1001"
+            }]
+        });
+        let play_info_payload = json!({
+            "data": {
+                "title": "Obsession",
+                "streams": [{
+                    "id": "1001",
+                    "url": stream_url,
+                    "resolutions": "480",
+                    "format": "MP4",
+                    "signCookie": "Edge-Cache-Cookie=urlprefix=aHR0cHM6Ly9zYmNkbjc:sign=abc:t=1999999999"
+                }]
+            }
+        });
+
+        let mut releases = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for rel in
+            adapt::moviebox_detector_json_to_releases(&detector_payload, 0, 0, "TestAgent/1.0")
+        {
+            push_unique_release(&mut releases, &mut seen, rel);
+        }
+        for rel in
+            adapt::moviebox_play_info_json_to_releases(&play_info_payload, 0, 0, "TestAgent/1.0")
+        {
+            push_unique_release(&mut releases, &mut seen, rel);
+        }
+
+        assert_eq!(releases.len(), 1);
+        assert!(has_cookie_header(&releases[0]));
+        assert!(
+            releases[0].mirrors[0]
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("referer"))
+        );
     }
 }

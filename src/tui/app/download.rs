@@ -10,7 +10,9 @@ impl App {
         headers: Vec<(String, String)>,
         max_height: Option<u64>,
     ) {
-        if self.state.download_progress.is_some() || self.state.active_screen != Screen::Details {
+        if self.state.download_progress.is_some()
+            || (self.state.active_screen != Screen::Details && self.state.download_queue_total == 0)
+        {
             return;
         }
         let Some(link) = link else {
@@ -30,6 +32,16 @@ impl App {
             }
             return;
         };
+
+        if !crate::net::is_http_url(&link) {
+            self.state.is_waiting_for_download_stream = false;
+            self.action_sender
+                .send(Action::DownloadFailed(
+                    "Only HTTP/HTTPS streams supported.".to_string(),
+                ))
+                .ok();
+            return;
+        }
 
         let raw_title = self
             .state
@@ -302,6 +314,7 @@ impl App {
                     .arg("-o")
                     .arg(&destination)
                     .arg("--force-overwrites")
+                    .arg("--")
                     .arg(&link);
                 #[cfg(target_os = "windows")]
                 {
@@ -1539,5 +1552,32 @@ mod tests {
         }
         assert!(fetched);
         assert!(!downloaded);
+    }
+
+    #[tokio::test]
+    async fn test_start_resilient_download_rejects_non_http_and_flag_like_urls() {
+        let mut app = App::new();
+        app.state.active_screen = Screen::Details;
+        app.state.download_queue.push_back((1, 2));
+        app.state.download_queue_total = 2;
+
+        app.start_resilient_download(None, Some("--exec=calc".to_string()), vec![], None);
+        assert!(app.state.download_progress.is_none());
+        let action = app
+            .action_receiver
+            .try_recv()
+            .expect("DownloadFailed dispatched");
+        assert!(matches!(action, Action::DownloadFailed(_)));
+        app.handle_download(action).await;
+        assert!(app.state.download_queue.is_empty());
+        assert_eq!(app.state.download_queue_total, 0);
+
+        app.start_resilient_download(None, Some("file:///etc/passwd".to_string()), vec![], None);
+        assert!(app.state.download_progress.is_none());
+        let action2 = app
+            .action_receiver
+            .try_recv()
+            .expect("DownloadFailed dispatched");
+        assert!(matches!(action2, Action::DownloadFailed(_)));
     }
 }

@@ -541,6 +541,13 @@ impl App {
                     "Warning: IINA opened without iina-cli: headers and subtitles unavailable."
                         .to_string(),
                 ));
+            } else if kind == crate::tui::state::PlayerKind::Iina
+                && is_dash
+                && crate::player::find_in_path("yt-dlp").is_none()
+            {
+                let _ = sender.send(Action::SetStatus(
+                    "Warning: Install yt-dlp for DASH playback in IINA.".to_string(),
+                ));
             }
 
             let spawn_result = if is_android {

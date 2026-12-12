@@ -135,7 +135,8 @@ fn validate_greenmotors_url(raw: &str) -> Result<(), FourKHdHubError> {
     let url = Url::parse(raw).map_err(|_| FourKHdHubError::InvalidUrl(raw.into()))?;
     let host = url.host_str().unwrap_or_default();
     if url.scheme() != "https"
-        || (!host.contains("greenmotors.") && !host.contains("greenmountmotors."))
+        || (!host_matches_brand(host, "greenmotors")
+            && !host_matches_brand(host, "greenmountmotors"))
     {
         return Err(FourKHdHubError::InvalidUrl(raw.into()));
     }
@@ -217,13 +218,17 @@ fn extract_hubcloud_drive_url(html: &str) -> Option<String> {
         let raw = node.value().attr("href")?;
         let url = Url::parse(raw).ok()?;
         let host = url.host_str()?;
-        (host.contains("hubcloud.") && url.path().starts_with("/drive/")).then(|| url.to_string())
+        (host_matches_brand(host, "hubcloud") && url.path().starts_with("/drive/"))
+            .then(|| url.to_string())
     })
 }
 
 fn unwrap_watch_online_url(raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
-    if url.host_str().is_some_and(|h| h.contains("pages.dev")) {
+    if url
+        .host_str()
+        .is_some_and(|h| h == "pages.dev" || h.ends_with(".pages.dev"))
+    {
         let b64 = url
             .query_pairs()
             .find(|(k, _)| k == "u")
@@ -275,7 +280,7 @@ fn extract_script_pixeldrain_urls(html: &str) -> Vec<String> {
 fn pixeldrain_api_url(raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
     let host = url.host_str()?;
-    if !host.contains("pixeldrain.") {
+    if !host_matches_brand(host, "pixeldrain") {
         return None;
     }
     let id = if let Some(stripped) = url.path().strip_prefix("/u/") {
@@ -294,10 +299,20 @@ fn pixeldrain_api_url(raw: &str) -> Option<String> {
     Some(format!("https://{}/api/file/{}?download", host, id))
 }
 
+fn host_matches_brand(host: &str, brand: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".local") || host.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    host.rsplit('.').nth(1) == Some(brand)
+}
+
 fn validate_resolver_url(raw: &str) -> Result<(), FourKHdHubError> {
     let url = Url::parse(raw).map_err(|_| FourKHdHubError::InvalidUrl(raw.into()))?;
     let host = url.host_str().unwrap_or_default();
-    if url.scheme() != "https" || !host.contains("hubcloud.") || !url.path().starts_with("/drive/")
+    if url.scheme() != "https"
+        || !host_matches_brand(host, "hubcloud")
+        || !url.path().starts_with("/drive/")
     {
         return Err(FourKHdHubError::InvalidUrl(raw.into()));
     }
@@ -307,7 +322,10 @@ fn validate_resolver_url(raw: &str) -> Result<(), FourKHdHubError> {
 fn validate_hubdrive_url(raw: &str) -> Result<(), FourKHdHubError> {
     let url = Url::parse(raw).map_err(|_| FourKHdHubError::InvalidUrl(raw.into()))?;
     let host = url.host_str().unwrap_or_default();
-    if url.scheme() != "https" || !host.contains("hubdrive.") || !url.path().starts_with("/file/") {
+    if url.scheme() != "https"
+        || !host_matches_brand(host, "hubdrive")
+        || !url.path().starts_with("/file/")
+    {
         return Err(FourKHdHubError::InvalidUrl(raw.into()));
     }
     Ok(())
@@ -576,5 +594,19 @@ mod tests {
             extract_greenmotors_payload(snippet).as_deref(),
             Some("TEST_PAYLOAD_ABC123")
         );
+    }
+
+    #[test]
+    fn rejects_lookalike_mirror_domains() {
+        assert!(validate_resolver_url("https://hubcloud.ist/drive/abc").is_ok());
+        assert!(validate_resolver_url("https://cdn.hubcloud.fans/drive/abc").is_ok());
+        assert!(validate_resolver_url("https://hubcloud.evil.com/drive/abc").is_err());
+        assert!(validate_resolver_url("https://127.0.0.1.hubcloud.nip.io/drive/abc").is_err());
+
+        assert!(validate_hubdrive_url("https://hubdrive.space/file/123").is_ok());
+        assert!(validate_hubdrive_url("https://hubdrive.evil.com/file/123").is_err());
+
+        assert!(validate_greenmotors_url("https://greenmotors.net/v/1").is_ok());
+        assert!(validate_greenmotors_url("https://greenmotors.evil.com/v/1").is_err());
     }
 }

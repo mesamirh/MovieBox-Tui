@@ -495,6 +495,7 @@ fn mpv_command(
     command.arg(format!("{prefix}demuxer-lavf-buffersize=1048576"));
     command.arg(format!("{prefix}stream-buffer-size=4M"));
     if is_dash {
+        command.arg(format!("{prefix}ytdl=yes"));
         command.arg(format!("{prefix}force-seekable=yes"));
     } else {
         command.arg(format!("{prefix}ytdl=no"));
@@ -541,9 +542,11 @@ fn mpv_command(
         for (name, value) in headers {
             if !name.eq_ignore_ascii_case("user-agent") && !name.eq_ignore_ascii_case("referer") {
                 command.arg(format!("{prefix}http-header-fields={name}: {value}"));
-                command.arg(format!(
-                    "{prefix}ytdl-raw-options-append=add-header={name}:{value}"
-                ));
+                if !iina {
+                    command.arg(format!(
+                        "{prefix}ytdl-raw-options-append=add-header={name}:{value}"
+                    ));
+                }
             }
         }
     }
@@ -1694,6 +1697,38 @@ mod tests {
         assert!(args.contains(&"--referrer=https://example.com/".to_string()));
         assert!(args.contains(&"--http-header-fields=Cookie: session=abc, token=123".to_string()));
         assert!(args.contains(&"--http-header-fields=Accept: text/html, */*".to_string()));
+    }
+
+    #[test]
+    fn dash_url_explicitly_enables_ytdl_for_mpv_and_iina() {
+        let dash_url = "http://127.0.0.1:50000/https/cdn.example.com/low/480p/1/v1/2/index.mpd";
+        let mpv_args: Vec<String> = mpv_command(dash_url, None, &[], false, None, None, None, None)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(mpv_args.contains(&"--ytdl=yes".to_string()));
+        assert!(!mpv_args.contains(&"--ytdl=no".to_string()));
+
+        let iina_dash_args: Vec<String> = mpv_command(
+            dash_url,
+            None,
+            &[("Cookie".to_string(), "a=b".to_string())],
+            true,
+            None,
+            None,
+            None,
+            None,
+        )
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+        assert!(iina_dash_args.contains(&"--mpv-ytdl=yes".to_string()));
+        assert!(!iina_dash_args.contains(&"--mpv-ytdl=no".to_string()));
+        assert!(
+            !iina_dash_args
+                .iter()
+                .any(|a| a.starts_with("--mpv-ytdl-raw-options-append="))
+        );
     }
     static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

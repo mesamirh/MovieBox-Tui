@@ -31,131 +31,50 @@ pub struct RequestTaskHandles {
     pub playback_resolve: Option<tokio::task::JoinHandle<()>>,
 }
 
+macro_rules! task_slot_methods {
+    ($(($field:ident, $cancel:ident, $spawn:ident)),+ $(,)?) => {
+        $(
+            pub fn $cancel(&mut self) {
+                if let Some(h) = self.$field.take() {
+                    h.abort();
+                }
+            }
+
+            pub fn $spawn<F>(&mut self, future: F)
+            where
+                F: Future<Output = ()> + Send + 'static,
+            {
+                self.$cancel();
+                self.$field = Some(tokio::spawn(future));
+            }
+        )+
+    };
+}
+
 impl RequestTaskHandles {
-    pub fn cancel_search(&mut self) {
-        if let Some(h) = self.search.take() {
-            h.abort();
-        }
-    }
-
-    pub fn cancel_details(&mut self) {
-        if let Some(h) = self.details.take() {
-            h.abort();
-        }
-    }
-
-    pub fn cancel_streams(&mut self) {
-        if let Some(h) = self.streams.take() {
-            h.abort();
-        }
-    }
-
-    pub fn cancel_suggest(&mut self) {
-        if let Some(h) = self.suggest.take() {
-            h.abort();
-        }
-    }
-
-    pub fn cancel_homepage(&mut self) {
-        if let Some(h) = self.homepage.take() {
-            h.abort();
-        }
-    }
-    pub fn cancel_download(&mut self) {
-        if let Some(h) = self.download.take() {
-            h.abort();
-        }
-    }
-
-    pub fn cancel_stream_pool_init(&mut self) {
-        if let Some(h) = self.stream_pool_init.take() {
-            h.abort();
-        }
-    }
-
-    pub fn cancel_episode_prefetch(&mut self) {
-        if let Some(h) = self.episode_prefetch.take() {
-            h.abort();
-        }
-    }
-
-    pub fn cancel_playback_resolve(&mut self) {
-        if let Some(h) = self.playback_resolve.take() {
-            h.abort();
-        }
-    }
-
-    pub fn spawn_search<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_search();
-        self.search = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_details<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_details();
-        self.details = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_streams<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_streams();
-        self.streams = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_suggest<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_suggest();
-        self.suggest = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_homepage<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_homepage();
-        self.homepage = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_download<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_download();
-        self.download = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_stream_pool_init<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_stream_pool_init();
-        self.stream_pool_init = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_episode_prefetch<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_episode_prefetch();
-        self.episode_prefetch = Some(tokio::spawn(future));
-    }
-
-    pub fn spawn_playback_resolve<F>(&mut self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.cancel_playback_resolve();
-        self.playback_resolve = Some(tokio::spawn(future));
-    }
+    task_slot_methods!(
+        (search, cancel_search, spawn_search),
+        (details, cancel_details, spawn_details),
+        (streams, cancel_streams, spawn_streams),
+        (suggest, cancel_suggest, spawn_suggest),
+        (homepage, cancel_homepage, spawn_homepage),
+        (download, cancel_download, spawn_download),
+        (
+            stream_pool_init,
+            cancel_stream_pool_init,
+            spawn_stream_pool_init
+        ),
+        (
+            episode_prefetch,
+            cancel_episode_prefetch,
+            spawn_episode_prefetch
+        ),
+        (
+            playback_resolve,
+            cancel_playback_resolve,
+            spawn_playback_resolve
+        ),
+    );
 
     pub fn cancel_all(&mut self) {
         self.cancel_search();

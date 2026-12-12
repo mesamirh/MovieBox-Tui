@@ -441,6 +441,7 @@ impl HistoryManager {
             }
             if existing.season == item.season
                 && existing.episode == item.episode
+                && existing.completed == completed
                 && existing.progress_seconds >= progress
                 && (existing.timestamp >= item.timestamp
                     || item.timestamp.saturating_sub(existing.timestamp) < 60)
@@ -782,5 +783,19 @@ mod tests {
 
         item.duration_seconds = Some(3600);
         assert!(item.is_in_progress());
+    }
+
+    #[test]
+    fn test_update_progress_persists_completed_flip_without_progress_increase() {
+        let mut manager = HistoryManager::default();
+        let item = dummy_item("moviebox", "mb_flip", "Flip Test", 1, "2024", 0, 0);
+        manager.update_progress(item.clone(), 1800, Some(3600), false);
+        assert!(!manager.is_watched("moviebox", "mb_flip", 0, 0));
+        assert!(!manager.recent[0].completed);
+
+        manager.update_progress(item, 1200, Some(3600), true);
+        assert!(manager.is_watched("moviebox", "mb_flip", 0, 0));
+        assert!(manager.recent[0].completed);
+        assert_eq!(manager.recent[0].progress_seconds, 1200);
     }
 }
