@@ -8,6 +8,7 @@
 - Escape JSON strings in the `mpv` Lua progress tracker instead of using Lua `%q`, and persist `HistoryManager::update_progress` when `completed` flips without a higher timestamped progress value.
 - Reject non-HTTP(S) download URLs, clear queued season state on invalid links, flush `segment_written` on segment completion, and tighten `hubcloud`/`hubdrive`/`greenmotors` domain checks.
 - Abort superseded search preview requests via `RequestTaskHandles` and remove duplicate provider prefixes in 4KHDHub resolve errors.
+- Check `http(s)` URLs before player launch, sanitize header fields for `mpv`/`vlc`/`yt-dlp`, block private/loopback proxy targets and redirects, pass Windows updater paths via environment variables, and update `serde_json` and `rustix` in `Cargo.lock`.
 
 ### Changed
 - Collapse repeated `RequestTaskHandles` methods into `task_slot_methods!`.

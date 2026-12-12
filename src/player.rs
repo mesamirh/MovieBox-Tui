@@ -533,19 +533,31 @@ fn mpv_command(
 
     if !headers.is_empty() {
         for (name, value) in headers {
-            if name.eq_ignore_ascii_case("user-agent") {
-                command.arg(format!("{prefix}user-agent={value}"));
-            } else if name.eq_ignore_ascii_case("referer") {
-                command.arg(format!("{prefix}referrer={value}"));
+            let Some((clean_name, clean_value)) = sanitize_header_pair(name, value, false) else {
+                continue;
+            };
+            if clean_name.eq_ignore_ascii_case("user-agent") {
+                command.arg(format!("{prefix}user-agent={clean_value}"));
+            } else if clean_name.eq_ignore_ascii_case("referer") {
+                command.arg(format!("{prefix}referrer={clean_value}"));
             }
         }
         for (name, value) in headers {
-            if !name.eq_ignore_ascii_case("user-agent") && !name.eq_ignore_ascii_case("referer") {
-                command.arg(format!("{prefix}http-header-fields={name}: {value}"));
+            let Some((clean_name, clean_value)) = sanitize_header_pair(name, value, false) else {
+                continue;
+            };
+            if !clean_name.eq_ignore_ascii_case("user-agent")
+                && !clean_name.eq_ignore_ascii_case("referer")
+            {
+                command.arg(format!(
+                    "{prefix}http-header-fields={clean_name}: {clean_value}"
+                ));
                 if !iina {
-                    command.arg(format!(
-                        "{prefix}ytdl-raw-options-append=add-header={name}:{value}"
-                    ));
+                    if let Some((_, ytdl_value)) = sanitize_header_pair(name, value, true) {
+                        command.arg(format!(
+                            "{prefix}ytdl-raw-options-append=add-header={clean_name}:{ytdl_value}"
+                        ));
+                    }
                 }
             }
         }
@@ -563,9 +575,28 @@ fn mpv_command(
     if is_flatpak_executable(&executable) && (url.starts_with('/') || url.starts_with("file://")) {
         command.arg("@@").arg(url).arg("@@");
     } else {
-        command.arg(url);
+        command.arg("--").arg(url);
     }
     command
+}
+
+pub(crate) fn sanitize_header_pair(
+    name: &str,
+    value: &str,
+    strip_commas: bool,
+) -> Option<(String, String)> {
+    let clean_name: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let clean_value: String = value
+        .chars()
+        .filter(|c| !c.is_control() && *c != '\r' && *c != '\n' && (!strip_commas || *c != ','))
+        .collect();
+    if clean_name.is_empty() || clean_value.is_empty() {
+        return None;
+    }
+    Some((clean_name, clean_value))
 }
 
 #[cfg(target_os = "macos")]
@@ -730,10 +761,13 @@ fn vlc_command(
     }
 
     for (name, value) in headers {
-        if name.eq_ignore_ascii_case("referer") {
-            command.arg(format!("--http-referrer={value}"));
-        } else if name.eq_ignore_ascii_case("user-agent") {
-            command.arg(format!("--http-user-agent={value}"));
+        let Some((clean_name, clean_value)) = sanitize_header_pair(name, value, false) else {
+            continue;
+        };
+        if clean_name.eq_ignore_ascii_case("referer") {
+            command.arg(format!("--http-referrer={clean_value}"));
+        } else if clean_name.eq_ignore_ascii_case("user-agent") {
+            command.arg(format!("--http-user-agent={clean_value}"));
         }
     }
     if let Some(subtitle) = subtitle {
@@ -744,7 +778,7 @@ fn vlc_command(
     if is_flatpak_executable(&executable) && (url.starts_with('/') || url.starts_with("file://")) {
         command.arg("@@").arg(url).arg("@@");
     } else {
-        command.arg(url);
+        command.arg("--").arg(url);
     }
     command
 }
@@ -2385,5 +2419,19 @@ mod tests {
             configured_executable_with_config("MOVIEBOX_VLC_PATH", &cfg),
             None
         );
+    }
+
+    #[test]
+    fn test_sanitize_header_pair_strips_crlf_and_optional_commas() {
+        assert_eq!(
+            sanitize_header_pair("X-Bad\r\nName!", "val\r\nue,\nnext\x00", false),
+            Some(("X-BadName".to_string(), "value,next".to_string()))
+        );
+        assert_eq!(
+            sanitize_header_pair("Cookie", "a=1, b=2\r\n", true),
+            Some(("Cookie".to_string(), "a=1 b=2".to_string()))
+        );
+        assert_eq!(sanitize_header_pair("!!!", "ok", false), None);
+        assert_eq!(sanitize_header_pair("Cookie", "\r\n\x07", false), None);
     }
 }

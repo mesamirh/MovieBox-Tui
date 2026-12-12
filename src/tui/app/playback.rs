@@ -228,6 +228,16 @@ impl App {
         &mut self,
         source: crate::providers::models::PlaybackSource,
     ) {
+        if !crate::net::is_http_url(&source.url) {
+            self.state.is_resolving_playback = false;
+            self.state.pending_playback_source = None;
+            self.state.notify(
+                NotificationKind::Error,
+                "Unsupported stream",
+                "Playback blocked: only http:// and https:// stream URLs are supported.",
+            );
+            return;
+        }
         match self.resolve_playback_player(&source) {
             PlaybackResolution::Available(player) => {
                 self.action_sender
@@ -1141,6 +1151,14 @@ impl App {
                 self.state.is_resolving_playback = false;
                 self.state.player_picker_popup = false;
                 self.state.last_playback_launch = std::time::Instant::now();
+                if !crate::net::is_http_url(&source.url) {
+                    self.state.notify(
+                        NotificationKind::Error,
+                        "Unsupported stream",
+                        "Playback blocked: only http:// and https:// stream URLs are supported.",
+                    );
+                    return None;
+                }
                 if !crate::tui::player::supports_headers(kind, &source.headers) {
                     self.state.notify(
                         NotificationKind::Error,

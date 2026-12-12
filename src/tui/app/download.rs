@@ -240,17 +240,10 @@ impl App {
 
                 let mut cmd = tokio::process::Command::new(ytdlp_bin);
                 for (k, v) in &headers {
-                    let clean_k: String = k
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                        .collect();
-                    let clean_v: String = v
-                        .chars()
-                        .filter(|c| !c.is_control() && *c != '\r' && *c != '\n')
-                        .collect();
-                    if clean_k.is_empty() || clean_v.is_empty() {
+                    let Some((clean_k, clean_v)) = crate::player::sanitize_header_pair(k, v, false)
+                    else {
                         continue;
-                    }
+                    };
                     if clean_k.eq_ignore_ascii_case("user-agent") {
                         cmd.arg("--user-agent").arg(clean_v);
                     } else {

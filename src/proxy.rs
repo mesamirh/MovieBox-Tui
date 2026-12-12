@@ -184,6 +184,15 @@ pub async fn run_sidecar(
         .http1_only()
         .pool_max_idle_per_host(16)
         .connect_timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("too many redirects")
+            } else if !is_safe_proxy_url(attempt.url().as_str()) {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .unwrap_or_default();
 
@@ -268,6 +277,51 @@ pub async fn run_sidecar(
             };
             let _ = handle_connection(stream, &conn_ctx).await;
         });
+    }
+}
+
+pub(crate) fn is_safe_proxy_url(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host() else {
+        return false;
+    };
+    if crate::config::is_test_environment() {
+        return true;
+    }
+    !is_forbidden_proxy_host(&host)
+}
+
+fn is_forbidden_proxy_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(domain) => {
+            let lower = domain.to_ascii_lowercase();
+            lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+        }
+        url::Host::Ipv4(ip) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+        }
+        url::Host::Ipv6(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.to_ipv4_mapped().is_some_and(|v4| {
+                    v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+                })
+        }
     }
 }
 
@@ -361,12 +415,13 @@ async fn handle_connection(
         };
         let extracted_host = extract_host_authority(&target_url);
         let sub_host = subtitle_url.and_then(extract_host_authority);
-        let is_allowed = match (target_host, extracted_host.as_deref()) {
-            (Some(allowed), Some(extracted)) => {
-                extracted == allowed || (sub_host.is_some() && extracted_host == sub_host)
-            }
-            _ => false,
-        };
+        let is_allowed = is_safe_proxy_url(&target_url)
+            && match (target_host, extracted_host.as_deref()) {
+                (Some(allowed), Some(extracted)) => {
+                    extracted == allowed || (sub_host.is_some() && extracted_host == sub_host)
+                }
+                _ => false,
+            };
         if !is_allowed {
             let response =
                 "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -1502,5 +1557,39 @@ mod tests {
                 .is_some()
         );
         server.abort();
+    }
+
+    #[test]
+    fn test_is_forbidden_proxy_host_blocks_private_and_metadata_targets() {
+        assert!(is_forbidden_proxy_host(
+            &url::Url::parse("http://127.0.0.1:8080/")
+                .unwrap()
+                .host()
+                .unwrap()
+        ));
+        assert!(is_forbidden_proxy_host(
+            &url::Url::parse("http://169.254.169.254/latest/meta-data/")
+                .unwrap()
+                .host()
+                .unwrap()
+        ));
+        assert!(is_forbidden_proxy_host(
+            &url::Url::parse("http://10.0.0.1/").unwrap().host().unwrap()
+        ));
+        assert!(is_forbidden_proxy_host(
+            &url::Url::parse("http://localhost/")
+                .unwrap()
+                .host()
+                .unwrap()
+        ));
+        assert!(is_forbidden_proxy_host(
+            &url::Url::parse("http://[::1]/").unwrap().host().unwrap()
+        ));
+        assert!(!is_forbidden_proxy_host(
+            &url::Url::parse("https://cdn.example.com/")
+                .unwrap()
+                .host()
+                .unwrap()
+        ));
     }
 }

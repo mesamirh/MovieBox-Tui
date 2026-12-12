@@ -240,7 +240,7 @@ fn replace_binary_with_backup(staged_path: &Path, current_exe: &Path) -> Result<
     Ok(())
 }
 
-fn render_helper_script(staged_path: &Path, current_exe: &Path, pid: u32) -> String {
+fn render_helper_script(pid: u32) -> String {
     [
         "@echo off".to_string(),
         ":wait_loop".to_string(),
@@ -253,11 +253,7 @@ fn render_helper_script(staged_path: &Path, current_exe: &Path, pid: u32) -> Str
         ")".to_string(),
         "set /a attempts=0".to_string(),
         ":move_loop".to_string(),
-        format!(
-            "move /y \"{}\" \"{}\" >NUL 2>&1",
-            staged_path.to_string_lossy(),
-            current_exe.to_string_lossy()
-        ),
+        "move /y \"%MB_STAGED_PATH%\" \"%MB_TARGET_EXE%\" >NUL 2>&1".to_string(),
         "if %ERRORLEVEL% NEQ 0 (".to_string(),
         "    set /a attempts+=1".to_string(),
         "    if %attempts% LSS 10 (".to_string(),
@@ -265,12 +261,8 @@ fn render_helper_script(staged_path: &Path, current_exe: &Path, pid: u32) -> Str
         "        goto move_loop".to_string(),
         "    )".to_string(),
         ")".to_string(),
-        format!(
-            "if exist \"{}\" del /f /q \"{}\"",
-            staged_path.to_string_lossy(),
-            staged_path.to_string_lossy()
-        ),
-        format!("start \"\" \"{}\"", current_exe.to_string_lossy()),
+        "if exist \"%MB_STAGED_PATH%\" del /f /q \"%MB_STAGED_PATH%\"".to_string(),
+        "start \"\" \"%MB_TARGET_EXE%\"".to_string(),
         "del \"%~f0\"".to_string(),
     ]
     .join("\r\n")
@@ -280,13 +272,15 @@ fn spawn_windows_helper(staged_path: &Path, current_exe: &Path) -> Result<(), St
     let helper_path = current_exe.with_file_name(HELPER_SCRIPT_FILENAME);
     let pid = std::process::id();
 
-    let script_content = render_helper_script(staged_path, current_exe, pid);
+    let script_content = render_helper_script(pid);
 
     std::fs::write(&helper_path, script_content)
         .map_err(|e| format!("failed to write Windows update helper: {e}"))?;
 
     let mut cmd = Command::new("cmd.exe");
     cmd.args(["/C", &helper_path.to_string_lossy()]);
+    cmd.env("MB_STAGED_PATH", staged_path);
+    cmd.env("MB_TARGET_EXE", current_exe);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -396,25 +390,17 @@ mod tests {
 
     #[test]
     fn helper_script_waits_moves_and_cleans_up() {
-        let script = render_helper_script(
-            Path::new("C:\\App\\update dir\\.moviebox_update_staged.exe"),
-            Path::new("C:\\App\\moviebox-tui.exe"),
-            4242,
-        );
+        let script = render_helper_script(4242);
         let lines: Vec<&str> = script.split("\r\n").collect();
         assert_eq!(lines[0], "@echo off");
         assert!(script.contains(
             "%SystemRoot%\\System32\\tasklist.exe /FI \"PID eq 4242\" 2>NUL | %SystemRoot%\\System32\\find.exe \"4242\" >NUL"
         ));
-        assert!(script.contains(
-            "move /y \"C:\\App\\update dir\\.moviebox_update_staged.exe\" \"C:\\App\\moviebox-tui.exe\" >NUL 2>&1"
-        ));
+        assert!(script.contains("move /y \"%MB_STAGED_PATH%\" \"%MB_TARGET_EXE%\" >NUL 2>&1"));
         assert!(script.contains(":move_loop"));
         assert!(script.contains("if %attempts% LSS 10 ("));
-        assert!(script.contains(
-            "if exist \"C:\\App\\update dir\\.moviebox_update_staged.exe\" del /f /q \"C:\\App\\update dir\\.moviebox_update_staged.exe\""
-        ));
-        assert!(script.contains("start \"\" \"C:\\App\\moviebox-tui.exe\""));
+        assert!(script.contains("if exist \"%MB_STAGED_PATH%\" del /f /q \"%MB_STAGED_PATH%\""));
+        assert!(script.contains("start \"\" \"%MB_TARGET_EXE%\""));
         assert_eq!(*lines.last().expect("non-empty"), "del \"%~f0\"");
     }
 
