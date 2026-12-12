@@ -7,10 +7,13 @@
 - Prioritize MovieBox `play-info` releases over detector/resource entries so `Edge-Cache-Cookie` and `Referer` headers are kept on duplicate URLs.
 - Escape JSON strings in the `mpv` Lua progress tracker instead of using Lua `%q`, and persist `HistoryManager::update_progress` when `completed` flips without a higher timestamped progress value.
 - Reject non-HTTP(S) download URLs, clear queued season state on invalid links, flush `segment_written` on segment completion, and tighten `hubcloud`/`hubdrive`/`greenmotors` domain checks.
+- Abort superseded search preview requests via `RequestTaskHandles` and remove duplicate provider prefixes in 4KHDHub resolve errors.
 
 ### Changed
 - Collapse repeated `RequestTaskHandles` methods into `task_slot_methods!`.
 - Clean up docs, merge `docs/known-issues.md` into `docs/debugging.md`, and note the `yt-dlp` requirement for IINA DASH playback.
+- Route providers through `DynProvider` and `DynReleaseProvider` adapters in `MovieBoxService`, add explicit path and config injection helpers, and group download-queue transitions on `AppState`.
+- Centralize subtitle fetching, poster decoding, and non-MovieBox release resolution, and remove dead or benchmark-only test files.
 
 ## [0.1.30] - 2026-11-18
 

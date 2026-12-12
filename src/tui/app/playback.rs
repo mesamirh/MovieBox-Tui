@@ -17,6 +17,145 @@ pub(super) enum PlaybackResolution {
 }
 
 impl App {
+    pub(super) fn resolve_non_moviebox_release(
+        &mut self,
+        intent: crate::providers::ResolutionIntent,
+        subtitle_url: Option<String>,
+    ) {
+        let is_download = matches!(intent, crate::providers::ResolutionIntent::Download);
+        let Some(release) = self.get_selected_release() else {
+            if is_download {
+                self.action_sender
+                    .send(Action::StartDownload(subtitle_url, None, Vec::new(), None))
+                    .ok();
+            } else {
+                self.state.is_resolving_playback = false;
+            }
+            return;
+        };
+
+        let Some(first_mirror) = release.mirrors.first().cloned() else {
+            self.state.is_resolving_playback = false;
+            let (title, body) = if is_download {
+                (
+                    "Download unavailable",
+                    "No downloadable mirrors were found for this release.",
+                )
+            } else {
+                (
+                    "Playback unavailable",
+                    "No playable mirrors were found for this release.",
+                )
+            };
+            self.state.notify(NotificationKind::Error, title, body);
+            return;
+        };
+
+        let (notif_title, notif_body) = if is_download {
+            (
+                "Preparing download",
+                format!(
+                    "Resolving {} from {}...",
+                    first_mirror.label,
+                    release.provider.label()
+                ),
+            )
+        } else {
+            (
+                "Preparing playback",
+                format!("Resolving {}...", first_mirror.label),
+            )
+        };
+        self.state
+            .notify(NotificationKind::Info, notif_title, notif_body);
+
+        let max_height = Some(release.resolution_u64()).filter(|&h| h > 0);
+        if release.provider == ProviderKind::Addons
+            || release.provider == ProviderKind::Dramachi
+            || release.provider == ProviderKind::BdixCircleFtp
+            || release.provider == ProviderKind::BdixDhakaFlix
+        {
+            if is_download {
+                self.action_sender
+                    .send(Action::StartDownload(
+                        subtitle_url,
+                        Some(first_mirror.resolver_url),
+                        first_mirror.headers,
+                        max_height,
+                    ))
+                    .ok();
+            } else {
+                let direct_source = crate::providers::models::PlaybackSource {
+                    provider: release.provider,
+                    url: first_mirror.resolver_url,
+                    headers: first_mirror.headers,
+                    subtitle: None,
+                    source_label: first_mirror.label,
+                    max_height,
+                };
+                self.dispatch_playback_or_notify(direct_source);
+            }
+            return;
+        }
+
+        if !self.service.has_provider(ProviderKind::FourKHdHub) {
+            self.state.is_resolving_playback = false;
+            self.action_sender
+                .send(Action::SetStatus(
+                    "Error: 4KHDHub provider is unavailable".to_string(),
+                ))
+                .ok();
+            return;
+        }
+
+        let service = self.service.clone();
+        let sender = self.action_sender.clone();
+        self.request_tasks.spawn_playback_resolve(async move {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(18),
+                service.resolve_fourk_release(&release, intent),
+            )
+            .await;
+            match result {
+                Ok(Ok(source)) => {
+                    if is_download {
+                        sender
+                            .send(Action::StartDownload(
+                                subtitle_url,
+                                Some(source.url),
+                                source.headers,
+                                max_height,
+                            ))
+                            .ok();
+                    } else {
+                        sender.send(Action::DispatchPlayback(source)).ok();
+                    }
+                }
+                Ok(Err(error)) => {
+                    log::error!("4KHDHub resolve failed: {error}");
+                    sender.send(Action::PlayerExited).ok();
+                    let msg = error.user_message(ProviderKind::FourKHdHub);
+                    let action = if is_download {
+                        Action::DownloadFailed(msg)
+                    } else {
+                        Action::SetStatus(format!("Error: {msg}"))
+                    };
+                    sender.send(action).ok();
+                }
+                Err(_) => {
+                    log::error!("4KHDHub resolve timed out");
+                    sender.send(Action::PlayerExited).ok();
+                    let action = if is_download {
+                        Action::DownloadFailed("4KHDHub: Timed out.".to_string())
+                    } else {
+                        Action::SetStatus("Error: 4KHDHub: Timed out.".to_string())
+                    };
+                    sender.send(action).ok();
+                }
+            }
+        });
+    }
+
     pub(super) fn resolve_playback_player(
         &self,
         source: &crate::providers::models::PlaybackSource,
@@ -862,86 +1001,10 @@ impl App {
                     || self.current_subject_provider() == ProviderKind::Dramachi
                     || self.current_subject_provider().is_bdix()
                 {
-                    if let Some(release) = self.get_selected_release() {
-                        let Some(first_mirror) = release.mirrors.first().cloned() else {
-                            self.state.is_resolving_playback = false;
-                            self.state.notify(
-                                NotificationKind::Error,
-                                "Playback unavailable",
-                                "No playable mirrors were found for this release.",
-                            );
-                            return None;
-                        };
-                        self.state.notify(
-                            NotificationKind::Info,
-                            "Preparing playback",
-                            format!("Resolving {}...", first_mirror.label),
-                        );
-                        let max_height = Some(release.resolution_u64()).filter(|&h| h > 0);
-                        let direct_source = crate::providers::models::PlaybackSource {
-                            provider: release.provider,
-                            url: first_mirror.resolver_url.clone(),
-                            headers: first_mirror.headers.clone(),
-                            subtitle: None,
-                            source_label: first_mirror.label.clone(),
-                            max_height,
-                        };
-                        if release.provider == ProviderKind::Addons
-                            || release.provider == ProviderKind::Dramachi
-                            || release.provider == ProviderKind::BdixCircleFtp
-                            || release.provider == ProviderKind::BdixDhakaFlix
-                        {
-                            self.dispatch_playback_or_notify(direct_source);
-                            return None;
-                        }
-                        if !self.service.has_provider(ProviderKind::FourKHdHub) {
-                            self.state.is_resolving_playback = false;
-                            self.action_sender
-                                .send(Action::SetStatus(
-                                    "Error: 4KHDHub provider is unavailable".to_string(),
-                                ))
-                                .ok();
-                            return None;
-                        }
-                        let service = self.service.clone();
-                        let sender = self.action_sender.clone();
-                        self.request_tasks.spawn_playback_resolve(async move {
-                            let result = tokio::time::timeout(
-                                std::time::Duration::from_secs(18),
-                                service.resolve_fourk_release(
-                                    &release,
-                                    crate::providers::ResolutionIntent::Playback,
-                                ),
-                            )
-                            .await;
-                            match result {
-                                Ok(Ok(source)) => {
-                                    sender.send(Action::DispatchPlayback(source)).ok();
-                                }
-                                Ok(Err(error)) => {
-                                    log::error!("4KHDHub resolve failed: {error}");
-                                    sender.send(Action::PlayerExited).ok();
-                                    sender
-                                        .send(Action::SetStatus(format!(
-                                            "Error: {}",
-                                            error.user_message(ProviderKind::FourKHdHub)
-                                        )))
-                                        .ok();
-                                }
-                                Err(_) => {
-                                    log::error!("4KHDHub resolve timed out");
-                                    sender.send(Action::PlayerExited).ok();
-                                    sender
-                                        .send(Action::SetStatus(
-                                            "Error: 4KHDHub: Timed out.".to_string(),
-                                        ))
-                                        .ok();
-                                }
-                            }
-                        });
-                    } else {
-                        self.state.is_resolving_playback = false;
-                    }
+                    self.resolve_non_moviebox_release(
+                        crate::providers::ResolutionIntent::Playback,
+                        None,
+                    );
                     return None;
                 }
                 if self.state.active_screen == Screen::Details

@@ -666,7 +666,7 @@ impl App {
                 let sender = self.action_sender.clone();
                 let id_clone = id.clone();
 
-                tokio::spawn(async move {
+                self.request_tasks.spawn_preview(async move {
                     if let Ok(Some(cached_disk)) = tokio::task::spawn_blocking({
                         let id_clone = id_clone.clone();
                         move || crate::cache::get_provider_details_cache_typed(prov, &id_clone)

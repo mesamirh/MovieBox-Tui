@@ -751,10 +751,9 @@ mod tests {
             watched: HashSet::new(),
         };
 
-        let temp_dir = std::env::temp_dir().join(format!("mb_test_hist_{}", std::process::id()));
-        std::fs::create_dir_all(&temp_dir).unwrap();
+        let temp_dir = tempfile::tempdir().unwrap();
 
-        let state_file = temp_dir.join("moviebox_mb_series_1_1.json");
+        let state_file = temp_dir.path().join("moviebox_mb_series_1_1.json");
         let state = PendingPlaybackState {
             provider: "moviebox".to_string(),
             subject_id: "mb_series".to_string(),
@@ -772,13 +771,11 @@ mod tests {
         };
         std::fs::write(&state_file, serde_json::to_string(&state).unwrap()).unwrap();
 
-        let modified = manager.reconcile_from_dir(&temp_dir);
+        let modified = manager.reconcile_from_dir(temp_dir.path());
         assert!(modified);
         assert!(manager.is_watched("moviebox", "mb_series", 1, 1));
         assert_eq!(manager.recent.first().unwrap().episode, 2);
         assert!(!state_file.exists());
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
     #[test]
     fn test_history_item_live_stream_without_duration_not_in_progress() {
@@ -810,10 +807,8 @@ mod tests {
 
     #[test]
     fn test_history_load_and_save_at_explicit_path() {
-        let dir = std::env::temp_dir().join(format!("mb_hist_explicit_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("history.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
 
         let mut manager = HistoryManager::load_from_path(Some(&path));
         assert!(manager.recent.is_empty());
@@ -825,7 +820,5 @@ mod tests {
         let reloaded = HistoryManager::load_from_path(Some(&path));
         assert_eq!(reloaded.recent.len(), 1);
         assert_eq!(reloaded.recent[0].subject_id, "mb_path");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

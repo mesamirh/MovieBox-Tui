@@ -1747,9 +1747,8 @@ mod tests {
     #[test]
     fn test_android_intent_commands_fallback_order() {
         let _lock = ENV_MUTEX.lock().unwrap();
-        let temp_dir =
-            std::env::temp_dir().join(format!("termux_fallback_test_{}", std::process::id()));
-        let bin_dir = temp_dir.join("bin");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let bin_dir = temp_dir.path().join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
         let termux_am = bin_dir.join("termux-am");
         let termux_open = bin_dir.join("termux-open");
@@ -1758,14 +1757,13 @@ mod tests {
 
         unsafe {
             std::env::set_var("TERMUX_VERSION", "0.118.0");
-            std::env::set_var("PREFIX", temp_dir.to_str().unwrap());
+            std::env::set_var("PREFIX", temp_dir.path().to_str().unwrap());
         }
         let commands = android_intent_commands("https://example.test/stream.m3u8", None, &[]);
         unsafe {
             std::env::remove_var("TERMUX_VERSION");
             std::env::remove_var("PREFIX");
         }
-        let _ = std::fs::remove_dir_all(&temp_dir);
 
         assert!(commands.len() >= 2);
         assert!(matches!(commands[0].0, AndroidOpener::TermuxAm(_)));
@@ -1839,22 +1837,21 @@ mod tests {
 
     #[test]
     fn test_detect_prioritizes_android_intent_on_termux() {
-        let temp_dir = std::env::temp_dir().join(format!("termux_test_{}", std::process::id()));
-        let bin_dir = temp_dir.join("bin");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let bin_dir = temp_dir.path().join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
         let termux_am = bin_dir.join("termux-am");
         std::fs::write(&termux_am, "#!/bin/sh\nexit 0").unwrap();
         let _lock = ENV_MUTEX.lock().unwrap();
         unsafe {
             std::env::set_var("TERMUX_VERSION", "0.118.0");
-            std::env::set_var("PREFIX", temp_dir.to_str().unwrap());
+            std::env::set_var("PREFIX", temp_dir.path().to_str().unwrap());
         }
         let detected = detect();
         unsafe {
             std::env::remove_var("TERMUX_VERSION");
             std::env::remove_var("PREFIX");
         }
-        let _ = std::fs::remove_dir_all(&temp_dir);
 
         assert!(!detected.is_empty());
         assert_eq!(detected[0], PlayerKind::AndroidIntent);

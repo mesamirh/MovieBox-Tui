@@ -464,37 +464,7 @@ impl MovieBoxService {
         headers: &[(String, String)],
         preferred_filename: Option<&str>,
     ) -> Result<PathBuf, String> {
-        let mut request = self.http_client.get(url);
-        let sub_host = crate::proxy::extract_host_authority(url);
-        let referer_host = headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
-            .and_then(|(_, val)| crate::proxy::extract_host_authority(val));
-        let same_host = sub_host.is_some() && sub_host == referer_host;
-        for (name, value) in headers {
-            if crate::proxy::should_forward_header(same_host, name) {
-                request = request.header(name.as_str(), value.as_str());
-            }
-        }
-
-        let response = tokio::time::timeout(std::time::Duration::from_secs(8), request.send())
-            .await
-            .map_err(|_| "timed out".to_string())?
-            .map_err(|e| {
-                if e.is_timeout() {
-                    "timed out".to_string()
-                } else {
-                    "connection failed".to_string()
-                }
-            })?;
-        if !response.status().is_success() {
-            return Err(format!("HTTP {}", response.status().as_u16()));
-        }
-
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|_| "read error".to_string())?;
+        let bytes = fetch_subtitle_bytes(&self.http_client, url, headers, 8).await?;
 
         let extension = subtitle_extension_from_url(url);
         let base_dir = resolve_subtitle_dir();
@@ -524,19 +494,49 @@ impl MovieBoxService {
     }
 }
 
+pub async fn fetch_subtitle_bytes(
+    http_client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    timeout_secs: u64,
+) -> Result<Vec<u8>, String> {
+    let mut request = http_client.get(url);
+    let sub_host = crate::proxy::extract_host_authority(url);
+    let referer_host = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
+        .and_then(|(_, val)| crate::proxy::extract_host_authority(val));
+    let same_host = sub_host.is_some() && sub_host == referer_host;
+    for (name, value) in headers {
+        if crate::proxy::should_forward_header(same_host, name) {
+            request = request.header(name.as_str(), value.as_str());
+        }
+    }
+
+    let response =
+        tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), request.send())
+            .await
+            .map_err(|_| "timed out".to_string())?
+            .map_err(|e| {
+                if e.is_timeout() {
+                    "timed out".to_string()
+                } else {
+                    "connection failed".to_string()
+                }
+            })?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status().as_u16()));
+    }
+
+    response
+        .bytes()
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|_| "read error".to_string())
+}
+
 pub async fn decode_poster(bytes: Vec<u8>) -> Option<Arc<image::DynamicImage>> {
-    tokio::task::spawn_blocking(move || {
-        let img = image::load_from_memory(&bytes).ok()?;
-        const MAX_DIM: u32 = 512;
-        let downscaled = if img.width().max(img.height()) <= MAX_DIM {
-            img
-        } else {
-            img.resize(MAX_DIM, MAX_DIM, image::imageops::FilterType::Triangle)
-        };
-        Some(Arc::new(downscaled))
-    })
-    .await
-    .ok()?
+    decode_poster_arc(Arc::from(bytes)).await
 }
 
 async fn decode_poster_arc(bytes: Arc<[u8]>) -> Option<Arc<image::DynamicImage>> {
@@ -685,8 +685,8 @@ pub fn find_matching_resource_item(
         let parse_num = |k: &str| -> Option<usize> {
             item.get(k).and_then(|v| {
                 v.as_u64()
-                    .map(|n| n as usize)
-                    .or_else(|| v.as_i64().map(|n| n as usize))
+                    .and_then(|n| usize::try_from(n).ok())
+                    .or_else(|| v.as_i64().and_then(|n| usize::try_from(n).ok()))
                     .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
             })
         };

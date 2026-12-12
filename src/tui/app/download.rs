@@ -186,72 +186,33 @@ impl App {
                 };
 
                 let subtitle_path = destination.with_extension(final_ext);
-                let mut sub_req = sub_http_client.get(&subtitle_url);
-                let sub_host = crate::proxy::extract_host_authority(&subtitle_url);
-                let referer_host = sub_headers
-                    .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
-                    .and_then(|(_, val)| crate::proxy::extract_host_authority(val));
-                let same_host = sub_host.is_some() && sub_host == referer_host;
-                for (name, val) in &sub_headers {
-                    if crate::proxy::should_forward_header(same_host, name) {
-                        sub_req = sub_req.header(name.as_str(), val.as_str());
-                    }
-                }
-                let result =
-                    tokio::time::timeout(std::time::Duration::from_secs(30), sub_req.send()).await;
-                match result {
-                    Ok(Ok(response)) => {
-                        let status = response.status();
-                        if !status.is_success() {
+                match crate::service::fetch_subtitle_bytes(
+                    &sub_http_client,
+                    &subtitle_url,
+                    &sub_headers,
+                    30,
+                )
+                .await
+                {
+                    Ok(bytes) => {
+                        if let Err(io_err) = tokio::fs::write(subtitle_path, bytes).await {
                             sender
                                 .send(Action::SetStatus(format!(
-                                    "Warning: Subtitle unavailable (HTTP {}).",
-                                    status.as_u16()
+                                    "Warning: Subtitle save failed ({}).",
+                                    io_err.kind()
                                 )))
                                 .ok();
-                        } else {
-                            match response.bytes().await {
-                                Ok(bytes) => {
-                                    if let Err(io_err) =
-                                        tokio::fs::write(subtitle_path, bytes).await
-                                    {
-                                        sender
-                                            .send(Action::SetStatus(format!(
-                                                "Warning: Subtitle save failed ({}).",
-                                                io_err.kind()
-                                            )))
-                                            .ok();
-                                    }
-                                }
-                                Err(_) => {
-                                    sender
-                                        .send(Action::SetStatus(
-                                            "Warning: Subtitle read interrupted.".to_string(),
-                                        ))
-                                        .ok();
-                                }
-                            }
                         }
                     }
-                    Ok(Err(req_err)) => {
-                        let reason = if req_err.is_timeout() {
-                            "timed out"
+                    Err(err) => {
+                        let msg = if let Some(code) = err.strip_prefix("HTTP ") {
+                            format!("Warning: Subtitle unavailable (HTTP {code}).")
+                        } else if err == "read error" {
+                            "Warning: Subtitle read interrupted.".to_string()
                         } else {
-                            "connection failed"
+                            format!("Warning: Subtitle download {err}.")
                         };
-                        sender
-                            .send(Action::SetStatus(format!(
-                                "Warning: Subtitle download {reason}."
-                            )))
-                            .ok();
-                    }
-                    Err(_) => {
-                        sender
-                            .send(Action::SetStatus(
-                                "Warning: Subtitle download timed out.".to_string(),
-                            ))
-                            .ok();
+                        sender.send(Action::SetStatus(msg)).ok();
                     }
                 }
             }
@@ -570,100 +531,10 @@ impl App {
                     || self.current_subject_provider() == ProviderKind::Dramachi
                     || self.current_subject_provider().is_bdix()
                 {
-                    if let Some(release) = self.get_selected_release() {
-                        let Some(first_mirror) = release.mirrors.first().cloned() else {
-                            self.state.is_resolving_playback = false;
-                            self.state.notify(
-                                NotificationKind::Error,
-                                "Download unavailable",
-                                "No downloadable mirrors were found for this release.",
-                            );
-                            return None;
-                        };
-                        self.state.notify(
-                            NotificationKind::Info,
-                            "Preparing download",
-                            format!(
-                                "Resolving {} from {}...",
-                                first_mirror.label,
-                                release.provider.label()
-                            ),
-                        );
-                        if release.provider == ProviderKind::Addons
-                            || release.provider == ProviderKind::Dramachi
-                            || release.provider == ProviderKind::BdixCircleFtp
-                            || release.provider == ProviderKind::BdixDhakaFlix
-                        {
-                            let sender_clone = self.action_sender.clone();
-                            let max_height = Some(release.resolution_u64()).filter(|&h| h > 0);
-                            sender_clone
-                                .send(Action::StartDownload(
-                                    subtitle_url,
-                                    Some(first_mirror.resolver_url.clone()),
-                                    first_mirror.headers.clone(),
-                                    max_height,
-                                ))
-                                .ok();
-                            return None;
-                        }
-                        if !self.service.has_provider(ProviderKind::FourKHdHub) {
-                            self.state.is_resolving_playback = false;
-                            self.action_sender
-                                .send(Action::SetStatus(
-                                    "Error: 4KHDHub provider is unavailable".to_string(),
-                                ))
-                                .ok();
-                            return None;
-                        }
-                        let service = self.service.clone();
-                        let sender = self.action_sender.clone();
-                        self.request_tasks.spawn_playback_resolve(async move {
-                            let result = tokio::time::timeout(
-                                std::time::Duration::from_secs(18),
-                                service.resolve_fourk_release(
-                                    &release,
-                                    crate::providers::ResolutionIntent::Download,
-                                ),
-                            )
-                            .await;
-                            match result {
-                                Ok(Ok(source)) => {
-                                    let max_height =
-                                        Some(release.resolution_u64()).filter(|&h| h > 0);
-                                    sender
-                                        .send(Action::StartDownload(
-                                            subtitle_url,
-                                            Some(source.url),
-                                            source.headers,
-                                            max_height,
-                                        ))
-                                        .ok();
-                                }
-                                Ok(Err(error)) => {
-                                    log::error!("4KHDHub download resolve failed: {error}");
-                                    sender.send(Action::PlayerExited).ok();
-                                    sender
-                                        .send(Action::DownloadFailed(
-                                            error.user_message(ProviderKind::FourKHdHub),
-                                        ))
-                                        .ok();
-                                }
-                                Err(_) => {
-                                    log::error!("4KHDHub download resolve timed out");
-                                    sender.send(Action::PlayerExited).ok();
-                                    sender
-                                        .send(Action::DownloadFailed(
-                                            "4KHDHub: Timed out.".to_string(),
-                                        ))
-                                        .ok();
-                                }
-                            }
-                        });
-                    } else {
-                        self.action_sender
-                            .send(Action::StartDownload(subtitle_url, None, Vec::new(), None))
-                            .ok();
-                    }
+                    self.resolve_non_moviebox_release(
+                        crate::providers::ResolutionIntent::Download,
+                        subtitle_url,
+                    );
                 } else {
                     let release = self.get_selected_release();
                     let link = self.get_selected_link();

@@ -29,6 +29,7 @@ pub struct RequestTaskHandles {
     pub stream_pool_init: Option<tokio::task::JoinHandle<()>>,
     pub episode_prefetch: Option<tokio::task::JoinHandle<()>>,
     pub playback_resolve: Option<tokio::task::JoinHandle<()>>,
+    pub preview: Option<tokio::task::JoinHandle<()>>,
 }
 
 macro_rules! task_slot_methods {
@@ -74,6 +75,7 @@ impl RequestTaskHandles {
             cancel_playback_resolve,
             spawn_playback_resolve
         ),
+        (preview, cancel_preview, spawn_preview),
     );
 
     pub fn cancel_all(&mut self) {
@@ -86,6 +88,7 @@ impl RequestTaskHandles {
         self.cancel_stream_pool_init();
         self.cancel_episode_prefetch();
         self.cancel_playback_resolve();
+        self.cancel_preview();
     }
 }
 

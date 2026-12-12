@@ -341,12 +341,8 @@ mod tests {
 
     #[test]
     fn test_persistence_roundtrip() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "mb_test_favorites_{}_roundtrip",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        let path = temp_dir.join("favorites.json");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("favorites.json");
 
         let mut manager = FavoritesManager::default();
         manager
@@ -357,28 +353,22 @@ mod tests {
         let loaded = FavoritesManager::load_from_path(&path);
         assert_eq!(loaded.items.len(), 1);
         assert_eq!(loaded.items[0].subject_id, "mb_1");
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
     fn test_corrupt_file_recovery() {
-        let temp_dir =
-            std::env::temp_dir().join(format!("mb_test_favorites_{}_corrupt", std::process::id()));
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        let path = temp_dir.join("favorites.json");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("favorites.json");
         std::fs::write(&path, "not valid json").unwrap();
 
         let loaded = FavoritesManager::load_from_path(&path);
         assert!(loaded.items.is_empty());
         assert!(!path.exists());
-        let corrupt_exists = std::fs::read_dir(&temp_dir)
+        let corrupt_exists = std::fs::read_dir(temp_dir.path())
             .unwrap()
             .flatten()
             .any(|e| e.file_name().to_string_lossy().contains("corrupt"));
         assert!(corrupt_exists, "expected .corrupt backup file");
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

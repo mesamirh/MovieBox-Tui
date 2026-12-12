@@ -256,9 +256,8 @@ http://example.com/movie.m3u8
     }
     #[tokio::test]
     async fn test_load_channels_local_file_size_limit() {
-        let temp_dir = std::env::temp_dir().join(format!("mb_test_m3u_{}", std::process::id()));
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        let file_path = temp_dir.join("oversized.m3u");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_path = temp_dir.path().join("oversized.m3u");
         let file = std::fs::File::create(&file_path).unwrap();
         file.set_len((MAX_PLAYLIST_BYTES + 1) as u64).unwrap();
 
@@ -271,8 +270,6 @@ http://example.com/movie.m3u8
                 .to_string()
                 .contains("maximum 15MB size limit")
         );
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
