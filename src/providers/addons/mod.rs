@@ -3,10 +3,7 @@ pub mod aggregator;
 pub mod client;
 pub mod models;
 
-pub use adapter::{
-    meta_detail_to_media_details, meta_to_catalog_item, release_to_playback_source,
-    stream_item_to_release,
-};
+pub use adapter::{meta_detail_to_media_details, meta_to_catalog_item, stream_item_to_release};
 pub use aggregator::aggregate_streams;
 pub use client::AddonClient;
 pub use models::{AddonManifest, InstalledAddon, MetaDetail, MetaItem, StreamItem};
@@ -45,15 +42,23 @@ impl Provider for AddonClient {
         let mut combined = Vec::new();
         for addon in catalog_addons {
             let base_url = Self::base_addon_url(&addon.manifest_url);
-            let (movies_res, series_res) = tokio::join!(
-                self.fetch_catalog_search(&base_url, "movie", "top", query),
-                self.fetch_catalog_search(&base_url, "series", "top", query),
-            );
-            if let Ok(movies) = movies_res {
-                combined.extend(movies);
-            }
-            if let Ok(series) = series_res {
-                combined.extend(series);
+            let combos: Vec<(String, String)> = if addon.catalogs.is_empty() {
+                vec![
+                    ("movie".to_string(), "top".to_string()),
+                    ("series".to_string(), "top".to_string()),
+                ]
+            } else {
+                addon
+                    .catalogs
+                    .iter()
+                    .map(|c| (c.r#type.clone(), c.id.clone()))
+                    .collect()
+            };
+            let futs = combos
+                .iter()
+                .map(|(t, id)| self.fetch_catalog_search(&base_url, t, id, query));
+            for metas in futures::future::join_all(futs).await.into_iter().flatten() {
+                combined.extend(metas);
             }
             if !combined.is_empty() {
                 break;

@@ -7,7 +7,7 @@ mod tests;
 pub use client::{DramachiClient, DramachiError};
 
 use super::models::{CatalogItem, MediaDetails, ProviderError, ProviderKind, Release};
-use super::{Provider, ProviderCapabilities, ReleaseProvider};
+use super::{Provider, ProviderCapabilities};
 
 impl Provider for DramachiClient {
     fn id(&self) -> ProviderKind {
@@ -31,9 +31,7 @@ impl Provider for DramachiClient {
     async fn details(&self, id: &str) -> Result<MediaDetails, ProviderError> {
         self.details(id).await.map_err(ProviderError::from)
     }
-}
 
-impl ReleaseProvider for DramachiClient {
     async fn episode_streams(
         &self,
         id: &str,

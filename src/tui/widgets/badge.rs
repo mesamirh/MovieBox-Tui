@@ -6,20 +6,6 @@ use ratatui::{
 use crate::providers::models::ProviderKind;
 use crate::tui::theme::Theme;
 
-pub fn resolution_label(resolution: i64) -> &'static str {
-    match resolution {
-        -1 => "Multi",
-        2160 | 4320 => "4K",
-        1080 => "1080p",
-        720 => "720p",
-        540 => "540p",
-        480 | 576 => "480p",
-        360 => "360p",
-        _ if resolution > 0 => "HD",
-        _ => "SD",
-    }
-}
-
 pub fn resolution_badge_spans<'a>(
     resolution: i64,
     theme: &'a Theme,
@@ -468,18 +454,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_resolution_label() {
-        assert_eq!(resolution_label(-1), "Multi");
-        assert_eq!(resolution_label(4320), "4K");
-        assert_eq!(resolution_label(2160), "4K");
-        assert_eq!(resolution_label(1080), "1080p");
-        assert_eq!(resolution_label(720), "720p");
-        assert_eq!(resolution_label(480), "480p");
-        assert_eq!(resolution_label(576), "480p");
-        assert_eq!(resolution_label(360), "360p");
-        assert_eq!(resolution_label(0), "SD");
-    }
     #[test]
     fn test_render_media_tag_spans() {
         let theme = Theme::default();

@@ -55,10 +55,7 @@ impl M3UParser {
                         return Err("remote playlist exceeds maximum 15MB size limit".into());
                     }
                 }
-                let res = resp.text().await?;
-                if res.len() > MAX_PLAYLIST_BYTES {
-                    return Err("remote playlist exceeds maximum 15MB size limit".into());
-                }
+                let res = read_playlist_capped(resp).await?;
                 let _ = crate::cache::atomic_write_file_async(&file_path, res.as_bytes()).await;
                 res
             } else {
@@ -66,13 +63,8 @@ impl M3UParser {
                     Ok(content) => content,
                     Err(_) => {
                         let _ = tokio::fs::remove_file(&file_path).await;
-                        self.client
-                            .get(trimmed)
-                            .send()
-                            .await?
-                            .error_for_status()?
-                            .text()
-                            .await?
+                        let resp = self.client.get(trimmed).send().await?.error_for_status()?;
+                        read_playlist_capped(resp).await?
                     }
                 }
             }
@@ -110,10 +102,7 @@ impl M3UParser {
                     return Err("remote playlist exceeds maximum 15MB size limit".into());
                 }
             }
-            let fresh = resp.text().await?;
-            if fresh.len() > MAX_PLAYLIST_BYTES {
-                return Err("remote playlist exceeds maximum 15MB size limit".into());
-            }
+            let fresh = read_playlist_capped(resp).await?;
             let fresh_channels = self.parse_m3u(&fresh);
             if fresh_channels.is_empty() {
                 return Ok(fresh_channels);
@@ -197,6 +186,22 @@ fn find_extinf_title_comma(line: &str) -> Option<usize> {
         }
     }
     line.find(',')
+}
+
+async fn read_playlist_capped(
+    resp: reqwest::Response,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    crate::net::read_capped_text(resp, MAX_PLAYLIST_BYTES)
+        .await
+        .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+            if e.contains("exceeds") {
+                "remote playlist exceeds maximum 15MB size limit"
+                    .to_string()
+                    .into()
+            } else {
+                e.into()
+            }
+        })
 }
 
 fn cache_filename(raw: &str) -> String {

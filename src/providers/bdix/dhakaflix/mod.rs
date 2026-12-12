@@ -3,16 +3,7 @@ pub mod client;
 pub use client::{DhakaFlixClient, DhakaFlixError};
 
 use crate::providers::models::{CatalogItem, MediaDetails, ProviderError, ProviderKind, Release};
-use crate::providers::{Provider, ProviderCapabilities, ReleaseProvider};
-
-impl From<DhakaFlixError> for ProviderError {
-    fn from(err: DhakaFlixError) -> Self {
-        match err {
-            DhakaFlixError::Network(e) => ProviderError::Network(e.to_string()),
-            DhakaFlixError::Parse(p) => ProviderError::Parsing(p),
-        }
-    }
-}
+use crate::providers::{Provider, ProviderCapabilities};
 
 impl Provider for client::DhakaFlixClient {
     fn id(&self) -> ProviderKind {
@@ -36,9 +27,7 @@ impl Provider for client::DhakaFlixClient {
     async fn details(&self, id: &str) -> Result<MediaDetails, ProviderError> {
         self.details(id).await.map_err(ProviderError::from)
     }
-}
 
-impl ReleaseProvider for client::DhakaFlixClient {
     async fn episode_streams(
         &self,
         id: &str,

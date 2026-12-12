@@ -26,7 +26,6 @@ pub struct RequestTaskHandles {
     pub suggest: Option<tokio::task::JoinHandle<()>>,
     pub homepage: Option<tokio::task::JoinHandle<()>>,
     pub download: Option<tokio::task::JoinHandle<()>>,
-    pub stream_pool_init: Option<tokio::task::JoinHandle<()>>,
     pub episode_prefetch: Option<tokio::task::JoinHandle<()>>,
     pub playback_resolve: Option<tokio::task::JoinHandle<()>>,
     pub preview: Option<tokio::task::JoinHandle<()>>,
@@ -61,11 +60,6 @@ impl RequestTaskHandles {
         (homepage, cancel_homepage, spawn_homepage),
         (download, cancel_download, spawn_download),
         (
-            stream_pool_init,
-            cancel_stream_pool_init,
-            spawn_stream_pool_init
-        ),
-        (
             episode_prefetch,
             cancel_episode_prefetch,
             spawn_episode_prefetch
@@ -85,7 +79,6 @@ impl RequestTaskHandles {
         self.cancel_suggest();
         self.cancel_homepage();
         self.cancel_download();
-        self.cancel_stream_pool_init();
         self.cancel_episode_prefetch();
         self.cancel_playback_resolve();
         self.cancel_preview();
@@ -99,6 +92,8 @@ pub struct App {
     action_sender: mpsc::UnboundedSender<Action>,
     action_receiver: mpsc::UnboundedReceiver<Action>,
     request_tasks: RequestTaskHandles,
+    persist_lock: std::sync::Arc<std::sync::Mutex<()>>,
+    persist_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Default for App {
@@ -204,6 +199,8 @@ impl App {
             action_sender,
             action_receiver,
             request_tasks: RequestTaskHandles::default(),
+            persist_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
+            persist_task: std::sync::Mutex::new(None),
         };
         if app.state.is_tv_mode {
             app.load_tv_playlists_from_config();
@@ -272,7 +269,36 @@ impl App {
             mpv_path: self.state.mpv_path.clone(),
             iina_path: self.state.iina_path.clone(),
         };
-        crate::tui::config::save(&config);
+        let lock = std::sync::Arc::clone(&self.persist_lock);
+        let previous = self
+            .persist_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let handle = tokio::spawn(async move {
+            if let Some(prev) = previous {
+                let _ = prev.await;
+            }
+            let _ = tokio::task::spawn_blocking(move || {
+                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                crate::tui::config::save(&config);
+            })
+            .await;
+        });
+        if let Ok(mut guard) = self.persist_task.lock() {
+            *guard = Some(handle);
+        }
+    }
+
+    async fn flush_persist_config(&self) {
+        let handle = self
+            .persist_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(h) = handle {
+            let _ = h.await;
+        }
     }
 
     fn save_installed_addons(&self) {
@@ -342,10 +368,12 @@ impl App {
         }
     }
 
-    fn reload_tv_playlists(&self) {
+    fn reload_tv_playlists(&mut self) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        self.state.tv_generation += 1;
+        let generation = self.state.tv_generation;
         let playlists = self.state.tv_playlists.clone();
         let sender = self.action_sender.clone();
         handle.spawn(async move {
@@ -374,7 +402,7 @@ impl App {
                 }
             }
             sender
-                .send(Action::TvChannelsLoaded(all_channels, failed))
+                .send(Action::TvChannelsLoaded(all_channels, failed, generation))
                 .ok();
         });
     }

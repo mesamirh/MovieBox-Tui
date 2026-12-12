@@ -51,15 +51,18 @@ pub trait Provider: Send + Sync {
         &'a self,
         id: &'a str,
     ) -> impl Future<Output = Result<MediaDetails, ProviderError>> + Send + 'a;
-}
-
-pub trait ReleaseProvider: Send + Sync {
     fn episode_streams<'a>(
         &'a self,
-        id: &'a str,
-        season: usize,
-        episode: usize,
-    ) -> impl Future<Output = Result<Vec<Release>, ProviderError>> + Send + 'a;
+        _id: &'a str,
+        _season: usize,
+        _episode: usize,
+    ) -> impl Future<Output = Result<Vec<Release>, ProviderError>> + Send + 'a {
+        async {
+            Err(ProviderError::Unavailable(
+                "episode streams unsupported by this provider".to_string(),
+            ))
+        }
+    }
 }
 
 pub trait DynProvider: Send + Sync {
@@ -71,6 +74,12 @@ pub trait DynProvider: Send + Sync {
         page: usize,
     ) -> BoxFuture<'a, Result<Vec<CatalogItem>, ProviderError>>;
     fn details<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<MediaDetails, ProviderError>>;
+    fn episode_streams<'a>(
+        &'a self,
+        id: &'a str,
+        season: usize,
+        episode: usize,
+    ) -> BoxFuture<'a, Result<Vec<Release>, ProviderError>>;
 }
 
 impl<T: Provider> DynProvider for T {
@@ -93,24 +102,13 @@ impl<T: Provider> DynProvider for T {
     fn details<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<MediaDetails, ProviderError>> {
         Box::pin(Provider::details(self, id))
     }
-}
 
-pub trait DynReleaseProvider: Send + Sync {
-    fn episode_streams<'a>(
-        &'a self,
-        id: &'a str,
-        season: usize,
-        episode: usize,
-    ) -> BoxFuture<'a, Result<Vec<Release>, ProviderError>>;
-}
-
-impl<T: ReleaseProvider> DynReleaseProvider for T {
     fn episode_streams<'a>(
         &'a self,
         id: &'a str,
         season: usize,
         episode: usize,
     ) -> BoxFuture<'a, Result<Vec<Release>, ProviderError>> {
-        Box::pin(ReleaseProvider::episode_streams(self, id, season, episode))
+        Box::pin(Provider::episode_streams(self, id, season, episode))
     }
 }

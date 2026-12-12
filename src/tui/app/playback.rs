@@ -17,16 +17,36 @@ pub(super) enum PlaybackResolution {
 }
 
 impl App {
+    pub(super) fn current_playback_token(&self) -> (u64, String) {
+        (
+            self.state.provider_generation,
+            self.state.active_subject_id.clone().unwrap_or_default(),
+        )
+    }
+
+    pub(super) fn playback_token_current(&self, generation: u64, subject_id: &str) -> bool {
+        generation == self.state.provider_generation
+            && (subject_id.is_empty()
+                || self.state.active_subject_id.as_deref() == Some(subject_id))
+    }
+
     pub(super) fn resolve_non_moviebox_release(
         &mut self,
         intent: crate::providers::ResolutionIntent,
         subtitle_url: Option<String>,
     ) {
         let is_download = matches!(intent, crate::providers::ResolutionIntent::Download);
+        let (token_gen, token_subj) = self.current_playback_token();
         let Some(release) = self.get_selected_release() else {
             if is_download {
                 self.action_sender
-                    .send(Action::StartDownload(subtitle_url, None, Vec::new(), None))
+                    .send(Action::StartDownload(
+                        subtitle_url,
+                        None,
+                        Vec::new(),
+                        None,
+                        Box::new((token_gen, token_subj)),
+                    ))
                     .ok();
             } else {
                 self.state.is_resolving_playback = false;
@@ -82,6 +102,7 @@ impl App {
                         Some(first_mirror.resolver_url),
                         first_mirror.headers,
                         max_height,
+                        Box::new((token_gen, token_subj.clone())),
                     ))
                     .ok();
             } else {
@@ -125,10 +146,16 @@ impl App {
                                 Some(source.url),
                                 source.headers,
                                 max_height,
+                                Box::new((token_gen, token_subj)),
                             ))
                             .ok();
                     } else {
-                        sender.send(Action::DispatchPlayback(source)).ok();
+                        sender
+                            .send(Action::DispatchPlayback(
+                                Box::new(source),
+                                Box::new((token_gen, token_subj)),
+                            ))
+                            .ok();
                     }
                 }
                 Ok(Err(error)) => {
@@ -423,34 +450,6 @@ impl App {
                 item.episode,
             )
         });
-        if let Some(item) = &history_item {
-            self.state
-                .history
-                .record_start(item, resume_seconds.unwrap_or(0));
-        }
-
-        if matches!(kind, crate::tui::state::PlayerKind::Mpv)
-            && let (Some((p, s, se, ep)), Some(item)) = (&tracker_opts, &history_item)
-        {
-            if let Some(state_path) = crate::player::tracker::state_file_path(p, s, *se, *ep) {
-                let initial_state = crate::history::PendingPlaybackState::from_item(
-                    item,
-                    resume_seconds.unwrap_or(0),
-                    item.duration_seconds,
-                    false,
-                );
-                if let Ok(serialized) = serde_json::to_string(&initial_state) {
-                    tokio::task::spawn_blocking(move || {
-                        if let Err(e) = std::fs::write(&state_path, serialized) {
-                            log::warn!(
-                                "failed to write initial playback state to {}: {e}",
-                                crate::logging::sanitize_path(&state_path)
-                            );
-                        }
-                    });
-                }
-            }
-        }
 
         let sender = self.action_sender.clone();
         let cell_size = self
@@ -699,6 +698,25 @@ impl App {
                 ));
             }
 
+            if matches!(kind, crate::tui::state::PlayerKind::Mpv)
+                && let (Some((p, s, se, ep)), Some(item)) = (&tracker_opts, &history_item)
+                && let Some(state_path) = crate::player::tracker::state_file_path(p, s, *se, *ep)
+                && let Ok(serialized) =
+                    serde_json::to_string(&crate::history::PendingPlaybackState::from_item(
+                        item,
+                        resume_seconds.unwrap_or(0),
+                        item.duration_seconds,
+                        false,
+                    ))
+            {
+                if let Err(e) = tokio::fs::write(&state_path, serialized).await {
+                    log::warn!(
+                        "failed to write initial playback state to {}: {e}",
+                        crate::logging::sanitize_path(&state_path)
+                    );
+                }
+            }
+
             let spawn_result = if is_android {
                 let candidates = crate::player::android_intent_commands(
                     &effective_link,
@@ -737,6 +755,14 @@ impl App {
             match spawn_result {
                 Ok(mut child) => {
                     let start_time = std::time::Instant::now();
+                    if let Some(item) = &history_item {
+                        sender
+                            .send(Action::RecordPlaybackStart {
+                                item: Box::new(item.clone()),
+                                start_pos: resume_seconds.unwrap_or(0),
+                            })
+                            .ok();
+                    }
                     let fallback_link = effective_link.clone();
                     let fallback_sub = effective_subtitle.clone();
                     let fallback_headers = headers.clone();
@@ -776,9 +802,7 @@ impl App {
                                         } else {
                                             total_pos
                                         };
-                                        let completed = duration.is_some_and(|d| {
-                                            d > 0 && progress >= (d as f64 * 0.90) as u64
-                                        });
+                                        let completed = false;
                                         sender
                                             .send(Action::UpdateProgress {
                                                 item: Box::new(item),
@@ -1059,6 +1083,7 @@ impl App {
                             .unwrap_or_default();
                         let season = self.state.selected_season;
                         let episode = self.state.selected_episode;
+                        let token_gen = self.state.provider_generation;
                         self.request_tasks.spawn_playback_resolve(async move {
                             let result = tokio::time::timeout(
                                 std::time::Duration::from_secs(15),
@@ -1081,13 +1106,23 @@ impl App {
                                     log::warn!(
                                         "[playback] Subtitle resolution timed out after 15s for rid={rid}"
                                     );
-                                    sender.send(Action::DispatchPlayback(source_clone)).ok();
+                                    sender
+                                        .send(Action::DispatchPlayback(
+                                            Box::new(source_clone),
+                                            Box::new((token_gen, subject_id.clone())),
+                                        ))
+                                        .ok();
                                 }
                                 Ok(Err(err)) => {
                                     log::warn!(
                                         "[playback] Subtitle resolution failed for rid={rid}: {err}"
                                     );
-                                    sender.send(Action::DispatchPlayback(source_clone)).ok();
+                                    sender
+                                        .send(Action::DispatchPlayback(
+                                            Box::new(source_clone),
+                                            Box::new((token_gen, subject_id.clone())),
+                                        ))
+                                        .ok();
                                 }
                             }
                         });
@@ -1100,6 +1135,7 @@ impl App {
             }
             Action::ShowSubtitlePopup(link, subtitles) => {
                 self.state.is_resolving_playback = false;
+                self.state.pending_playback_source.as_ref()?;
                 let mut options = vec![("None".to_string(), "".to_string())];
                 options.extend(subtitles.into_iter().map(|s| (s.name, s.url)));
                 if options.len() > 1 {
@@ -1130,7 +1166,11 @@ impl App {
                     }
                 }
             }
-            Action::ShowDownloadSubtitlePopup(subtitles) => {
+            Action::ShowDownloadSubtitlePopup(subtitles, token) => {
+                let (token_gen, token_subj) = *token;
+                if !self.playback_token_current(token_gen, &token_subj) {
+                    return None;
+                }
                 self.state.is_resolving_playback = false;
                 let mut options = vec![("None".to_string(), "".to_string())];
                 options.extend(subtitles.into_iter().map(|s| (s.name, s.url)));
@@ -1175,8 +1215,15 @@ impl App {
                     source.max_height,
                 );
             }
-            Action::DispatchPlayback(source) => {
-                self.dispatch_playback_or_notify(source);
+            Action::DispatchPlayback(source, token) => {
+                let (token_gen, token_subj) = *token;
+                if !self.playback_token_current(token_gen, &token_subj) {
+                    return None;
+                }
+                self.dispatch_playback_or_notify(*source);
+            }
+            Action::RecordPlaybackStart { item, start_pos } => {
+                self.state.history.record_start(&item, start_pos);
             }
             Action::MarkWatched(item) => {
                 self.state.history.mark_watched(*item);
@@ -1346,6 +1393,11 @@ mod tests {
     #[tokio::test]
     async fn show_popup_when_subtitles_available() {
         let mut app = crate::tui::app::App::new();
+        app.state.pending_playback_source = Some(crate::providers::models::PlaybackSource::bare(
+            crate::providers::models::ProviderKind::MovieBox,
+            "https://example.com/video.mp4",
+            None,
+        ));
 
         let ext_captions = vec![
             crate::providers::models::SubtitleOption {

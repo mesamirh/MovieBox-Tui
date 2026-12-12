@@ -4,19 +4,12 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use thiserror::Error;
 
 use crate::providers::models::{
     CatalogItem, MediaDetails, MediaType, ProviderKind, ProviderMediaId, Release,
 };
 
-#[derive(Debug, Error)]
-pub enum DhakaFlixError {
-    #[error("network error: {0}")]
-    Network(#[from] reqwest::Error),
-    #[error("parse error: {0}")]
-    Parse(String),
-}
+pub type DhakaFlixError = crate::providers::bdix::common::BdixError;
 
 fn parse_title_and_year(raw_title: &str) -> (String, Option<String>) {
     let mut title = raw_title.to_string();
@@ -92,11 +85,9 @@ impl Default for DhakaFlixClient {
 impl DhakaFlixClient {
     pub fn new() -> Self {
         Self {
-            client: crate::net::http_client_builder()
-                .timeout(Duration::from_secs(5))
-                .user_agent(crate::net::DEFAULT_BROWSER_USER_AGENT)
-                .build()
-                .unwrap_or_default(),
+            client: crate::providers::bdix::common::build_bdix_client(Some(
+                crate::net::DEFAULT_BROWSER_USER_AGENT,
+            )),
             recent_fails: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -150,8 +141,19 @@ impl DhakaFlixClient {
             futures.push(async move {
                 let mut server_results: Vec<(CatalogItem, u8)> = Vec::new();
                 match client.post(&url).json(&body).send().await {
+                    Ok(resp) if !resp.status().is_success() => {
+                        log::warn!(
+                            "dhakaflix search returned HTTP {} [{}]",
+                            resp.status(),
+                            crate::logging::sanitize_url(base_url)
+                        );
+                        if let Ok(mut fails) = recent_fails.write() {
+                            fails.insert(base_url.to_string(), Instant::now());
+                        }
+                    }
                     Ok(resp) => {
-                        if let Ok(text) = resp.text().await {
+                        if let Ok(text) = crate::net::read_capped_text(resp, 8 * 1024 * 1024).await
+                        {
                             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
                                 if let Some(search_arr) =
                                     json.get("search").and_then(|v| v.as_array())
@@ -250,23 +252,27 @@ impl DhakaFlixClient {
                             }
                         });
 
-                        if let Ok(resp) = client.post(&api_url).json(&body).send().await {
-                            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                                if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
-                                    for file in items {
-                                        if let Some(href) =
-                                            file.get("href").and_then(|v| v.as_str())
+                        if let Ok(resp) = client.post(&api_url).json(&body).send().await
+                            && let Ok(bytes) = crate::net::read_capped(resp, 8 * 1024 * 1024).await
+                            && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                        {
+                            if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+                                for file in items {
+                                    if let Some(href) = file.get("href").and_then(|v| v.as_str()) {
+                                        let href_lower = href.to_lowercase();
+                                        if href_lower.ends_with(".jpg")
+                                            || href_lower.ends_with(".jpeg")
+                                            || href_lower.ends_with(".png")
                                         {
-                                            let href_lower = href.to_lowercase();
-                                            if href_lower.ends_with(".jpg")
-                                                || href_lower.ends_with(".jpeg")
-                                                || href_lower.ends_with(".png")
-                                            {
-                                                return (
-                                                    idx,
-                                                    Some(format!("{}{}", base_url, href)),
-                                                );
-                                            }
+                                            let share_prefix = SERVERS
+                                                .iter()
+                                                .find(|(b, _)| *b == base_url)
+                                                .map(|(_, h)| *h)
+                                                .unwrap_or("/");
+                                            return (
+                                                idx,
+                                                join_under_share(base_url, share_prefix, href),
+                                            );
                                         }
                                     }
                                 }
@@ -357,7 +363,9 @@ impl DhakaFlixClient {
                 .send()
                 .await?
                 .error_for_status()?;
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
+            if let Ok(bytes) = crate::net::read_capped(resp, 8 * 1024 * 1024).await
+                && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            {
                 if let Some(items_arr) = json.get("items").and_then(|v| v.as_array()) {
                     for item in items_arr {
                         if let (Some(item_href), Some(size)) = (
@@ -389,6 +397,11 @@ impl DhakaFlixClient {
                                 crate::providers::bdix::common::detect_audio_language(&f_lower);
                             let codec = crate::providers::bdix::common::detect_codec(&f_lower);
 
+                            let Some(resolver_url) =
+                                join_under_share(base_url, api_href, item_href)
+                            else {
+                                continue;
+                            };
                             releases.push(Release {
                                 provider: ProviderKind::BdixDhakaFlix,
                                 filename: filename_decoded,
@@ -400,7 +413,7 @@ impl DhakaFlixClient {
                                 episode: None,
                                 mirrors: vec![crate::providers::models::SourceMirror {
                                     label: "DhakaFlix".to_string(),
-                                    resolver_url: format!("{}{}", base_url, item_href),
+                                    resolver_url,
                                     headers: vec![],
                                     direct_file: true,
                                 }],
@@ -416,9 +429,24 @@ impl DhakaFlixClient {
     }
 }
 
+fn join_under_share(base_url: &str, share_prefix: &str, href: &str) -> Option<String> {
+    let base = reqwest::Url::parse(base_url).ok()?;
+    let joined = base.join(href).ok()?;
+    if joined.host_str() != base.host_str() {
+        return None;
+    }
+    if !joined.path().starts_with(share_prefix) {
+        return None;
+    }
+    Some(joined.to_string())
+}
+
 fn parse_dhakaflix_id(id: &str) -> Option<(&str, &str)> {
-    if let Some(pos) = id.rfind(":/") {
-        Some((&id[..pos], &id[pos + 1..]))
+    let scheme_end = id.find("://")? + 3;
+    let auth_end_rel = id[scheme_end..].find('/')?;
+    let sep = scheme_end + auth_end_rel - 1;
+    if id[sep..].starts_with(":/") {
+        Some((&id[..sep], &id[sep + 1..]))
     } else {
         None
     }

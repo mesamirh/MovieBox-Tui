@@ -223,6 +223,16 @@ where
             finalize(&partial, &metadata_path, destination).await?;
             return Ok(DownloadOutcome::Completed { bytes: offset });
         }
+        if response.status() == StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
+            truncate(&partial).await?;
+            metadata = ResumeMetadata::default();
+            write_metadata(&metadata_path, &metadata).await?;
+            last_error = Some(DownloadError::InvalidRange(
+                "range not satisfiable with unknown total; partial reset".into(),
+            ));
+            retry_delay(attempt).await;
+            continue;
+        }
         if !response.status().is_success() {
             last_error = Some(DownloadError::Http(response.status()));
             retry_delay(attempt).await;
@@ -854,10 +864,27 @@ async fn finalize(
     metadata: &Path,
     destination: &Path,
 ) -> Result<(), std::io::Error> {
-    if tokio::fs::rename(partial, destination).await.is_err() {
-        let _ = tokio::fs::remove_file(destination).await;
-        tokio::fs::rename(partial, destination).await?;
+    if tokio::fs::rename(partial, destination).await.is_ok() {
+        let _ = tokio::fs::remove_file(metadata).await;
+        return Ok(());
     }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = destination.with_extension(format!("tmp-{}-{stamp}", std::process::id()));
+    if let Err(e) = tokio::fs::copy(partial, &tmp).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
+    if tokio::fs::rename(&tmp, destination).await.is_err() {
+        let _ = tokio::fs::remove_file(destination).await;
+        if let Err(e) = tokio::fs::rename(&tmp, destination).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e);
+        }
+    }
+    let _ = tokio::fs::remove_file(partial).await;
     let _ = tokio::fs::remove_file(metadata).await;
     Ok(())
 }
@@ -871,7 +898,13 @@ async fn read_metadata(path: &Path) -> ResumeMetadata {
 
 async fn write_metadata(path: &Path, metadata: &ResumeMetadata) -> Result<(), std::io::Error> {
     let bytes = serde_json::to_vec(metadata).map_err(std::io::Error::other)?;
-    tokio::fs::write(path, bytes).await
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    tokio::fs::write(&tmp, &bytes).await?;
+    if tokio::fs::rename(&tmp, path).await.is_err() {
+        let _ = tokio::fs::remove_file(path).await;
+        tokio::fs::rename(&tmp, path).await?;
+    }
+    Ok(())
 }
 
 fn header_string(
@@ -1376,6 +1409,93 @@ mod tests {
         let meta = tokio::fs::metadata(&dest_file).await.unwrap();
         assert_eq!(meta.len(), 5 * 1024 * 1024);
 
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+    }
+
+    #[tokio::test]
+    async fn test_segmented_corrupt_metadata_restarts_and_completes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let total_size: usize = 9 * 1024 * 1024;
+        let payload: Arc<Vec<u8>> = Arc::new(vec![7u8; total_size]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}/movie.mp4");
+        let server_payload = Arc::clone(&payload);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let data = Arc::clone(&server_payload);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let total = data.len();
+                    let range = req.lines().find_map(|line| {
+                        line.strip_prefix("Range: bytes=")
+                            .or_else(|| line.strip_prefix("range: bytes="))
+                            .map(|v| v.trim().to_string())
+                    });
+                    match range {
+                        Some(r) => {
+                            let (s_str, e_str) = r.split_once('-').unwrap();
+                            let start: usize = s_str.parse().unwrap();
+                            if start >= total {
+                                let resp = format!(
+                                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                );
+                                let _ = socket.write_all(resp.as_bytes()).await;
+                                return;
+                            }
+                            let end: usize = if e_str.is_empty() {
+                                total - 1
+                            } else {
+                                e_str.parse().unwrap()
+                            };
+                            let slice = &data[start..=end];
+                            let resp = format!(
+                                "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                slice.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.write_all(slice).await;
+                        }
+                        None => {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.write_all(&data).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let temp_dir = std::env::temp_dir().join(format!("mbx_seg_corrupt_{}", std::process::id()));
+        tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+        let dest = temp_dir.join("movie.mp4");
+        let part = sidecar_path(&dest, "part");
+        let meta = sidecar_path(&dest, "part.json");
+        {
+            let f = tokio::fs::File::create(&part).await.unwrap();
+            f.set_len(total_size as u64).await.unwrap();
+        }
+        tokio::fs::write(&meta, b"{").await.unwrap();
+
+        let client = crate::net::http_client_builder_base().build().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let res = download(&client, &url, &dest, cancel, |_| {}).await;
+        server.abort();
+        assert!(
+            matches!(res, Ok(DownloadOutcome::Completed { bytes }) if bytes == total_size as u64)
+        );
+        let saved = tokio::fs::read(&dest).await.unwrap();
+        assert_eq!(saved, *payload);
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
     }
 }

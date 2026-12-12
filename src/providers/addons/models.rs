@@ -5,12 +5,7 @@ use std::collections::HashMap;
 #[serde(untagged)]
 pub enum AddonResource {
     Simple(String),
-    Detailed {
-        name: String,
-        types: Option<Vec<String>>,
-        #[serde(rename = "idPrefixes")]
-        id_prefixes: Option<Vec<String>>,
-    },
+    Detailed { name: String },
 }
 
 impl AddonResource {
@@ -54,8 +49,6 @@ pub struct AddonManifest {
     pub catalogs: Vec<CatalogDefinition>,
     #[serde(rename = "idPrefixes", default)]
     pub id_prefixes: Vec<String>,
-    pub logo: Option<String>,
-    pub background: Option<String>,
 }
 
 impl AddonManifest {
@@ -402,15 +395,12 @@ pub struct MetaDetail {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StreamBehaviorHints {
-    #[serde(rename = "notWebReady", default)]
-    pub not_web_ready: bool,
     #[serde(default)]
     pub headers: Option<HashMap<String, String>>,
     #[serde(rename = "proxyHeaders", default)]
     pub proxy_headers: Option<serde_json::Value>,
     #[serde(rename = "videoSize")]
     pub video_size: Option<u64>,
-    pub filename: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -437,9 +427,9 @@ pub struct InstalledAddon {
     #[serde(default)]
     pub provides_stream: bool,
     #[serde(default)]
-    pub id_prefixes: Vec<String>,
-    #[serde(default)]
     pub types: Vec<String>,
+    #[serde(default)]
+    pub catalogs: Vec<CatalogDefinition>,
 }
 
 impl InstalledAddon {
@@ -455,14 +445,28 @@ impl InstalledAddon {
             provides_catalog: true,
             provides_meta: true,
             provides_stream: false,
-            id_prefixes: vec!["tt".to_string()],
             types: vec!["movie".to_string(), "series".to_string()],
+            catalogs: Vec::new(),
         }
     }
 
     pub fn is_core(&self) -> bool {
-        self.name.eq_ignore_ascii_case("cinemeta")
-            || self.manifest_url.to_lowercase().contains("cinemeta")
+        let u = self.manifest_url.trim().trim_end_matches('/');
+        u == Self::CINEMETA_MANIFEST
+            || u == "http://v3-cinemeta.strem.io/manifest.json"
+            || u == "v3-cinemeta.strem.io/manifest.json"
+            || u == "stremio://v3-cinemeta.strem.io/manifest.json"
+    }
+
+    pub fn refresh_from_manifest(&mut self, manifest: &AddonManifest) {
+        self.name = manifest.name.clone();
+        self.version = manifest.version.clone();
+        self.description = manifest.description.clone();
+        self.provides_catalog = manifest.provides_catalog();
+        self.provides_meta = manifest.provides_meta();
+        self.provides_stream = manifest.provides_stream();
+        self.types = manifest.types.clone();
+        self.catalogs = manifest.catalogs.clone();
     }
 
     pub fn from_manifest(manifest_url: String, manifest: &AddonManifest) -> Self {
@@ -475,8 +479,8 @@ impl InstalledAddon {
             provides_catalog: manifest.provides_catalog(),
             provides_meta: manifest.provides_meta(),
             provides_stream: manifest.provides_stream(),
-            id_prefixes: manifest.id_prefixes.clone(),
             types: manifest.types.clone(),
+            catalogs: manifest.catalogs.clone(),
         }
     }
 }
@@ -505,6 +509,26 @@ pub fn curated_catalog_presets(addons: &[InstalledAddon]) -> Vec<AddonCatalogTar
         } else {
             String::new()
         };
+
+        if !addon.catalogs.is_empty() {
+            for catalog in &addon.catalogs {
+                let label = catalog
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("Top {}", catalog.r#type));
+                targets.push(AddonCatalogTarget {
+                    label: format!("{label}{suffix}"),
+                    addon_name: addon.name.clone(),
+                    manifest_url: addon.manifest_url.clone(),
+                    r#type: catalog.r#type.clone(),
+                    catalog_id: catalog.id.clone(),
+                });
+            }
+            if targets.len() >= 6 {
+                break;
+            }
+            continue;
+        }
 
         let has_movies =
             addon.types.is_empty() || addon.types.iter().any(|t| t.eq_ignore_ascii_case("movie"));

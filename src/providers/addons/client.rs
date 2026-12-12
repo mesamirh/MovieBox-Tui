@@ -93,8 +93,7 @@ impl AddonClient {
             return Err(format!("Manifest returned HTTP {}", resp.status()));
         }
 
-        let manifest: AddonManifest = resp
-            .json()
+        let manifest: AddonManifest = capped_json(resp)
             .await
             .map_err(|e| format!("Failed to parse manifest JSON: {e}"))?;
 
@@ -122,8 +121,11 @@ impl AddonClient {
             percent_encoding::utf8_percent_encode(query.trim(), percent_encoding::NON_ALPHANUMERIC)
                 .to_string();
 
-        let endpoint =
-            format!("{base_url}/catalog/{type}/{catalog_id}/search={encoded_query}.json");
+        let endpoint = format!(
+            "{base_url}/catalog/{}/{}/search={encoded_query}.json",
+            crate::net::encode_path_segment(r#type),
+            crate::net::encode_path_segment(catalog_id)
+        );
         let resp = self
             .http
             .get(&endpoint)
@@ -135,8 +137,7 @@ impl AddonClient {
             return Err(format!("Catalog returned HTTP {}", resp.status()));
         }
 
-        let raw: serde_json::Value = resp
-            .json()
+        let raw: serde_json::Value = capped_json(resp)
             .await
             .map_err(|e| format!("Invalid catalog response JSON: {e}"))?;
 
@@ -151,9 +152,18 @@ impl AddonClient {
         extra: Option<&str>,
     ) -> Result<Vec<MetaItem>, String> {
         let endpoint = if let Some(ext) = extra.filter(|s| !s.trim().is_empty()) {
-            format!("{base_url}/catalog/{type}/{catalog_id}/{ext}.json")
+            format!(
+                "{base_url}/catalog/{}/{}/{}.json",
+                crate::net::encode_path_segment(r#type),
+                crate::net::encode_path_segment(catalog_id),
+                crate::net::encode_path_segment(ext.trim())
+            )
         } else {
-            format!("{base_url}/catalog/{type}/{catalog_id}.json")
+            format!(
+                "{base_url}/catalog/{}/{}.json",
+                crate::net::encode_path_segment(r#type),
+                crate::net::encode_path_segment(catalog_id)
+            )
         };
         let resp = self
             .http
@@ -166,8 +176,7 @@ impl AddonClient {
             return Err(format!("Catalog returned HTTP {}", resp.status()));
         }
 
-        let raw: serde_json::Value = resp
-            .json()
+        let raw: serde_json::Value = capped_json(resp)
             .await
             .map_err(|e| format!("Invalid catalog response JSON: {e}"))?;
 
@@ -180,7 +189,11 @@ impl AddonClient {
         r#type: &str,
         id: &str,
     ) -> Result<MetaDetail, String> {
-        let endpoint = format!("{base_url}/meta/{type}/{id}.json");
+        let endpoint = format!(
+            "{base_url}/meta/{}/{}.json",
+            crate::net::encode_path_segment(r#type),
+            crate::net::encode_path_segment(id)
+        );
         let resp = self
             .http
             .get(&endpoint)
@@ -192,8 +205,7 @@ impl AddonClient {
             return Err(format!("Metadata returned HTTP {}", resp.status()));
         }
 
-        let raw: serde_json::Value = resp
-            .json()
+        let raw: serde_json::Value = capped_json(resp)
             .await
             .map_err(|e| format!("Invalid metadata response JSON: {e}"))?;
 
@@ -215,7 +227,11 @@ impl AddonClient {
         r#type: &str,
         id: &str,
     ) -> Result<Vec<StreamItem>, String> {
-        let endpoint = format!("{base_url}/stream/{type}/{id}.json");
+        let endpoint = format!(
+            "{base_url}/stream/{}/{}.json",
+            crate::net::encode_path_segment(r#type),
+            crate::net::encode_path_segment(id)
+        );
         let resp = self
             .http
             .get(&endpoint)
@@ -227,8 +243,7 @@ impl AddonClient {
             return Err(format!("Streams returned HTTP {}", resp.status()));
         }
 
-        let mut raw: serde_json::Value = resp
-            .json()
+        let mut raw: serde_json::Value = capped_json(resp)
             .await
             .map_err(|e| format!("Invalid streams response JSON: {e}"))?;
 
@@ -241,6 +256,11 @@ impl AddonClient {
             Ok(Vec::new())
         }
     }
+}
+
+async fn capped_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<T, String> {
+    let bytes = crate::net::read_capped(resp, 16 * 1024 * 1024).await?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
 fn parse_catalog_metas(mut raw: serde_json::Value) -> Result<Vec<MetaItem>, String> {

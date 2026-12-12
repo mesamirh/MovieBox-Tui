@@ -10,19 +10,20 @@ static SEL_DOWNLOAD: LazyLock<Selector> = LazyLock::new(|| {
 });
 static SEL_LINKS: LazyLock<Selector> = LazyLock::new(|| Selector::parse("a[href]").unwrap());
 
+async fn capped_page_text(resp: reqwest::Response) -> Result<String, FourKHdHubError> {
+    crate::net::read_capped_text(resp, 8 * 1024 * 1024)
+        .await
+        .map_err(FourKHdHubError::Parse)
+}
+
 pub async fn resolve(
     client: &reqwest::Client,
     drive_url: &str,
     intent: ResolutionIntent,
 ) -> Result<Vec<(String, String, Vec<(String, String)>)>, FourKHdHubError> {
     validate_resolver_url(drive_url)?;
-    let drive_html = client
-        .get(drive_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    let drive_html =
+        capped_page_text(client.get(drive_url).send().await?.error_for_status()?).await?;
     let resolver_url = {
         let document = Html::parse_document(&drive_html);
         document
@@ -32,14 +33,10 @@ pub async fn resolve(
             .map(str::to_string)
             .ok_or_else(|| FourKHdHubError::Parse("HubCloud resolver link missing".into()))?
     };
+    validate_public_https_page(&resolver_url)?;
 
-    let resolver_html = client
-        .get(&resolver_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    let resolver_html =
+        capped_page_text(client.get(&resolver_url).send().await?.error_for_status()?).await?;
     let resolver = Html::parse_document(&resolver_html);
 
     let mut candidates = extract_script_pixeldrain_urls(&resolver_html)
@@ -95,13 +92,7 @@ pub async fn resolve_hubdrive(
     intent: ResolutionIntent,
 ) -> Result<Vec<(String, String, Vec<(String, String)>)>, FourKHdHubError> {
     validate_hubdrive_url(drive_url)?;
-    let html = client
-        .get(drive_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    let html = capped_page_text(client.get(drive_url).send().await?.error_for_status()?).await?;
     let hubcloud_url = extract_hubcloud_drive_url(&html)
         .ok_or_else(|| FourKHdHubError::Parse("HubDrive HubCloud mirror missing".into()))?;
     resolve(client, &hubcloud_url, intent).await
@@ -113,13 +104,7 @@ pub async fn resolve_greenmotors(
     intent: ResolutionIntent,
 ) -> Result<Vec<(String, String, Vec<(String, String)>)>, FourKHdHubError> {
     validate_greenmotors_url(drive_url)?;
-    let html = client
-        .get(drive_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    let html = capped_page_text(client.get(drive_url).send().await?.error_for_status()?).await?;
     let target_url = unpack_greenmotors_url(&html)
         .ok_or_else(|| FourKHdHubError::Parse("GreenMotors mirror target missing".into()))?;
     if target_url.contains("hubcloud.") {
@@ -307,6 +292,26 @@ fn host_matches_brand(host: &str, brand: &str) -> bool {
     host.rsplit('.').nth(1) == Some(brand)
 }
 
+fn validate_public_https_page(raw: &str) -> Result<(), FourKHdHubError> {
+    let url = Url::parse(raw).map_err(|_| FourKHdHubError::InvalidUrl(raw.into()))?;
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if url.scheme() != "https"
+        || host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip))
+    {
+        return Err(FourKHdHubError::InvalidUrl(raw.into()));
+    }
+    Ok(())
+}
+
 fn validate_resolver_url(raw: &str) -> Result<(), FourKHdHubError> {
     let url = Url::parse(raw).map_err(|_| FourKHdHubError::InvalidUrl(raw.into()))?;
     let host = url.host_str().unwrap_or_default();
@@ -337,7 +342,11 @@ pub fn validate_playback_url(raw: &str) -> Result<String, FourKHdHubError> {
     if url.scheme() != "https" || url.host_str().is_none() {
         return Err(FourKHdHubError::InvalidUrl(raw.into()));
     }
-    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     let path = url.path().to_ascii_lowercase();
     if host == "localhost"
         || host.ends_with(".local")
@@ -408,10 +417,14 @@ fn is_public_ip(address: IpAddr) -> bool {
                 || address.is_unspecified())
         }
         IpAddr::V6(address) => {
+            if let Some(v4) = address.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
             !(address.is_loopback()
                 || address.is_unspecified()
                 || address.is_unique_local()
-                || address.is_unicast_link_local())
+                || address.is_unicast_link_local()
+                || address.is_multicast())
         }
     }
 }

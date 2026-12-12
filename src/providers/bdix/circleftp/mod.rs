@@ -4,7 +4,7 @@ pub mod parser;
 pub use client::{CircleFtpClient, CircleFtpError};
 
 use crate::providers::models::{CatalogItem, MediaDetails, ProviderError, ProviderKind, Release};
-use crate::providers::{Provider, ProviderCapabilities, ReleaseProvider};
+use crate::providers::{Provider, ProviderCapabilities};
 
 impl From<CircleFtpError> for ProviderError {
     fn from(err: CircleFtpError) -> Self {
@@ -37,9 +37,7 @@ impl Provider for client::CircleFtpClient {
     async fn details(&self, id: &str) -> Result<MediaDetails, ProviderError> {
         self.details(id).await.map_err(ProviderError::from)
     }
-}
 
-impl ReleaseProvider for client::CircleFtpClient {
     async fn episode_streams(
         &self,
         id: &str,

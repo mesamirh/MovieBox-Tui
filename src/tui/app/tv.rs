@@ -128,7 +128,10 @@ impl App {
                 self.state.tv_input_buffer.clear();
             }
 
-            Action::TvChannelsLoaded(channels, failed) => {
+            Action::TvChannelsLoaded(channels, failed, generation) => {
+                if generation != self.state.tv_generation || !self.state.is_tv_mode {
+                    return None;
+                }
                 let mut seen = std::collections::HashSet::new();
                 self.state.tv_channels = channels
                     .into_iter()

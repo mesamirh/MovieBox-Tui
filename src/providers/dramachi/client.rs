@@ -56,6 +56,11 @@ impl Default for DramachiClient {
     }
 }
 
+async fn capped_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<T, String> {
+    let bytes = crate::net::read_capped(resp, 8 * 1024 * 1024).await?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
 impl DramachiClient {
     pub fn new() -> Self {
         Self::with_base_url(DEFAULT_BASE_URL)
@@ -93,8 +98,7 @@ impl DramachiClient {
             encode_param(title_id)
         );
         let resp = self.client.get(&url).send().await?.error_for_status()?;
-        let data: DramachiTitleDetailsResponse = resp
-            .json()
+        let data: DramachiTitleDetailsResponse = capped_json(resp)
             .await
             .map_err(|e| DramachiError::Parsing(format!("failed to parse title details: {e}")))?;
         if let Ok(mut lock) = self.title_cache.lock() {
@@ -125,8 +129,7 @@ impl DramachiClient {
         );
 
         let resp = self.client.get(&url).send().await?.error_for_status()?;
-        let data: DramachiSearchResponse = resp
-            .json()
+        let data: DramachiSearchResponse = capped_json(resp)
             .await
             .map_err(|e| DramachiError::Parsing(format!("failed to parse search response: {e}")))?;
 
@@ -389,8 +392,7 @@ impl DramachiClient {
         );
 
         let resp = self.client.get(&url).send().await?.error_for_status()?;
-        let data: DramachiEpisodeListResponse = resp
-            .json()
+        let data: DramachiEpisodeListResponse = capped_json(resp)
             .await
             .map_err(|e| DramachiError::Parsing(format!("failed to parse episode list: {e}")))?;
 
@@ -417,8 +419,8 @@ impl DramachiClient {
             encode_param(disk)
         );
 
-        let resp = self.client.get(&url).send().await?;
-        let data: DramachiFileInfoResponse = resp.json().await.map_err(|e| {
+        let resp = self.client.get(&url).send().await?.error_for_status()?;
+        let data: DramachiFileInfoResponse = capped_json(resp).await.map_err(|e| {
             DramachiError::Parsing(format!("failed to parse getFile response: {e}"))
         })?;
 
@@ -445,9 +447,14 @@ impl DramachiClient {
 
         let stream_url = format!(
             "https://{}/cdn/{}",
-            host_info.host.trim_end_matches('/'),
+            host_info.host.trim().trim_end_matches('/'),
             raw_url.trim_start_matches('/')
         );
+        if !crate::proxy::is_safe_proxy_url(&stream_url) {
+            return Err(DramachiError::Parsing(
+                "getFile returned unsafe stream host".to_string(),
+            ));
+        }
 
         Ok((stream_url, filename))
     }
@@ -475,16 +482,16 @@ impl DramachiClient {
             let mut resolved_rip = None;
             if let Some(seasons_map) = &data.seasons {
                 if season > 0 {
-                    let target_season_key = format!("Season {:02}", season);
-                    if let Some(group) = seasons_map.get(&target_season_key) {
-                        resolved_rip = group
-                            .versions
-                            .as_ref()
-                            .and_then(|v| v.first())
-                            .map(|v| v.rip.clone());
+                    resolved_rip = seasons_map
+                        .iter()
+                        .find(|(key, _)| extract_leading_season_number(key) == Some(season))
+                        .and_then(|(_, group)| group.versions.as_ref())
+                        .and_then(|v| v.first())
+                        .map(|v| v.rip.clone());
+                    if resolved_rip.is_none() {
+                        return Ok(Vec::new());
                     }
-                }
-                if resolved_rip.is_none() {
+                } else {
                     resolved_rip = seasons_map
                         .values()
                         .next()
@@ -516,13 +523,7 @@ impl DramachiClient {
                 .filter(|ep| parse_episode_number(&ep.f_title) == Some(episode))
                 .collect::<Vec<_>>();
 
-            if !exact.is_empty() {
-                exact
-            } else if episode > 0 && episode <= episodes.len() {
-                vec![&episodes[episode - 1]]
-            } else {
-                Vec::new()
-            }
+            if !exact.is_empty() { exact } else { Vec::new() }
         };
 
         let stream_futs: Vec<_> = matched_items

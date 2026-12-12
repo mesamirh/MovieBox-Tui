@@ -511,7 +511,7 @@ impl App {
         };
 
         if let Some((_tier, ref rows)) = landing_layout {
-            let card_width = crate::tui::screens::home::search_deck_width(area, &self.state, true);
+            let card_width = crate::tui::screens::home::search_deck_width(area, &self.state);
             let card_x = area.x + area.width.saturating_sub(card_width) / 2;
             let search_y = rows.rects[rows.search].y;
             let search_card_area = Rect {
@@ -1430,7 +1430,7 @@ mod tests {
         app.state.search_query.clear();
 
         let area = Rect::new(0, 0, 100, 30);
-        let card_width = crate::tui::screens::home::search_deck_width(area, &app.state, true);
+        let card_width = crate::tui::screens::home::search_deck_width(area, &app.state);
         let card_x = area.x + area.width.saturating_sub(card_width) / 2;
         let (_tier, rows) = crate::tui::screens::home::landing_split(
             area,

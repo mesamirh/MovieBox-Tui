@@ -577,12 +577,15 @@ pub fn parse_duration_seconds(d: &str) -> Option<u64> {
         if parts.len() == 2 {
             let m: u64 = parts[0].trim().parse().ok()?;
             let s: u64 = parts[1].trim().parse().ok()?;
-            return Some(m * 60 + s);
+            return m.checked_mul(60)?.checked_add(s);
         } else if parts.len() == 3 {
             let h: u64 = parts[0].trim().parse().ok()?;
             let m: u64 = parts[1].trim().parse().ok()?;
             let s: u64 = parts[2].trim().parse().ok()?;
-            return Some(h * 3600 + m * 60 + s);
+            return h
+                .checked_mul(3600)?
+                .checked_add(m.checked_mul(60)?)?
+                .checked_add(s);
         }
     }
     let mut total = 0u64;
@@ -593,19 +596,19 @@ pub fn parse_duration_seconds(d: &str) -> Option<u64> {
             current_num.push(c);
         } else if c == 'h' || c == 'H' {
             if let Ok(n) = current_num.parse::<u64>() {
-                total += n * 3600;
+                total = total.checked_add(n.checked_mul(3600)?)?;
                 found_any = true;
             }
             current_num.clear();
         } else if c == 'm' || c == 'M' {
             if let Ok(n) = current_num.parse::<u64>() {
-                total += n * 60;
+                total = total.checked_add(n.checked_mul(60)?)?;
                 found_any = true;
             }
             current_num.clear();
         } else if c == 's' || c == 'S' {
             if let Ok(n) = current_num.parse::<u64>() {
-                total += n;
+                total = total.checked_add(n)?;
                 found_any = true;
             }
             current_num.clear();
@@ -613,7 +616,7 @@ pub fn parse_duration_seconds(d: &str) -> Option<u64> {
     }
     if !current_num.is_empty() && !found_any {
         if let Ok(n) = current_num.parse::<u64>() {
-            total += n * 60;
+            total = total.checked_add(n.checked_mul(60)?)?;
             found_any = true;
         }
     }
@@ -636,6 +639,9 @@ mod tests {
         assert_eq!(parse_duration_seconds("2h 15m"), Some(8100));
         assert_eq!(parse_duration_seconds("45m"), Some(2700));
         assert_eq!(parse_duration_seconds("N/A"), None);
+        assert_eq!(parse_duration_seconds("1:30"), Some(90));
+        assert_eq!(parse_duration_seconds("18446744073709551615:60"), None);
+        assert_eq!(parse_duration_seconds("9999999999999999999h"), None);
         assert_eq!(parse_duration_seconds(""), None);
     }
 

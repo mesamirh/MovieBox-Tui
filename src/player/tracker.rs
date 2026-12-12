@@ -229,28 +229,7 @@ pub fn state_file_path(
 }
 
 fn sanitize_component(value: &str) -> String {
-    let sanitized = value
-        .chars()
-        .take(120)
-        .map(|character| {
-            if character.is_control()
-                || matches!(
-                    character,
-                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | ' '
-                )
-            {
-                '_'
-            } else {
-                character
-            }
-        })
-        .collect::<String>();
-    let trimmed = sanitized.trim_matches(['.', ' ', '_']);
-    if trimmed.is_empty() {
-        "unknown".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    crate::download::safe_file_stem(value).replace(' ', "_")
 }
 
 #[cfg(test)]

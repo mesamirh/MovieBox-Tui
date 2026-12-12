@@ -540,18 +540,24 @@ impl App {
                         .as_ref()
                         .map(|r| r.resolution_u64())
                         .filter(|&h| h > 0);
+                    let (token_gen, token_subj) = self.current_playback_token();
                     self.action_sender
                         .send(Action::StartDownload(
                             subtitle_url,
                             link,
                             headers,
                             max_height,
+                            Box::new((token_gen, token_subj)),
                         ))
                         .ok();
                 }
                 return None;
             }
-            Action::StartDownload(subtitle_url, link, headers, max_height) => {
+            Action::StartDownload(subtitle_url, link, headers, max_height, token) => {
+                let (token_gen, token_subj) = *token;
+                if !self.playback_token_current(token_gen, &token_subj) {
+                    return None;
+                }
                 self.state.is_resolving_playback = false;
                 self.start_resilient_download(subtitle_url, link, headers, max_height);
                 return None;
@@ -576,12 +582,18 @@ impl App {
                         .unwrap_or_default();
                     let season = self.state.selected_season;
                     let episode = self.state.selected_episode;
+                    let token_gen = self.state.provider_generation;
                     self.request_tasks.spawn_playback_resolve(async move {
                         if let Ok(res) = service
                             .get_ext_captions(&subject_id, &rid, &sibling_ids, season, episode)
                             .await
                         {
-                            sender.send(Action::ShowDownloadSubtitlePopup(res)).ok();
+                            sender
+                                .send(Action::ShowDownloadSubtitlePopup(
+                                    res,
+                                    Box::new((token_gen, subject_id.clone())),
+                                ))
+                                .ok();
                         } else {
                             sender.send(Action::DownloadStream(None)).ok();
                         }
@@ -1183,7 +1195,7 @@ mod tests {
 
         let dispatched = app.action_receiver.try_recv().expect("action dispatched");
         match dispatched {
-            Action::StartDownload(_, link, headers, max_height) => {
+            Action::StartDownload(_, link, headers, max_height, ..) => {
                 assert_eq!(max_height, Some(1080));
                 assert_eq!(
                     link.as_deref(),
@@ -1267,7 +1279,7 @@ mod tests {
 
         let dispatched = app.action_receiver.try_recv().expect("action dispatched");
         match dispatched {
-            Action::StartDownload(_, link, _, max_height) => {
+            Action::StartDownload(_, link, _, max_height, ..) => {
                 assert_eq!(
                     link.as_deref(),
                     Some("https://example.com/dash/123/index.mpd")
@@ -1292,7 +1304,7 @@ mod tests {
 
         let dispatched = app.action_receiver.try_recv().expect("action dispatched");
         match dispatched {
-            Action::StartDownload(_, _, _, max_height) => {
+            Action::StartDownload(_, _, _, max_height, ..) => {
                 assert_eq!(max_height, Some(720));
                 let format_spec = crate::player::ytdlp_format_selector(max_height);
                 assert_eq!(

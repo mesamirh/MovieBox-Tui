@@ -1,3 +1,19 @@
+#[derive(Debug, thiserror::Error)]
+pub enum BdixError {
+    #[error("network error: {0}")]
+    Network(#[from] reqwest::Error),
+    #[error("parse error: {0}")]
+    Parse(String),
+}
+
+pub fn build_bdix_client(user_agent: Option<&str>) -> reqwest::Client {
+    let mut builder = crate::net::http_client_builder().timeout(std::time::Duration::from_secs(5));
+    if let Some(ua) = user_agent {
+        builder = builder.user_agent(ua);
+    }
+    builder.build().unwrap_or_default()
+}
+
 pub fn detect_audio_language(text: &str) -> Option<String> {
     let lower = text.to_lowercase();
     if lower.contains("hindi") {
@@ -8,6 +24,10 @@ pub fn detect_audio_language(text: &str) -> Option<String> {
         Some("Tamil".to_string())
     } else if lower.contains("telugu") {
         Some("Telugu".to_string())
+    } else if lower.contains("malayalam") {
+        Some("Malayalam".to_string())
+    } else if lower.contains("korean") {
+        Some("Korean".to_string())
     } else if lower.contains("dual") {
         Some("Dual Audio".to_string())
     } else if lower.contains("multi") {

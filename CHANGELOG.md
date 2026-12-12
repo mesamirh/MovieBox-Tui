@@ -9,12 +9,16 @@
 - Reject non-HTTP(S) download URLs, clear queued season state on invalid links, flush `segment_written` on segment completion, and tighten `hubcloud`/`hubdrive`/`greenmotors` domain checks.
 - Abort superseded search preview requests via `RequestTaskHandles` and remove duplicate provider prefixes in 4KHDHub resolve errors.
 - Check `http(s)` URLs before player launch, sanitize header fields for `mpv`/`vlc`/`yt-dlp`, block private/loopback proxy targets and redirects, pass Windows updater paths via environment variables, and update `serde_json` and `rustix` in `Cargo.lock`.
+- Pass sidecar proxy headers over `stdin`, block `https`-to-`http` redirects and non-public DNS rebinding (while keeping `.localhost`, `.local`, `.internal`, `.lan`, and `.home`), and cap subtitle, playlist, and poster sizes.
+- Write download resume metadata atomically, stage a copy before swapping on Windows `finalize`, reset `416` partials with unknown totals, and smoke-test staged updates with `--version` before replacing the binary.
+- Clear `is_fetching_streams` on the cached-episode timer path, guard poster/TV/playback/caption updates with generation tokens, serialize async config saves, record playback start only after player spawn succeeds, and merge addon refreshes by `manifest_url`.
 
 ### Changed
 - Collapse repeated `RequestTaskHandles` methods into `task_slot_methods!`.
 - Clean up docs, merge `docs/known-issues.md` into `docs/debugging.md`, and note the `yt-dlp` requirement for IINA DASH playback.
 - Route providers through `DynProvider` and `DynReleaseProvider` adapters in `MovieBoxService`, add explicit path and config injection helpers, and group download-queue transitions on `AppState`.
 - Centralize subtitle fetching, poster decoding, and non-MovieBox release resolution, and remove dead or benchmark-only test files.
+- Fold `ReleaseProvider` into `Provider::episode_streams` and key `ANDROID_OPENERS_CACHE` / `FLATPAK_CACHE` on environment paths.
 
 ## [0.1.30] - 2026-11-18
 

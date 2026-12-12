@@ -244,7 +244,7 @@ async fn test_mouse_click_search_input_mode() {
         app.state().basic_terminal,
         app.state().favorites_landing_visible(),
     );
-    let card_w = moviebox_tui::tui::screens::home::search_deck_width(area, app.state(), true);
+    let card_w = moviebox_tui::tui::screens::home::search_deck_width(area, app.state());
     let card_x = area.x + area.width.saturating_sub(card_w) / 2;
     let search_y = landing_rows.rects[landing_rows.search].y + 1;
 
@@ -284,7 +284,7 @@ async fn test_mouse_click_favorites_item_focuses_and_selects() {
         app.state().basic_terminal,
         app.state().favorites_landing_visible(),
     );
-    let card_w = moviebox_tui::tui::screens::home::search_deck_width(area, app.state(), true);
+    let card_w = moviebox_tui::tui::screens::home::search_deck_width(area, app.state());
     let card_x = area.x + area.width.saturating_sub(card_w) / 2;
     let item_0_y = landing_rows.rects[landing_rows.favorites].y + 1;
 

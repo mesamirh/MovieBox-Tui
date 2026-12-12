@@ -35,6 +35,28 @@ impl App {
             });
         }
 
+        if !self.state.installed_addons.is_empty() {
+            let installed = self.state.installed_addons.clone();
+            let sender = self.action_sender.clone();
+            tokio::spawn(async move {
+                let client = crate::providers::addons::AddonClient::new();
+                let mut refreshed = installed.clone();
+                let mut changed = false;
+                for addon in &mut refreshed {
+                    if let Ok(manifest) = client.fetch_manifest(&addon.manifest_url).await {
+                        let before = addon.clone();
+                        addon.refresh_from_manifest(&manifest);
+                        if *addon != before {
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    sender.send(Action::AddonsRefreshed(refreshed)).ok();
+                }
+            });
+        }
+
         if !self.state.bdix_probed {
             self.action_sender.send(Action::CheckBdixNetwork).ok();
         }
@@ -50,43 +72,47 @@ impl App {
         }
         self.state.active_screen = Screen::Home;
 
-        self.state.available_players = crate::tui::player::detect();
-        if crate::player::has_graphical_display()
-            && std::env::var(crate::player::ENV_MOVIEBOX_PLAYER).is_err()
-            && self.state.default_player.as_deref().is_some_and(|p| {
+        let default_player_snapshot = self.state.default_player.clone();
+        let env_player_name = std::env::var(crate::player::ENV_MOVIEBOX_PLAYER).ok();
+        let sender = self.action_sender.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut players = crate::tui::player::detect();
+            let is_android_name = |p: &str| {
                 p.eq_ignore_ascii_case("android")
                     || p.eq_ignore_ascii_case("androidintent")
                     || p.eq_ignore_ascii_case("android-intent")
-            })
-            && self
-                .state
-                .available_players
-                .iter()
-                .any(|&p| p != crate::tui::state::PlayerKind::AndroidIntent)
-        {
-            self.state.default_player = None;
-            self.persist_config();
-        }
-        let preferred = std::env::var(crate::player::ENV_MOVIEBOX_PLAYER)
-            .ok()
-            .and_then(|value| crate::tui::state::PlayerKind::parse(&value))
-            .or_else(|| {
-                self.state
-                    .default_player
+            };
+            let clear_android_default = crate::player::has_graphical_display()
+                && env_player_name.is_none()
+                && default_player_snapshot
                     .as_deref()
-                    .filter(|p| !p.eq_ignore_ascii_case("auto"))
-                    .and_then(crate::tui::state::PlayerKind::parse)
-            });
-        if let Some(preferred) = preferred
-            && let Some(index) = self
-                .state
-                .available_players
-                .iter()
-                .position(|&k| k == preferred)
-        {
-            let kind = self.state.available_players.remove(index);
-            self.state.available_players.insert(0, kind);
-        }
+                    .is_some_and(is_android_name)
+                && players
+                    .iter()
+                    .any(|&p| p != crate::tui::state::PlayerKind::AndroidIntent);
+            let preferred = env_player_name
+                .as_deref()
+                .and_then(crate::tui::state::PlayerKind::parse)
+                .or_else(|| {
+                    if clear_android_default {
+                        None
+                    } else {
+                        default_player_snapshot
+                            .as_deref()
+                            .filter(|p| !p.eq_ignore_ascii_case("auto"))
+                            .and_then(crate::tui::state::PlayerKind::parse)
+                    }
+                });
+            if let Some(preferred) = preferred
+                && let Some(index) = players.iter().position(|&k| k == preferred)
+            {
+                let kind = players.remove(index);
+                players.insert(0, kind);
+            }
+            sender
+                .send(Action::PlayersDetected(players, clear_android_default))
+                .ok();
+        });
         let mut last_window_title = String::new();
 
         loop {
@@ -129,21 +155,21 @@ impl App {
             tokio::select! {
                 Some(action) = events.next() => {
                     if let Some(quit) = self.handle_action(action).await {
-                        return Ok(quit);
+                        self.flush_persist_config().await; return Ok(quit);
                     }
                     while let Ok(action) = events.try_recv() {
                         if let Some(quit) = self.handle_action(action).await {
-                            return Ok(quit);
+                            self.flush_persist_config().await; return Ok(quit);
                         }
                     }
                 }
                 Some(action) = self.action_receiver.recv() => {
                     if let Some(quit) = self.handle_action(action).await {
-                        return Ok(quit);
+                        self.flush_persist_config().await; return Ok(quit);
                     }
                     while let Ok(action) = self.action_receiver.try_recv() {
                         if let Some(quit) = self.handle_action(action).await {
-                            return Ok(quit);
+                            self.flush_persist_config().await; return Ok(quit);
                         }
                     }
                 }
@@ -366,6 +392,13 @@ impl App {
                         (self.state.help_scroll as i32 + delta).max(0) as usize;
                     return None;
                 }
+                if self.state.has_active_modal()
+                    && !self.state.player_picker_popup
+                    && !self.state.subtitle_popup
+                    && !self.state.is_download_subtitle_popup
+                {
+                    return None;
+                }
                 let steps = if self.state.active_screen == Screen::Home
                     && !self.state.favorites_focus
                     && !self.state.search_results.is_empty()
@@ -407,6 +440,8 @@ impl App {
             | Action::SettingsActivateRow
             | Action::SettingsResetDownloadDir
             | Action::ToggleProvider(..)
+            | Action::PlayersDetected(..)
+            | Action::AddonsRefreshed(..)
             | Action::CheckBdixNetwork
             | Action::BdixProbeResult { .. } => {
                 self.handle_system(action).await;
@@ -464,7 +499,6 @@ impl App {
             | Action::EpisodeStreamsReady(..)
             | Action::EpisodeStreamsFailed(..)
             | Action::InitStreamPool(..)
-            | Action::StreamPoolInitialized(..)
             | Action::PosterSuccess(..)
             | Action::SearchPosterLoaded(..) => {
                 self.handle_requests(action).await;
@@ -477,6 +511,7 @@ impl App {
             | Action::DispatchPlayback(..)
             | Action::MarkWatched(..)
             | Action::UpdateProgress { .. }
+            | Action::RecordPlaybackStart { .. }
             | Action::ReconcileHistory
             | Action::PlayerCrashed(..)
             | Action::PlayerExited => {

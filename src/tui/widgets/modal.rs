@@ -2,8 +2,8 @@ use ratatui::{
     Frame,
     layout::{Alignment, Rect},
     style::Style,
-    text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    text::Line,
+    widgets::{Block, Borders},
 };
 
 use crate::tui::{overlay, theme::Theme};
@@ -74,23 +74,6 @@ impl<'a> ModalFrame<'a> {
         inner
     }
 }
-pub fn render_modal_footer(
-    frame: &mut Frame,
-    area: Rect,
-    spans: Vec<Span<'static>>,
-    theme: &Theme,
-) {
-    let footer = Line::from(spans);
-    frame.render_widget(
-        Paragraph::new(footer).alignment(Alignment::Center).block(
-            Block::default()
-                .borders(Borders::TOP)
-                .border_style(theme.muted),
-        ),
-        area,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,20 +110,5 @@ mod tests {
             buffer[(popup.x + popup.width - 1, popup.y + popup.height - 1)].bg,
             ratatui::style::Color::Reset
         );
-    }
-
-    #[test]
-    fn test_render_modal_footer() {
-        let backend = TestBackend::new(80, 24);
-        let mut terminal = Terminal::new(backend).unwrap();
-        let theme = Theme::default();
-
-        terminal
-            .draw(|f| {
-                let footer_area = Rect::new(10, 15, 60, 2);
-                let spans = vec![Span::raw("Enter: Save  Esc: Cancel")];
-                render_modal_footer(f, footer_area, spans, &theme);
-            })
-            .unwrap();
     }
 }

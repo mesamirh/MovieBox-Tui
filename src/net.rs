@@ -67,50 +67,123 @@ fn build_resolver() -> TokioResolver {
     builder.build()
 }
 
+fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_multicast()
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_non_public_ip(std::net::IpAddr::V4(v4)))
+        }
+    }
+}
+
+fn name_allows_non_public(name: &str) -> bool {
+    if name.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    let lower = name.trim_end_matches('.').to_ascii_lowercase();
+    lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".home")
+}
+
+fn filter_public_addrs(name: &str, addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    if name_allows_non_public(name) {
+        return addrs;
+    }
+    addrs
+        .into_iter()
+        .filter(|a| !is_non_public_ip(a.ip()))
+        .collect()
+}
+
 impl Resolve for FallbackResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let primary = Arc::clone(&GLOBAL_RESOLVER);
         let fallback = Arc::clone(&FALLBACK_RESOLVER);
         Box::pin(async move {
-            match primary.lookup_ip(name.as_str()).await {
+            let host = name.as_str().to_string();
+            let lookup_to_addrs = |lookup: hickory_resolver::lookup_ip::LookupIp| {
+                let addrs: Vec<SocketAddr> = lookup
+                    .into_iter()
+                    .map(|address| SocketAddr::new(address, 0))
+                    .collect();
+                filter_public_addrs(&host, addrs)
+            };
+            match primary.lookup_ip(&host).await {
                 Ok(lookup) => {
-                    let addrs: Addrs = Box::new(
-                        lookup
-                            .into_iter()
-                            .map(|address| SocketAddr::new(address, 0)),
+                    let filtered = lookup_to_addrs(lookup);
+                    if !filtered.is_empty() {
+                        let addrs: Addrs = Box::new(filtered.into_iter());
+                        return Ok(addrs);
+                    }
+                    log::warn!(
+                        "primary DNS for {host} resolved only to non-public addresses; trying fallback DNS"
                     );
-                    Ok(addrs)
                 }
                 Err(primary_err) => {
                     log::debug!(
-                        "primary DNS lookup for {} failed ({primary_err}); retrying with fallback public DNS",
-                        name.as_str()
+                        "primary DNS lookup for {host} failed ({primary_err}); retrying with fallback public DNS"
                     );
-                    let lookup =
-                        fallback
-                            .lookup_ip(name.as_str())
-                            .await
-                            .map_err(|fallback_err| {
-                                log::warn!(
-                                    "fallback DNS lookup for {} also failed: {fallback_err}",
-                                    name.as_str()
-                                );
-                                primary_err
-                            })?;
-                    let addrs: Addrs = Box::new(
-                        lookup
-                            .into_iter()
-                            .map(|address| SocketAddr::new(address, 0)),
-                    );
-                    Ok(addrs)
                 }
             }
+            let lookup = fallback.lookup_ip(&host).await.map_err(
+                |fallback_err| -> Box<dyn std::error::Error + Send + Sync> {
+                    log::warn!("fallback DNS lookup for {host} also failed: {fallback_err}");
+                    Box::new(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("DNS lookup failed for {host}"),
+                    ))
+                },
+            )?;
+            let filtered = lookup_to_addrs(lookup);
+            if filtered.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("{host} resolved only to non-public addresses"),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addrs: Addrs = Box::new(filtered.into_iter());
+            Ok(addrs)
         })
     }
 }
 
 pub fn http_client_builder_base() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("too many redirects")
+            } else if !crate::proxy::is_safe_proxy_url(attempt.url().as_str())
+                || (attempt.url().scheme() == "http"
+                    && attempt
+                        .previous()
+                        .last()
+                        .is_some_and(|u| u.scheme() == "https"))
+            {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .dns_resolver(Arc::new(FallbackResolver::new()))
         .tcp_nodelay(true)
         .tcp_keepalive(Some(std::time::Duration::from_secs(45)))
@@ -121,6 +194,25 @@ pub fn http_client_builder_base() -> reqwest::ClientBuilder {
 
 pub fn http_client_builder() -> reqwest::ClientBuilder {
     http_client_builder_base().timeout(std::time::Duration::from_secs(60))
+}
+
+pub async fn read_capped(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+    use futures::StreamExt;
+    let mut out = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("response exceeds {max_bytes} byte cap"));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+pub async fn read_capped_text(resp: reqwest::Response, max_bytes: usize) -> Result<String, String> {
+    let bytes = read_capped(resp, max_bytes).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub async fn probe_url(url: &str, timeout: std::time::Duration) -> bool {
@@ -176,7 +268,26 @@ pub async fn probe_url(url: &str, timeout: std::time::Duration) -> bool {
 
 pub fn is_http_url(source: &str) -> bool {
     let trimmed = source.trim();
-    trimmed.starts_with("http://") || trimmed.starts_with("https://")
+    trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
+pub fn encode_path_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for c in segment.chars() {
+        if matches!(c, '/' | '?' | '#' | '\\' | '%' | ' ') || c.is_control() {
+            for byte in c.encode_utf8(&mut [0u8; 4]).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 pub fn open_external_url(url: &str) -> std::io::Result<()> {
@@ -265,5 +376,35 @@ mod tests {
         assert!(!is_http_url("/local/path/file.m3u"));
         assert!(!is_http_url("stremio://addon.example.com"));
         assert!(!is_http_url(""));
+    }
+
+    #[test]
+    fn test_filter_public_addrs_blocks_rebinding_but_allows_intentional_lan() {
+        let loopback = SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
+        let private = SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 5)),
+            0,
+        );
+        let public = SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(93, 184, 216, 34)),
+            0,
+        );
+        assert!(filter_public_addrs("127.0.0.1.nip.io", vec![loopback]).is_empty());
+        assert_eq!(
+            filter_public_addrs("cdn.example.com", vec![loopback, public]),
+            vec![public]
+        );
+        assert_eq!(
+            filter_public_addrs("172.16.50.7", vec![private]),
+            vec![private]
+        );
+        assert_eq!(
+            filter_public_addrs("router.local", vec![private]),
+            vec![private]
+        );
+        assert_eq!(
+            filter_public_addrs("127.0.0.1", vec![loopback]),
+            vec![loopback]
+        );
     }
 }

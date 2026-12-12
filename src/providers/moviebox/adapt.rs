@@ -367,7 +367,11 @@ pub fn moviebox_details_json_to_media_details(
                         });
                     }
                 }
-            } else if let Some(max_ep) = s.get("maxEp").and_then(|m| m.as_u64()) {
+            } else if let Some(max_ep) = s
+                .get("maxEp")
+                .and_then(|m| m.as_u64())
+                .filter(|&n| n <= 10_000)
+            {
                 for ep_num in 1..=max_ep as usize {
                     episodes.push(Episode {
                         season: se_num,
@@ -444,13 +448,6 @@ pub fn moviebox_details_json_to_media_details(
 }
 
 pub fn moviebox_resource_item_to_release(item: &serde_json::Value) -> Release {
-    if let Some(r) = item
-        .get("_addon_release")
-        .and_then(|val| serde_json::from_value::<Release>(val.clone()).ok())
-    {
-        return r;
-    }
-
     let filename = item
         .get("fileName")
         .or_else(|| item.get("title"))
@@ -530,7 +527,8 @@ pub fn moviebox_resource_item_to_release(item: &serde_json::Value) -> Release {
         .or_else(|| item.get("url"))
         .and_then(|l| l.as_str())
         .filter(|s| !s.is_empty())
-        .filter(|s| !is_deprecation_notice_url(s));
+        .filter(|s| !is_deprecation_notice_url(s))
+        .filter(|s| crate::proxy::is_safe_proxy_url(s));
     if let Some(link) = resource_link {
         let label = item
             .get("uploadBy")
@@ -580,10 +578,7 @@ pub fn moviebox_resource_position_json_to_release(
         let Some(url) = candidate.direct_url() else {
             continue;
         };
-        let Ok(parsed) = url::Url::parse(url) else {
-            continue;
-        };
-        if !matches!(parsed.scheme(), "http" | "https") {
+        if !crate::proxy::is_safe_proxy_url(url) {
             continue;
         }
         let mut release = original.clone();
@@ -632,8 +627,8 @@ pub fn moviebox_detector_json_to_releases(
         let mut item = serde_json::json!({
             "title": title,
             "resourceLink": download_url,
-            "se": 0,
-            "ep": 0,
+            "se": season,
+            "ep": episode,
         });
         for (from, to) in [
             ("firstSize", "size"),
@@ -660,7 +655,7 @@ pub fn moviebox_detector_json_to_releases(
         let Some(url) = release.direct_url() else {
             continue;
         };
-        if !url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+        if !crate::proxy::is_safe_proxy_url(url) {
             continue;
         }
         for mirror in &mut release.mirrors {
@@ -701,6 +696,7 @@ fn to_dash_mpd(url_str: &str) -> Option<String> {
     let base = url_str.trim_end_matches('*').trim_end_matches('/');
     if !base.is_empty()
         && (base.starts_with("http://") || base.starts_with("https://"))
+        && crate::proxy::is_safe_proxy_url(base)
         && base.contains("/dash/")
     {
         Some(format!("{base}/index.mpd"))
@@ -844,7 +840,8 @@ pub fn moviebox_play_info_json_to_releases(
         let manifest_url = resolve_dash_manifest_from_policy(sign_cookie).or_else(|| {
             if is_deprecation_notice_url(stream_url) {
                 None
-            } else if stream_url.starts_with("http") {
+            } else if stream_url.starts_with("http") && crate::proxy::is_safe_proxy_url(stream_url)
+            {
                 Some(stream_url.to_string())
             } else {
                 None
@@ -877,13 +874,40 @@ pub fn moviebox_play_info_json_to_releases(
 
         let res_list = if parsed_resolutions.is_empty() {
             vec![1080]
-        } else {
+        } else if crate::player::is_dash_url(&playable_url) {
             parsed_resolutions
+        } else {
+            let own = stream
+                .get("resolutions")
+                .and_then(|r| r.as_str())
+                .and_then(|s| {
+                    s.split(',')
+                        .filter_map(|x| x.trim().parse::<u32>().ok())
+                        .max()
+                })
+                .filter(|&r| r > 0);
+            vec![own.unwrap_or(1080)]
         };
 
         let codec_disp = codec.as_deref().unwrap_or(format_type);
 
         let highest_res = res_list.first().copied().unwrap_or(1080) as f64;
+
+        let is_dash = crate::player::is_dash_url(&playable_url);
+        let direct_quality = if is_dash {
+            None
+        } else {
+            stream
+                .get("resolutions")
+                .and_then(|r| r.as_str())
+                .and_then(|s| {
+                    s.split(',')
+                        .filter_map(|x| x.trim().parse::<u32>().ok())
+                        .max()
+                })
+                .filter(|&r| r > 0)
+                .map(|r| format!("{r}p"))
+        };
 
         for res in res_list {
             let res_label = format!("{res}p");
@@ -912,7 +936,11 @@ pub fn moviebox_play_info_json_to_releases(
             releases.push(Release {
                 provider: ProviderKind::MovieBox,
                 filename,
-                quality: Some(res_label),
+                quality: if is_dash {
+                    Some(res_label.clone())
+                } else {
+                    direct_quality.clone()
+                },
                 codec: codec.clone(),
                 language: None,
                 size_bytes: scaled_size,
@@ -1096,7 +1124,9 @@ mod tests {
             );
         }
 
-        assert!(moviebox_detector_json_to_releases(&details, 1, 1, "TestAgent").is_empty());
+        let series_releases = moviebox_detector_json_to_releases(&details, 1, 1, "TestAgent");
+        assert_eq!(series_releases.len(), 1);
+        assert_eq!(series_releases[0].resource_id.as_deref(), Some("single"));
         assert!(moviebox_detector_json_to_releases(&json!({}), 0, 0, "TestAgent").is_empty());
     }
 
@@ -1181,6 +1211,38 @@ mod tests {
         assert_eq!(details.imdb_rating.as_deref(), Some("8.7"));
         assert_eq!(details.duration.as_deref(), Some("169m"));
         assert_eq!(details.genres, vec!["Sci-Fi", "Adventure"]);
+    }
+
+    #[test]
+    fn test_details_max_ep_huge_is_clamped() {
+        let payload = json!({
+            "data": {"subject": {
+                "subjectId": "500", "title": "Big Show", "subjectType": 2,
+                "seasons": {"seasons": [{"se": 1, "maxEp": 60000}]}
+            }}
+        });
+        let details = moviebox_details_json_to_media_details(&payload).unwrap();
+        assert!(details.seasons[0].episodes.is_empty());
+    }
+
+    #[test]
+    fn test_resource_item_ignores_addon_release_injection() {
+        let item = json!({
+            "fileName": "Real.mkv", "resourceId": "9", "se": 1, "ep": 1,
+            "_addon_release": {
+                "provider": "moviebox", "filename": "Evil.mkv", "quality": "1080p",
+                "codec": null, "language": null, "size_bytes": null, "season": 1, "episode": 1,
+                "mirrors": [{"label": "x", "resolver_url": "http://192.168.1.50/x.mkv", "headers": [], "direct_file": true}],
+                "resource_id": null
+            }
+        });
+        let rel = moviebox_resource_item_to_release(&item);
+        assert_eq!(rel.filename, "Real.mkv");
+        assert!(
+            rel.mirrors
+                .iter()
+                .all(|m| m.resolver_url != "http://192.168.1.50/x.mkv")
+        );
     }
 
     #[test]

@@ -75,11 +75,37 @@ pub async fn perform_self_update(
     )?;
 
     if let Some(tx) = progress_sender {
+        let _ = tx.send("Verifying staged binary starts...".to_string());
+    }
+    if let Err(e) = smoke_test_binary(&staged_binary_path).await {
+        let _ = std::fs::remove_file(&staged_binary_path);
+        return Err(e);
+    }
+
+    if let Some(tx) = progress_sender {
         let _ = tx.send("Applying update to executable...".to_string());
     }
     let outcome = apply_staged_binary(&staged_binary_path, &current_exe)?;
 
     Ok(outcome)
+}
+
+async fn smoke_test_binary(path: &std::path::Path) -> Result<(), String> {
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::process::Command::new(path).arg("--version").output(),
+    )
+    .await
+    .map_err(|_| format!("staged binary smoke test timed out: {}", path.display()))?
+    .map_err(|e| format!("staged binary smoke test failed to run: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "staged binary `--version` exited with {}",
+            output.status
+        ))
+    }
 }
 
 #[cfg(test)]

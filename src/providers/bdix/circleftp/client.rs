@@ -1,5 +1,4 @@
 use std::time::Duration;
-use thiserror::Error;
 
 use crate::providers::models::{
     CatalogItem, Episode, MediaDetails, MediaType, ProviderKind, ProviderMediaId, Release, Season,
@@ -8,13 +7,7 @@ use crate::providers::models::{
 
 use super::parser::{CircleFtpSearchResponse, circleftp_search_to_catalog};
 
-#[derive(Debug, Error)]
-pub enum CircleFtpError {
-    #[error("network error: {0}")]
-    Network(#[from] reqwest::Error),
-    #[error("parse error: {0}")]
-    Parse(String),
-}
+pub type CircleFtpError = crate::providers::bdix::common::BdixError;
 
 type PostCache =
     std::sync::Arc<std::sync::Mutex<Option<(String, std::time::Instant, serde_json::Value)>>>;
@@ -56,7 +49,10 @@ impl CircleFtpClient {
         }
         let url = format!("{}/posts/{}", self.base_url, id);
         let resp = self.client.get(&url).send().await?.error_for_status()?;
-        let json: serde_json::Value = resp.json().await?;
+        let json: serde_json::Value = crate::net::read_capped(resp, 8 * 1024 * 1024)
+            .await
+            .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+            .map_err(CircleFtpError::Parse)?;
         if let Ok(mut lock) = self.post_cache.lock() {
             *lock = Some((id.to_string(), std::time::Instant::now(), json.clone()));
         }
@@ -72,7 +68,10 @@ impl CircleFtpClient {
 
         let resp = self.client.get(url).send().await?.error_for_status()?;
 
-        let search_resp: CircleFtpSearchResponse = resp.json().await?;
+        let search_resp: CircleFtpSearchResponse = crate::net::read_capped(resp, 8 * 1024 * 1024)
+            .await
+            .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+            .map_err(CircleFtpError::Parse)?;
         Ok(circleftp_search_to_catalog(&search_resp))
     }
 
@@ -86,11 +85,12 @@ impl CircleFtpClient {
             .unwrap_or("Unknown")
             .to_string();
         let r#type = json.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        let media_type = if r#type == "series" {
-            MediaType::Series
-        } else {
-            MediaType::Movie
-        };
+        let media_type =
+            if r#type.eq_ignore_ascii_case("series") || r#type.eq_ignore_ascii_case("tv") {
+                MediaType::Series
+            } else {
+                MediaType::Movie
+            };
         let year = json.get("year").and_then(|v| {
             if v.is_number() {
                 Some(v.to_string())
@@ -103,7 +103,13 @@ impl CircleFtpClient {
             .get("image")
             .or(json.get("imageSm"))
             .and_then(|v| v.as_str())
-            .map(|s| format!("{UPLOADS_URL}{}", s));
+            .map(|s| {
+                if crate::net::is_http_url(s) {
+                    s.to_string()
+                } else {
+                    format!("{UPLOADS_URL}{}", s.trim_start_matches('/'))
+                }
+            });
 
         let mut seasons = Vec::new();
         if media_type == MediaType::Series {
@@ -154,21 +160,7 @@ impl CircleFtpClient {
 
         let t_lower = title_full.to_lowercase();
 
-        let audios = [
-            ("hindi", "Hindi"),
-            ("bengali", "Bengali"),
-            ("bangla", "Bengali"),
-            ("english", "English"),
-            ("tamil", "Tamil"),
-            ("telugu", "Telugu"),
-            ("malayalam", "Malayalam"),
-            ("korean", "Korean"),
-            ("dual audio", "Dual Audio"),
-            ("multi audio", "Multi Audio"),
-        ]
-        .iter()
-        .find(|(k, _)| t_lower.contains(k))
-        .map(|(_, v)| v.to_string());
+        let audios = crate::providers::bdix::common::detect_audio_language(title_full);
 
         let prints = [
             ("cam", "CAM"),
@@ -212,6 +204,14 @@ impl CircleFtpClient {
     }
 
     async fn fetch_size(&self, link: &str) -> Option<u64> {
+        if reqwest::Url::parse(link)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_string()))
+            .as_deref()
+            != Some("new.circleftp.net")
+        {
+            return None;
+        }
         tokio::time::timeout(Duration::from_millis(1200), self.client.head(link).send())
             .await
             .ok()?
@@ -243,23 +243,17 @@ impl CircleFtpClient {
         let codec = crate::providers::bdix::common::detect_codec(title_str);
         let language = crate::providers::bdix::common::detect_audio_language(title_str);
 
-        if r#type == "series" {
+        if r#type.eq_ignore_ascii_case("series") || r#type.eq_ignore_ascii_case("tv") {
             if let (Some(target_s), Some(target_e)) = (season, episode) {
                 if let Some(content) = json.get("content").and_then(|v| v.as_array()) {
                     if let Some(s_val) = content.get(target_s.saturating_sub(1)) {
                         if let Some(ep_arr) = s_val.get("episodes").and_then(|v| v.as_array()) {
                             if let Some(e_val) = ep_arr.get(target_e.saturating_sub(1)) {
-                                if let Some(link) = e_val.get("link").and_then(|v| v.as_str()) {
-                                    let filename = link
-                                        .split('/')
-                                        .next_back()
-                                        .unwrap_or("Video File")
-                                        .replace("%20", " ")
-                                        .replace("%28", "(")
-                                        .replace("%29", ")")
-                                        .replace("%5B", "[")
-                                        .replace("%5D", "]");
-                                    let size_bytes = self.fetch_size(link).await;
+                                if let Some(link) = e_val.get("link").and_then(|v| v.as_str())
+                                    && let Some(resolved) = resolve_link(link)
+                                {
+                                    let filename = decode_link_segment(&resolved);
+                                    let size_bytes = self.fetch_size(&resolved).await;
 
                                     releases.push(Release {
                                         provider: ProviderKind::BdixCircleFtp,
@@ -272,7 +266,7 @@ impl CircleFtpClient {
                                         episode: Some(target_e),
                                         mirrors: vec![SourceMirror {
                                             label: "CircleFTP".to_string(),
-                                            resolver_url: link.to_string(),
+                                            resolver_url: resolved,
                                             headers: Vec::new(),
                                             direct_file: true,
                                         }],
@@ -285,17 +279,11 @@ impl CircleFtpClient {
                 }
             }
         } else {
-            if let Some(content) = json.get("content").and_then(|v| v.as_str()) {
-                let filename = content
-                    .split('/')
-                    .next_back()
-                    .unwrap_or("Video File")
-                    .replace("%20", " ")
-                    .replace("%28", "(")
-                    .replace("%29", ")")
-                    .replace("%5B", "[")
-                    .replace("%5D", "]");
-                let size_bytes = self.fetch_size(content).await;
+            if let Some(content) = json.get("content").and_then(|v| v.as_str())
+                && let Some(resolved) = resolve_link(content)
+            {
+                let filename = decode_link_segment(&resolved);
+                let size_bytes = self.fetch_size(&resolved).await;
 
                 releases.push(Release {
                     provider: ProviderKind::BdixCircleFtp,
@@ -308,7 +296,7 @@ impl CircleFtpClient {
                     episode: None,
                     mirrors: vec![SourceMirror {
                         label: "CircleFTP".to_string(),
-                        resolver_url: content.to_string(),
+                        resolver_url: resolved,
                         headers: Vec::new(),
                         direct_file: true,
                     }],
@@ -321,9 +309,31 @@ impl CircleFtpClient {
     }
 }
 
+fn resolve_link(link: &str) -> Option<String> {
+    let trimmed = link.trim();
+    if crate::net::is_http_url(trimmed) {
+        let parsed = reqwest::Url::parse(trimmed).ok()?;
+        if parsed.host_str() == Some("new.circleftp.net") {
+            return Some(trimmed.to_string());
+        }
+        return None;
+    }
+    let base = reqwest::Url::parse(BASE_URL).ok()?;
+    let joined = base.join(trimmed).ok()?;
+    if joined.host_str() == Some("new.circleftp.net") {
+        Some(joined.to_string())
+    } else {
+        None
+    }
+}
+
+fn decode_link_segment(link: &str) -> String {
+    let segment = link.split('/').next_back().unwrap_or("Video File");
+    percent_encoding::percent_decode_str(segment)
+        .decode_utf8_lossy()
+        .into_owned()
+}
+
 fn build_client() -> reqwest::Client {
-    crate::net::http_client_builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap_or_default()
+    crate::providers::bdix::common::build_bdix_client(None)
 }

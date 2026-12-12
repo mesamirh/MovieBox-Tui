@@ -1,4 +1,4 @@
-use moviebox_tui::providers::ReleaseProvider;
+use moviebox_tui::providers::Provider;
 use moviebox_tui::providers::moviebox::client::MovieBoxClient;
 
 #[tokio::test]

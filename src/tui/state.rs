@@ -177,6 +177,8 @@ pub struct AppState {
         lru::LruCache<String, ((u16, u16), ratatui_image::protocol::Protocol)>,
     pub poster_fetch_semaphore: std::sync::Arc<tokio::sync::Semaphore>,
     pub in_flight_posters: std::collections::HashSet<String>,
+    pub poster_generations: std::collections::HashMap<String, u64>,
+    pub poster_fetch_seq: u64,
     pub search_list_state: TableState,
 
     pub selected_details: Option<MediaDetails>,
@@ -311,6 +313,7 @@ pub struct AppState {
     pub tv_config_popup: bool,
     pub tv_channels: Vec<crate::providers::tv::Channel>,
     pub tv_playlists: Vec<String>,
+    pub tv_generation: u64,
     pub tv_manager_selected: usize,
     pub tv_input_active: bool,
     pub tv_input_buffer: crate::tui::text::TextInputBuffer,
@@ -355,6 +358,8 @@ impl Default for AppState {
             search_poster_protocols: lru::LruCache::new(cache_capacity(128)),
             poster_fetch_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             in_flight_posters: std::collections::HashSet::new(),
+            poster_generations: std::collections::HashMap::new(),
+            poster_fetch_seq: 0,
             search_list_state: TableState::default(),
             basic_terminal: crate::tui::terminal::uses_basic_ui(),
             selected_details: None,
@@ -482,6 +487,7 @@ impl Default for AppState {
             tv_config_popup: false,
             tv_channels: Vec::new(),
             tv_playlists: Vec::new(),
+            tv_generation: 0,
             tv_manager_selected: 0,
             tv_input_active: false,
             tv_input_buffer: crate::tui::text::TextInputBuffer::new(),
@@ -821,6 +827,7 @@ impl AppState {
     }
 
     pub fn clear_search_state(&mut self) {
+        self.active_search_request += 1;
         self.search_query.clear();
         self.search_results.clear();
         self.search_error = None;
@@ -959,14 +966,6 @@ impl AppState {
         }
     }
 
-    pub fn loading_dots(&self) -> &'static str {
-        match (self.tick_count / 4) % 4 {
-            0 => "",
-            1 => ".",
-            2 => "..",
-            _ => "...",
-        }
-    }
     pub fn settings_next_category(&mut self) {
         self.settings_category = self.settings_category.next();
         self.settings_selected_row = 0;
@@ -1094,6 +1093,7 @@ impl AppState {
         self.search_poster_protocols.clear();
         self.failed_posters.clear();
         self.in_flight_posters.clear();
+        self.poster_generations.clear();
     }
 
     pub fn clear_poster_protocols(&mut self) {

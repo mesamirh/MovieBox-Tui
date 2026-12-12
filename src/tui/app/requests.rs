@@ -292,6 +292,10 @@ impl App {
                 if request_id != self.state.active_search_request {
                     return None;
                 }
+                if query.is_empty() && self.state.active_addon_catalog.is_none() {
+                    self.state.is_loading = false;
+                    return None;
+                }
                 if !self.context_is_current(context) || query != self.state.search_query.trim() {
                     if self.state.search_query.trim().is_empty() {
                         self.state.is_loading = false;
@@ -328,8 +332,9 @@ impl App {
                     };
                     let release_year = item.year.clone().unwrap_or_default();
                     let cover_url = item.poster_url.clone();
-                    if let Some(existing) =
-                        self.state.search_results.iter_mut().find(|r| r.id == id)
+                    if page > 1
+                        && let Some(existing) =
+                            self.state.search_results.iter_mut().find(|r| r.id == id)
                     {
                         if existing.title.is_empty() {
                             existing.title = clean_title.to_string();
@@ -346,12 +351,14 @@ impl App {
                         || raw_lower.contains("[telugu]")
                         || raw_lower.contains("[english]");
 
-                    if is_dub
-                        && (self
+                    let dub_conflict_old = page > 1
+                        && self
                             .state
                             .search_results
                             .iter()
-                            .any(|r| r.title == clean_title && r.stype == stype)
+                            .any(|r| r.title == clean_title && r.stype == stype);
+                    if is_dub
+                        && (dub_conflict_old
                             || new_results
                                 .iter()
                                 .any(|r: &SearchResult| r.title == clean_title && r.stype == stype))
@@ -359,11 +366,19 @@ impl App {
                         continue;
                     }
 
-                    if self.state.search_results.iter().any(|r| {
-                        r.title == clean_title && r.release_year == release_year && r.stype == stype
-                    }) || new_results.iter().any(|r: &SearchResult| {
-                        r.title == clean_title && r.release_year == release_year && r.stype == stype
-                    }) {
+                    let title_conflict_old = page > 1
+                        && self.state.search_results.iter().any(|r| {
+                            r.title == clean_title
+                                && r.release_year == release_year
+                                && r.stype == stype
+                        });
+                    if title_conflict_old
+                        || new_results.iter().any(|r: &SearchResult| {
+                            r.title == clean_title
+                                && r.release_year == release_year
+                                && r.stype == stype
+                        })
+                    {
                         continue;
                     }
 
@@ -615,7 +630,7 @@ impl App {
                                         .fetch_and_decode_cached_poster("iptv", &id2, &cover_url)
                                         .await
                                     {
-                                        tx.send(Action::SearchPosterLoaded(id2, Some(img))).ok();
+                                        tx.send(Action::SearchPosterLoaded(id2, Some(img), 0)).ok();
                                     }
                                 });
                             }
@@ -777,14 +792,19 @@ impl App {
                 }
             }
 
-            Action::SearchPosterLoaded(id, img_opt) => {
-                self.state.in_flight_posters.remove(&id);
+            Action::SearchPosterLoaded(id, img_opt, generation) => {
+                let is_current =
+                    generation == 0 || self.state.poster_generations.get(&id) == Some(&generation);
+                if is_current {
+                    self.state.in_flight_posters.remove(&id);
+                    self.state.poster_generations.remove(&id);
+                }
                 if let Some(img) = img_opt {
                     self.state
                         .image_cache
                         .put(id.clone(), std::sync::Arc::clone(&img));
                     self.state.search_posters.put(id, img);
-                } else {
+                } else if is_current {
                     self.state.failed_posters.put(id, std::time::Instant::now());
                 }
             }
@@ -967,18 +987,36 @@ impl App {
                 }) {
                     default_season = history.season;
                     if history.completed {
-                        let current_season_eps = self
+                        let current_idx = self
                             .state
                             .available_seasons
                             .iter()
-                            .find(|s| s.number == history.season)
-                            .map(|s| s.episodes.len())
+                            .position(|s| s.number == history.season);
+                        let last_ep_num = current_idx
+                            .and_then(|idx| self.state.available_episode_numbers.get(idx))
+                            .and_then(|eps| eps.iter().max().copied())
                             .unwrap_or(0);
-                        if current_season_eps > 0 && history.episode >= current_season_eps {
-                            default_season = history.season.saturating_add(1);
-                            default_episode = 1;
+                        let next_season_exists = self
+                            .state
+                            .available_seasons
+                            .iter()
+                            .any(|s| s.number == history.season.saturating_add(1));
+                        if last_ep_num > 0 && history.episode >= last_ep_num {
+                            if next_season_exists {
+                                default_season = history.season.saturating_add(1);
+                                default_episode = 1;
+                            } else {
+                                default_episode = last_ep_num;
+                            }
                         } else {
                             default_episode = history.episode.saturating_add(1);
+                            if last_ep_num > 0
+                                && let Some(idx) = current_idx
+                                && let Some(eps) = self.state.available_episode_numbers.get(idx)
+                                && !eps.contains(&default_episode)
+                            {
+                                default_episode = last_ep_num;
+                            }
                         }
                     } else {
                         default_episode = history.episode;
@@ -1151,18 +1189,11 @@ impl App {
                 self.state.is_fetching_streams = true;
                 self.state.has_streams_settled = false;
                 self.state.stream_error = None;
-                self.request_tasks.cancel_stream_pool_init();
-                self.action_sender
-                    .send(Action::StreamPoolInitialized(subject_id, Vec::new()))
-                    .ok();
-            }
-
-            Action::StreamPoolInitialized(subject_id, resolutions) => {
                 if Some(&subject_id) != self.state.active_subject_id.as_ref() {
                     return None;
                 }
                 let pool = crate::tui::state::SubjectStreamPool {
-                    available_resolutions: resolutions,
+                    available_resolutions: Vec::new(),
                     ..Default::default()
                 };
                 self.state.stream_pool.insert(subject_id.clone(), pool);
@@ -1663,6 +1694,7 @@ impl App {
                                 .unwrap_or_default();
                             let season = self.state.selected_season;
                             let episode = self.state.selected_episode;
+                            let token_gen = self.state.provider_generation;
 
                             self.request_tasks.spawn_playback_resolve(async move {
                                 if let Ok(res) = service
@@ -1676,7 +1708,12 @@ impl App {
                                     .await
                                 {
                                     if pref.is_none() {
-                                        sender.send(Action::ShowDownloadSubtitlePopup(res)).ok();
+                                        sender
+                                            .send(Action::ShowDownloadSubtitlePopup(
+                                                res,
+                                                Box::new((token_gen, subject_id.clone())),
+                                            ))
+                                            .ok();
                                     } else if let Some(pref_lang) = pref.flatten() {
                                         let sub_url = res
                                             .into_iter()

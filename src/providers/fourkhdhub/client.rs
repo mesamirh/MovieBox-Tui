@@ -18,42 +18,6 @@ pub enum FourKHdHubError {
     #[error("no playable mirrors: {0}")]
     NoPlayableMirror(String),
 }
-impl FourKHdHubError {
-    pub fn user_message(&self) -> &'static str {
-        match self {
-            Self::Network(err) => {
-                if err.is_timeout() {
-                    "4KHDHub timed out."
-                } else if let Some(status) = err.status() {
-                    match status.as_u16() {
-                        403 => "4KHDHub blocked (HTTP 403).",
-                        404 => "4KHDHub page not found (HTTP 404).",
-                        429 => "4KHDHub rate limited (HTTP 429).",
-                        500..=599 => "4KHDHub server error.",
-                        _ => "Cannot reach 4KHDHub.",
-                    }
-                } else {
-                    "Cannot reach 4KHDHub."
-                }
-            }
-            Self::InvalidUrl(_) => "Invalid 4KHDHub URL.",
-            Self::Parse(_) => "4KHDHub parse error.",
-            Self::NoPlayableMirror(reason) => {
-                let lower = reason.to_ascii_lowercase();
-                if lower.contains("timed out") || lower.contains("timeout") {
-                    "4KHDHub mirror probe timed out."
-                } else if lower.contains("quota") {
-                    "4KHDHub mirror quota exceeded."
-                } else if lower.contains("expired") {
-                    "4KHDHub mirror link expired."
-                } else {
-                    "No working 4KHDHub mirrors found."
-                }
-            }
-        }
-    }
-}
-
 type PageCache = std::sync::Arc<std::sync::Mutex<Option<(String, std::time::Instant, String)>>>;
 
 #[derive(Clone)]
@@ -81,17 +45,6 @@ impl FourKHdHubClient {
             base_url,
             page_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
         })
-    }
-
-    pub async fn health_check(&self) -> Result<(), FourKHdHubError> {
-        let response = self.client.get(self.base_url.clone()).send().await?;
-        if !response.status().is_success() {
-            return Err(FourKHdHubError::Parse(format!(
-                "health check returned {}",
-                response.status()
-            )));
-        }
-        Ok(())
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<CatalogItem>, FourKHdHubError> {
@@ -396,7 +349,9 @@ impl FourKHdHubClient {
 
     async fn fetch_text(&self, url: Url) -> Result<String, FourKHdHubError> {
         let response = self.client.get(url).send().await?.error_for_status()?;
-        Ok(response.text().await?)
+        crate::net::read_capped_text(response, 8 * 1024 * 1024)
+            .await
+            .map_err(FourKHdHubError::Parse)
     }
 
     fn provider_url(&self, id: &str) -> Result<Url, FourKHdHubError> {
@@ -416,7 +371,21 @@ fn build_client() -> reqwest::Client {
         .timeout(std::time::Duration::from_secs(20))
         .connect_timeout(std::time::Duration::from_secs(5))
         .user_agent(BROWSER_UA)
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.error("too many redirects")
+            } else if !crate::proxy::is_safe_proxy_url(attempt.url().as_str())
+                || (attempt.url().scheme() == "http"
+                    && attempt
+                        .previous()
+                        .last()
+                        .is_some_and(|u| u.scheme() == "https"))
+            {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .unwrap_or_default()
 }

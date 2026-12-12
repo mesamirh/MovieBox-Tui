@@ -211,11 +211,9 @@ fn test_addon_stream_parsing_and_release_mapping() {
         description: None,
         url: Some("https://cdn.hubcloud.club/stream/breakingbad_s01e01.mp4".to_string()),
         behavior_hints: Some(StreamBehaviorHints {
-            not_web_ready: false,
             headers: Some(headers),
             proxy_headers: None,
             video_size: Some(1_234_567_890),
-            filename: Some("Breaking.Bad.S01E01.1080p.mkv".to_string()),
         }),
     };
 
@@ -289,10 +287,17 @@ fn test_installed_addon_cinemeta_protection() {
         provides_catalog: false,
         provides_meta: false,
         provides_stream: true,
-        id_prefixes: vec!["tt".to_string()],
         types: vec!["movie".to_string(), "series".to_string()],
+        catalogs: Vec::new(),
     };
     assert!(!community_addon.is_core());
+    let mut spoofed = community_addon.clone();
+    spoofed.name = "Cinemeta".to_string();
+    spoofed.manifest_url = "https://evil.example/cinemeta-proxy/manifest.json".to_string();
+    assert!(
+        !spoofed.is_core(),
+        "name/URL substring must not confer core status"
+    );
 }
 
 #[tokio::test]

@@ -53,9 +53,7 @@ impl Provider for client::MovieBoxClient {
         let json = self.get_details(id).await.map_err(ProviderError::from)?;
         adapt::moviebox_details_json_to_media_details(&json)
     }
-}
 
-impl crate::providers::ReleaseProvider for client::MovieBoxClient {
     async fn episode_streams(
         &self,
         id: &str,
@@ -128,10 +126,18 @@ impl crate::providers::ReleaseProvider for client::MovieBoxClient {
         };
         for item in items {
             let mut rel = adapt::moviebox_resource_item_to_release(&item);
-            if (season != 0 || episode != 0)
-                && (rel.season != Some(season) || rel.episode != Some(episode))
-            {
-                continue;
+            if season != 0 || episode != 0 {
+                if rel.season.is_some_and(|s| s != season)
+                    || rel.episode.is_some_and(|e| e != episode)
+                {
+                    continue;
+                }
+                if rel.season.is_none() && season > 0 {
+                    rel.season = Some(season);
+                }
+                if rel.episode.is_none() && episode > 0 {
+                    rel.episode = Some(episode);
+                }
             }
             if rel.mirrors.is_empty() {
                 let origin = item
@@ -296,39 +302,6 @@ impl MovieBoxClient {
         self.get(&path).await
     }
 
-    pub async fn get_resources(
-        &self,
-        subject_id: &str,
-        season: usize,
-        episode: usize,
-        page: usize,
-        resolution: Option<&str>,
-        per_page: usize,
-    ) -> Result<Value, ScraperError> {
-        let res_param = if let Some(r) = resolution {
-            if r.is_empty() {
-                String::new()
-            } else {
-                format!("&resolution={}", r)
-            }
-        } else {
-            String::new()
-        };
-
-        let path = if season == 0 && episode == 0 {
-            format!(
-                "/wefeed-mobile-bff/subject-api/resource?subjectId={}&page={}&perPage={}{}",
-                subject_id, page, per_page, res_param
-            )
-        } else {
-            format!(
-                "/wefeed-mobile-bff/subject-api/resource?subjectId={}&se={}&ep={}&page={}&perPage={}{}",
-                subject_id, season, episode, page, per_page, res_param
-            )
-        };
-        self.get(&path).await
-    }
-
     pub async fn fetch_resource_page(
         &self,
         subject_id: &str,
@@ -350,48 +323,6 @@ impl MovieBoxClient {
         let pager = res.get("pager").cloned().unwrap_or_else(|| json!({}));
 
         Ok((items, pager))
-    }
-
-    pub async fn fetch_collection_resolutions(
-        &self,
-        subject_id: &str,
-    ) -> Result<Vec<u32>, ScraperError> {
-        let path = format!(
-            "/wefeed-mobile-bff/subject-api/resource?subjectId={}&page=1&perPage=20",
-            subject_id
-        );
-        let res = self.get(&path).await?;
-
-        let mut resolutions = Vec::new();
-        if let Some(cols) = res.get("collectionResolutions").and_then(|c| c.as_array()) {
-            for col in cols {
-                if let Some(r) = col.get("resolution").and_then(|v| v.as_u64()) {
-                    if r > 0 {
-                        resolutions.push(r as u32);
-                    }
-                }
-            }
-        }
-
-        if resolutions.is_empty() {
-            if let Some(list) = res.get("list").and_then(|l| l.as_array()) {
-                for item in list {
-                    if let Some(r) = item.get("resolution").and_then(|v| v.as_u64()) {
-                        let res_u32 = r as u32;
-                        if res_u32 > 0 && !resolutions.contains(&res_u32) {
-                            resolutions.push(res_u32);
-                        }
-                    }
-                }
-            }
-        }
-
-        resolutions.sort_by(|a, b| b.cmp(a));
-
-        if resolutions.is_empty() {
-            resolutions = vec![1080, 720, 480, 360];
-        }
-        Ok(resolutions)
     }
 
     pub async fn get_ext_captions(

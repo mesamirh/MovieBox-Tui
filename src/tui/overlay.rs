@@ -747,10 +747,13 @@ pub struct UpdateModalLayout {
 }
 
 pub fn update_modal_layout(area: Rect, notes: &str) -> UpdateModalLayout {
-    let has_managed_notice = std::env::current_exe()
-        .ok()
-        .map(|p| crate::updater::apply::detect_environment(&p).has_managed_notice())
-        .unwrap_or(false);
+    static MANAGED_NOTICE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let has_managed_notice = *MANAGED_NOTICE.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .map(|p| crate::updater::apply::detect_environment(&p).has_managed_notice())
+            .unwrap_or(false)
+    });
     update_modal_layout_with_env(area, notes, has_managed_notice)
 }
 

@@ -205,8 +205,8 @@ mod tests {
                 provides_catalog: false,
                 provides_meta: false,
                 provides_stream: true,
-                id_prefixes: vec![],
                 types: vec!["movie".to_string()],
+                catalogs: Vec::new(),
             },
             InstalledAddon {
                 manifest_url: format!("http://{addr2}/manifest.json"),
@@ -217,8 +217,8 @@ mod tests {
                 provides_catalog: false,
                 provides_meta: false,
                 provides_stream: true,
-                id_prefixes: vec![],
                 types: vec!["movie".to_string()],
+                catalogs: Vec::new(),
             },
         ];
 

@@ -326,9 +326,12 @@ impl MovieBoxClient {
             return Err(ScraperError::ApiStatus(status.as_u16()));
         }
 
-        let raw_text = match resp.text().await {
+        let raw_text = match crate::net::read_capped_text(resp, 16 * 1024 * 1024).await {
             Ok(t) => t,
-            Err(e) => return Err(ScraperError::Reqwest(e)),
+            Err(e) => {
+                log::warn!("moviebox response read failed: {e}");
+                return Err(ScraperError::HostsExhausted);
+            }
         };
 
         let body_val: Value =

@@ -3,17 +3,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::models::BrowseMetrics;
+use crate::providers::DynProvider;
 use crate::providers::bdix::circleftp::CircleFtpClient;
 use crate::providers::bdix::dhakaflix::client::DhakaFlixClient;
 use crate::providers::fourkhdhub::FourKHdHubClient;
 use crate::providers::models::{CatalogItem, MediaDetails, ProviderError, ProviderKind};
 use crate::providers::moviebox::client::MovieBoxClient;
-use crate::providers::{DynProvider, DynReleaseProvider};
 
 #[derive(Clone)]
 pub struct MovieBoxService {
     providers: HashMap<ProviderKind, Arc<dyn DynProvider>>,
-    release_providers: HashMap<ProviderKind, Arc<dyn DynReleaseProvider>>,
     moviebox_client: MovieBoxClient,
     fourk_client: Option<FourKHdHubClient>,
     addon_client: crate::providers::addons::AddonClient,
@@ -41,36 +40,28 @@ impl MovieBoxService {
         let dramachi_client = crate::providers::dramachi::DramachiClient::new();
 
         let mut providers: HashMap<ProviderKind, Arc<dyn DynProvider>> = HashMap::new();
-        let mut release_providers: HashMap<ProviderKind, Arc<dyn DynReleaseProvider>> =
-            HashMap::new();
 
         let mb_arc = Arc::new(moviebox_client.clone());
-        providers.insert(ProviderKind::MovieBox, mb_arc.clone());
-        release_providers.insert(ProviderKind::MovieBox, mb_arc);
+        providers.insert(ProviderKind::MovieBox, mb_arc);
 
         if let Some(ref fourk) = fourk_client {
             let fourk_arc = Arc::new(fourk.clone());
-            providers.insert(ProviderKind::FourKHdHub, fourk_arc.clone());
-            release_providers.insert(ProviderKind::FourKHdHub, fourk_arc);
+            providers.insert(ProviderKind::FourKHdHub, fourk_arc);
         }
 
         let cf_arc = Arc::new(circleftp_client);
-        providers.insert(ProviderKind::BdixCircleFtp, cf_arc.clone());
-        release_providers.insert(ProviderKind::BdixCircleFtp, cf_arc);
+        providers.insert(ProviderKind::BdixCircleFtp, cf_arc);
 
         let df_arc = Arc::new(dhakaflix_client);
-        providers.insert(ProviderKind::BdixDhakaFlix, df_arc.clone());
-        release_providers.insert(ProviderKind::BdixDhakaFlix, df_arc);
+        providers.insert(ProviderKind::BdixDhakaFlix, df_arc);
 
         providers.insert(ProviderKind::Addons, Arc::new(addon_client.clone()));
 
         let dramachi_arc = Arc::new(dramachi_client);
-        providers.insert(ProviderKind::Dramachi, dramachi_arc.clone());
-        release_providers.insert(ProviderKind::Dramachi, dramachi_arc);
+        providers.insert(ProviderKind::Dramachi, dramachi_arc);
 
         Self {
             providers,
-            release_providers,
             moviebox_client,
             fourk_client,
             addon_client,
@@ -80,15 +71,6 @@ impl MovieBoxService {
 
     pub fn with_provider(mut self, provider: Arc<dyn DynProvider>) -> Self {
         self.providers.insert(provider.id(), provider);
-        self
-    }
-
-    pub fn with_release_provider(
-        mut self,
-        kind: ProviderKind,
-        provider: Arc<dyn DynReleaseProvider>,
-    ) -> Self {
-        self.release_providers.insert(kind, provider);
         self
     }
 
@@ -145,7 +127,7 @@ impl MovieBoxService {
         episode: usize,
     ) -> Result<Vec<crate::providers::models::Release>, ProviderError> {
         let adapter = self
-            .release_providers
+            .providers
             .get(&provider)
             .ok_or_else(|| ProviderError::Unavailable(format!("{provider:?} is unavailable")))?;
         adapter.episode_streams(id, season, episode).await
@@ -264,13 +246,6 @@ impl MovieBoxService {
             .await
             .map_err(|e| e.to_string())?;
         Ok(crate::providers::moviebox::adapt::moviebox_homepage_json_to_catalog(&payload))
-    }
-
-    pub async fn fetch_collection_resolutions(&self, subject_id: &str) -> Result<Vec<u32>, String> {
-        self.moviebox_client
-            .fetch_collection_resolutions(subject_id)
-            .await
-            .map_err(|e| e.to_string())
     }
 
     pub async fn get_ext_captions(
@@ -399,6 +374,13 @@ impl MovieBoxService {
         }
     }
     pub async fn fetch_poster_bytes(&self, url: &str) -> Option<Vec<u8>> {
+        if !crate::proxy::is_safe_proxy_url(url) {
+            log::warn!(
+                "blocked poster fetch to unsafe URL host: {}",
+                crate::logging::sanitize_url(url)
+            );
+            return None;
+        }
         const MAX_POSTER_BYTES: usize = 5 * 1024 * 1024;
         let mut response = self
             .http_client
@@ -513,26 +495,31 @@ pub async fn fetch_subtitle_bytes(
         }
     }
 
-    let response =
-        tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), request.send())
-            .await
-            .map_err(|_| "timed out".to_string())?
-            .map_err(|e| {
-                if e.is_timeout() {
-                    "timed out".to_string()
-                } else {
-                    "connection failed".to_string()
-                }
-            })?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status().as_u16()));
+    if !crate::proxy::is_safe_proxy_url(url) {
+        return Err("blocked unsafe URL".to_string());
     }
-
-    response
-        .bytes()
-        .await
-        .map(|b| b.to_vec())
-        .map_err(|_| "read error".to_string())
+    const MAX_SUBTITLE_BYTES: usize = 20 * 1024 * 1024;
+    let body = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
+        let response = request.send().await.map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("HTTP {}", response.status().as_u16()));
+        }
+        crate::net::read_capped(response, MAX_SUBTITLE_BYTES).await
+    })
+    .await
+    .map_err(|_| "timed out".to_string())?
+    .map_err(|e| {
+        if e.contains("exceeds") {
+            "subtitle too large".to_string()
+        } else if e.starts_with("HTTP ") {
+            e
+        } else if e.contains("timed out") || e.contains("timeout") {
+            "timed out".to_string()
+        } else {
+            "connection failed".to_string()
+        }
+    })?;
+    Ok(body)
 }
 
 pub async fn decode_poster(bytes: Vec<u8>) -> Option<Arc<image::DynamicImage>> {
@@ -541,7 +528,20 @@ pub async fn decode_poster(bytes: Vec<u8>) -> Option<Arc<image::DynamicImage>> {
 
 async fn decode_poster_arc(bytes: Arc<[u8]>) -> Option<Arc<image::DynamicImage>> {
     tokio::task::spawn_blocking(move || {
-        let img = image::load_from_memory(&bytes).ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        let cursor = std::io::Cursor::new(bytes.to_vec());
+        let mut reader = image::ImageReader::new(cursor).with_guessed_format().ok()?;
+        reader.limits(limits);
+        let img = match reader.decode() {
+            Ok(img) => img,
+            Err(e) => {
+                log::warn!("poster decode rejected ({} bytes): {e}", bytes.len());
+                return None;
+            }
+        };
         const MAX_DIM: u32 = 512;
         let downscaled = if img.width().max(img.height()) <= MAX_DIM {
             img
@@ -882,7 +882,33 @@ mod tests {
     async fn test_service_dispatches_through_injected_release_provider() {
         struct FakeReleaseProvider;
 
-        impl crate::providers::ReleaseProvider for FakeReleaseProvider {
+        impl crate::providers::Provider for FakeReleaseProvider {
+            fn id(&self) -> ProviderKind {
+                ProviderKind::Dramachi
+            }
+
+            fn capabilities(&self) -> crate::providers::ProviderCapabilities {
+                crate::providers::ProviderCapabilities {
+                    supports_search: true,
+                    supports_pagination: true,
+                    supports_series: true,
+                    supports_subtitles: false,
+                    supports_homepage: false,
+                }
+            }
+
+            async fn search(
+                &self,
+                _query: &str,
+                _page: usize,
+            ) -> Result<Vec<CatalogItem>, ProviderError> {
+                Ok(Vec::new())
+            }
+
+            async fn details(&self, _id: &str) -> Result<MediaDetails, ProviderError> {
+                Err(ProviderError::NotFound)
+            }
+
             async fn episode_streams(
                 &self,
                 id: &str,
@@ -904,8 +930,7 @@ mod tests {
             }
         }
 
-        let service = MovieBoxService::new()
-            .with_release_provider(ProviderKind::Dramachi, Arc::new(FakeReleaseProvider));
+        let service = MovieBoxService::new().with_provider(Arc::new(FakeReleaseProvider));
         let releases = service
             .episode_streams(ProviderKind::Dramachi, "drama-1", 1, 3)
             .await

@@ -444,7 +444,6 @@ impl App {
                             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                         self.request_tasks.cancel_details();
                         self.request_tasks.cancel_streams();
-                        self.request_tasks.cancel_stream_pool_init();
                         self.request_tasks.cancel_episode_prefetch();
                         self.request_tasks.cancel_playback_resolve();
                         self.state.in_flight_posters.clear();

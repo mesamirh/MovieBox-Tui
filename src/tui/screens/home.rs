@@ -126,29 +126,20 @@ pub fn landing_split(
     )
 }
 
-pub fn search_deck_width(area: Rect, state: &AppState, landing: bool) -> u16 {
+pub fn search_deck_width(area: Rect, state: &AppState) -> u16 {
     let tier = HomeLayoutTier::for_width(area.width);
-    if landing {
-        let target_width = if state.is_tv_mode {
-            match tier {
-                HomeLayoutTier::Compact => 44,
-                HomeLayoutTier::Normal | HomeLayoutTier::Wide => 48,
-            }
-        } else {
-            match tier {
-                HomeLayoutTier::Compact => 54,
-                HomeLayoutTier::Normal | HomeLayoutTier::Wide => 64,
-            }
-        };
-        target_width.min(area.width.saturating_sub(4)).max(24)
+    let target_width = if state.is_tv_mode {
+        match tier {
+            HomeLayoutTier::Compact => 44,
+            HomeLayoutTier::Normal | HomeLayoutTier::Wide => 48,
+        }
     } else {
-        let target_width = match tier {
-            HomeLayoutTier::Compact => 64,
-            HomeLayoutTier::Normal => 84,
-            HomeLayoutTier::Wide => 104,
-        };
-        target_width.min(area.width.saturating_sub(4)).max(30)
-    }
+        match tier {
+            HomeLayoutTier::Compact => 54,
+            HomeLayoutTier::Normal | HomeLayoutTier::Wide => 64,
+        }
+    };
+    target_width.max(24).min(area.width.saturating_sub(4))
 }
 
 fn render_search_state(
@@ -532,7 +523,7 @@ pub(crate) fn render_landing_deck(frame: &mut Frame, area: Rect, state: &AppStat
     }
 
     let overflow = total_count.saturating_sub(item_count);
-    let card_width = search_deck_width(area, state, true);
+    let card_width = search_deck_width(area, state);
     let row_count = item_count as u16;
     let overflow_row = u16::from(overflow > 0);
     let content_height = (row_count + overflow_row + 2).min(area.height);
@@ -802,7 +793,7 @@ pub(crate) fn render_discover_landing(
         ]
     };
 
-    let card_width = search_deck_width(area, state, true);
+    let card_width = search_deck_width(area, state);
     let row_count = presets.len() as u16;
     let content_height = (row_count + 2).min(area.height);
 
@@ -1453,7 +1444,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             .style(version_style);
         frame.render_widget(version, version_chunks[1]);
 
-        let card_width = search_deck_width(area, state, true);
+        let card_width = search_deck_width(area, state);
         let card_x = area.x + area.width.saturating_sub(card_width) / 2;
         let search_card_area = Rect {
             x: card_x,
@@ -3099,8 +3090,8 @@ mod tests {
                     provides_catalog: true,
                     provides_meta: true,
                     provides_stream: false,
-                    id_prefixes: vec![],
                     types: vec![],
+                    catalogs: Vec::new(),
                 },
                 crate::providers::addons::models::InstalledAddon {
                     manifest_url: "https://x2".into(),
@@ -3111,8 +3102,8 @@ mod tests {
                     provides_catalog: false,
                     provides_meta: true,
                     provides_stream: false,
-                    id_prefixes: vec![],
                     types: vec![],
+                    catalogs: Vec::new(),
                 },
                 crate::providers::addons::models::InstalledAddon {
                     manifest_url: "https://x3".into(),
@@ -3123,8 +3114,8 @@ mod tests {
                     provides_catalog: false,
                     provides_meta: true,
                     provides_stream: false,
-                    id_prefixes: vec![],
                     types: vec![],
+                    catalogs: Vec::new(),
                 },
             ],
             addon_manager_selected: 2,
@@ -3169,29 +3160,29 @@ mod tests {
         let normal_area = Rect::new(0, 0, 90, 24);
         let wide_area = Rect::new(0, 0, 120, 24);
 
-        let w_compact_empty = search_deck_width(compact_area, &state, true);
-        let w_normal_empty = search_deck_width(normal_area, &state, true);
-        let w_wide_empty = search_deck_width(wide_area, &state, true);
+        let w_compact_empty = search_deck_width(compact_area, &state);
+        let w_normal_empty = search_deck_width(normal_area, &state);
+        let w_wide_empty = search_deck_width(wide_area, &state);
         assert_eq!(w_compact_empty, 54);
         assert_eq!(w_normal_empty, 64);
         assert_eq!(w_wide_empty, 64);
 
         state.search_query = "Inception 2010 1080p".into();
-        assert_eq!(search_deck_width(compact_area, &state, true), 54);
-        assert_eq!(search_deck_width(normal_area, &state, true), 64);
-        assert_eq!(search_deck_width(wide_area, &state, true), 64);
+        assert_eq!(search_deck_width(compact_area, &state), 54);
+        assert_eq!(search_deck_width(normal_area, &state), 64);
+        assert_eq!(search_deck_width(wide_area, &state), 64);
 
         let mut tv_state = AppState {
             is_tv_mode: true,
             ..Default::default()
         };
-        assert_eq!(search_deck_width(compact_area, &tv_state, true), 44);
-        assert_eq!(search_deck_width(normal_area, &tv_state, true), 48);
-        assert_eq!(search_deck_width(wide_area, &tv_state, true), 48);
+        assert_eq!(search_deck_width(compact_area, &tv_state), 44);
+        assert_eq!(search_deck_width(normal_area, &tv_state), 48);
+        assert_eq!(search_deck_width(wide_area, &tv_state), 48);
         tv_state.search_query = "Deepto TV".into();
-        assert_eq!(search_deck_width(compact_area, &tv_state, true), 44);
-        assert_eq!(search_deck_width(normal_area, &tv_state, true), 48);
-        assert_eq!(search_deck_width(wide_area, &tv_state, true), 48);
+        assert_eq!(search_deck_width(compact_area, &tv_state), 44);
+        assert_eq!(search_deck_width(normal_area, &tv_state), 48);
+        assert_eq!(search_deck_width(wide_area, &tv_state), 48);
     }
     #[test]
     fn test_search_content_ghost_placeholder() {

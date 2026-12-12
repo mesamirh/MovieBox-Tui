@@ -241,7 +241,31 @@ pub enum AndroidOpener {
     SystemAm(String),
 }
 
+static ANDROID_OPENERS_CACHE: std::sync::RwLock<Option<(String, String, Vec<AndroidOpener>)>> =
+    std::sync::RwLock::new(None);
+static FLATPAK_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, bool>>> =
+    std::sync::Mutex::new(None);
+
 pub fn probe_android_openers() -> Vec<AndroidOpener> {
+    let key = (
+        std::env::var("PREFIX").unwrap_or_default(),
+        std::env::var("MOVIEBOX_ANDROID_PLAYER_PATH").unwrap_or_default(),
+    );
+    if let Ok(guard) = ANDROID_OPENERS_CACHE.read()
+        && let Some((prefix, custom, cached)) = &*guard
+        && *prefix == key.0
+        && *custom == key.1
+    {
+        return cached.clone();
+    }
+    let probed = probe_android_openers_uncached();
+    if let Ok(mut guard) = ANDROID_OPENERS_CACHE.write() {
+        *guard = Some((key.0, key.1, probed.clone()));
+    }
+    probed
+}
+
+fn probe_android_openers_uncached() -> Vec<AndroidOpener> {
     let mut openers = Vec::new();
 
     if let Some(custom) = configured_executable("MOVIEBOX_ANDROID_PLAYER_PATH") {
@@ -1412,9 +1436,32 @@ pub fn clear_cached_player_executables() {
     if let Ok(mut guard) = IINA_CACHED.write() {
         *guard = None;
     }
+    if let Ok(mut guard) = ANDROID_OPENERS_CACHE.write() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = FLATPAK_CACHE.lock() {
+        *guard = None;
+    }
 }
 
 fn flatpak_executable(app_id: &str) -> Option<String> {
+    let key = format!("{app_id}|{}", std::env::var("PATH").unwrap_or_default());
+    if let Ok(guard) = FLATPAK_CACHE.lock()
+        && let Some(map) = &*guard
+        && let Some(&found) = map.get(&key)
+    {
+        return found.then(|| format!("flatpak run {app_id}"));
+    }
+    let found = flatpak_executable_probe(app_id).is_some();
+    if let Ok(mut guard) = FLATPAK_CACHE.lock() {
+        guard
+            .get_or_insert_with(std::collections::HashMap::new)
+            .insert(key, found);
+    }
+    found.then(|| format!("flatpak run {app_id}"))
+}
+
+fn flatpak_executable_probe(app_id: &str) -> Option<String> {
     if !cfg!(target_os = "linux") {
         return None;
     }

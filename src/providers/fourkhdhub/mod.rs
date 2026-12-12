@@ -5,7 +5,7 @@ mod parser;
 pub use client::{FourKHdHubClient, FourKHdHubError};
 
 use crate::providers::models::{CatalogItem, MediaDetails, ProviderError, ProviderKind, Release};
-use crate::providers::{Provider, ProviderCapabilities, ReleaseProvider};
+use crate::providers::{Provider, ProviderCapabilities};
 
 impl From<FourKHdHubError> for ProviderError {
     fn from(err: FourKHdHubError) -> Self {
@@ -40,9 +40,7 @@ impl Provider for FourKHdHubClient {
     async fn details(&self, id: &str) -> Result<MediaDetails, ProviderError> {
         self.details(id).await.map_err(ProviderError::from)
     }
-}
 
-impl ReleaseProvider for FourKHdHubClient {
     async fn episode_streams(
         &self,
         id: &str,

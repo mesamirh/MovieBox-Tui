@@ -662,6 +662,11 @@ impl App {
                         self.state.last_search_edit = std::time::Instant::now();
                     }
                     KeyCode::Char(c) => {
+                        if key.modifiers.contains(KeyModifiers::CONTROL)
+                            || key.modifiers.contains(KeyModifiers::ALT)
+                        {
+                            return None;
+                        }
                         self.state.search_query.insert(c);
                         self.state.suggest_index = None;
                         self.state.last_search_edit = std::time::Instant::now();

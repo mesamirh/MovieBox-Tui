@@ -110,6 +110,17 @@ impl App {
                                     "Resolved {} direct stream sources (cached).",
                                     count
                                 ));
+                                self.state.is_fetching_streams = false;
+                                self.state.has_streams_settled = true;
+                                self.state.stream_error = None;
+                                if self.state.is_waiting_for_download_stream {
+                                    self.state.is_waiting_for_download_stream = false;
+                                    self.action_sender.send(Action::DownloadStream(None)).ok();
+                                }
+                                if self.state.auto_play_on_ready {
+                                    self.state.auto_play_on_ready = false;
+                                    self.action_sender.send(Action::PlayStream).ok();
+                                }
                             }
                         }
 
@@ -920,6 +931,52 @@ impl App {
 
             Action::ToggleProvider(provider) => {
                 self.toggle_provider(provider);
+            }
+
+            Action::PlayersDetected(players, clear_android_default) => {
+                self.state.available_players = players;
+                if clear_android_default
+                    && self.state.default_player.as_deref().is_some_and(|p| {
+                        p.eq_ignore_ascii_case("android")
+                            || p.eq_ignore_ascii_case("androidintent")
+                            || p.eq_ignore_ascii_case("android-intent")
+                    })
+                {
+                    self.state.default_player = None;
+                    self.persist_config();
+                }
+            }
+
+            Action::AddonsRefreshed(refreshed) => {
+                let fresh_by_url: std::collections::HashMap<
+                    &str,
+                    &crate::providers::addons::models::InstalledAddon,
+                > = refreshed
+                    .iter()
+                    .map(|a| (a.manifest_url.as_str(), a))
+                    .collect();
+                let mut merged = self.state.installed_addons.clone();
+                let mut changed = false;
+                for addon in &mut merged {
+                    if let Some(fresh) = fresh_by_url.get(addon.manifest_url.as_str()) {
+                        let before = addon.clone();
+                        addon.name = fresh.name.clone();
+                        addon.version = fresh.version.clone();
+                        addon.description = fresh.description.clone();
+                        addon.provides_catalog = fresh.provides_catalog;
+                        addon.provides_meta = fresh.provides_meta;
+                        addon.provides_stream = fresh.provides_stream;
+                        addon.types = fresh.types.clone();
+                        addon.catalogs = fresh.catalogs.clone();
+                        if *addon != before {
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    self.state.installed_addons = merged;
+                    self.save_installed_addons();
+                }
             }
 
             Action::CheckBdixNetwork => {

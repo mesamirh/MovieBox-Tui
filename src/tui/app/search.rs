@@ -656,7 +656,10 @@ impl App {
             if !self.state.in_flight_posters.insert(id.clone()) {
                 continue;
             }
-            to_fetch.push((id, cover_url, provider));
+            self.state.poster_fetch_seq += 1;
+            let generation = self.state.poster_fetch_seq;
+            self.state.poster_generations.insert(id.clone(), generation);
+            to_fetch.push((id, cover_url, provider, generation));
         }
 
         if to_fetch.is_empty() {
@@ -670,7 +673,7 @@ impl App {
 
         tokio::spawn(async move {
             let sem = semaphore;
-            for (id, cover_url, provider) in to_fetch {
+            for (id, cover_url, provider, generation) in to_fetch {
                 let permit = sem.clone().acquire_owned().await.ok();
                 let tx = sender.clone();
                 let service = service.clone();
@@ -679,6 +682,8 @@ impl App {
                 tokio::spawn(async move {
                     let _permit = permit;
                     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        tx.send(Action::SearchPosterLoaded(id, None, generation))
+                            .ok();
                         return;
                     }
                     let id_clone = id.clone();
@@ -689,7 +694,7 @@ impl App {
                     .await
                     {
                         if let Some(img) = crate::service::decode_poster(bytes).await {
-                            tx.send(Action::SearchPosterLoaded(id_clone, Some(img)))
+                            tx.send(Action::SearchPosterLoaded(id_clone, Some(img), generation))
                                 .ok();
                             return;
                         }
@@ -706,6 +711,8 @@ impl App {
                         if !url.is_empty() {
                             if let Some(bytes) = service.fetch_poster_bytes(&url).await {
                                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                    tx.send(Action::SearchPosterLoaded(id, None, generation))
+                                        .ok();
                                     return;
                                 }
                                 let bytes_clone = bytes.clone();
@@ -720,18 +727,22 @@ impl App {
                                 .await;
 
                                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                    tx.send(Action::SearchPosterLoaded(id, None, generation))
+                                        .ok();
                                     return;
                                 }
 
                                 if let Some(img) = crate::service::decode_poster(bytes).await {
-                                    tx.send(Action::SearchPosterLoaded(id, Some(img))).ok();
+                                    tx.send(Action::SearchPosterLoaded(id, Some(img), generation))
+                                        .ok();
                                     return;
                                 }
                             }
                         }
                     }
 
-                    tx.send(Action::SearchPosterLoaded(id, None)).ok();
+                    tx.send(Action::SearchPosterLoaded(id, None, generation))
+                        .ok();
                 });
             }
         });

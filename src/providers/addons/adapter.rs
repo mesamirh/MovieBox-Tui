@@ -1,7 +1,7 @@
 use super::models::{MetaDetail, MetaItem, StreamItem};
 use crate::providers::models::{
-    CatalogItem, Episode, MediaDetails, MediaType, PlaybackSource, ProviderKind, ProviderMediaId,
-    Release, Season, SourceMirror,
+    CatalogItem, Episode, MediaDetails, MediaType, ProviderKind, ProviderMediaId, Release, Season,
+    SourceMirror,
 };
 use std::collections::BTreeMap;
 
@@ -464,7 +464,7 @@ pub fn stream_item_to_release(
     episode: usize,
 ) -> Option<Release> {
     let url = stream.url.as_ref()?.trim();
-    if !crate::net::is_http_url(url) {
+    if !crate::net::is_http_url(url) || !crate::proxy::is_safe_proxy_url(url) {
         return None;
     }
 
@@ -566,18 +566,6 @@ pub fn stream_item_to_release(
             direct_file: true,
         }],
         resource_id: None,
-    })
-}
-
-pub fn release_to_playback_source(release: &Release) -> Option<PlaybackSource> {
-    let mirror = release.mirrors.first()?;
-    Some(PlaybackSource {
-        provider: ProviderKind::Addons,
-        url: mirror.resolver_url.clone(),
-        headers: mirror.headers.clone(),
-        subtitle: None,
-        source_label: mirror.label.clone(),
-        max_height: None,
     })
 }
 

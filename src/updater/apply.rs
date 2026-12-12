@@ -179,6 +179,7 @@ pub fn stale_update_artifacts(current_exe: &Path) -> Vec<PathBuf> {
     vec![
         current_exe.with_file_name(STAGED_BINARY_FILENAME),
         current_exe.with_file_name(HELPER_SCRIPT_FILENAME),
+        current_exe.with_extension("old"),
     ]
 }
 
@@ -231,10 +232,6 @@ fn replace_binary_with_backup(staged_path: &Path, current_exe: &Path) -> Result<
             perms.set_mode(0o755);
             let _ = std::fs::set_permissions(current_exe, perms);
         }
-    }
-
-    if backup_path.exists() {
-        let _ = std::fs::remove_file(&backup_path);
     }
 
     Ok(())
@@ -360,7 +357,7 @@ mod tests {
     fn stale_artifacts_cover_staging_and_helper() {
         let exe = Path::new("C:/App/moviebox-tui.exe");
         let paths = stale_update_artifacts(exe);
-        assert_eq!(paths.len(), 2);
+        assert_eq!(paths.len(), 3);
         assert!(
             paths[0]
                 .to_string_lossy()

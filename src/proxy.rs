@@ -118,14 +118,8 @@ pub fn spawn_sidecar(
     let height_arg = max_height.map(|h| h.to_string()).unwrap_or_default();
 
     let mut cmd = Command::new(exe);
-    cmd.args([
-        "--proxy-for-vlc",
-        target_url,
-        &headers_json,
-        sub_arg,
-        &height_arg,
-    ]);
-    cmd.stdin(Stdio::null());
+    cmd.args(["--proxy-for-vlc", target_url, sub_arg, &height_arg]);
+    cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::null());
     crate::player::configure_detached_process(&mut cmd);
@@ -133,6 +127,20 @@ pub fn spawn_sidecar(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn proxy sidecar: {e}"))?;
+
+    {
+        use std::io::Write as _;
+        let Some(mut stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("failed to capture sidecar stdin".to_string());
+        };
+        if stdin.write_all(headers_json.as_bytes()).is_err() || stdin.write_all(b"\n").is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("failed to send headers to proxy sidecar".to_string());
+        }
+    }
 
     let stdout = child
         .stdout
@@ -176,10 +184,20 @@ pub fn spawn_sidecar(
 
 pub async fn run_sidecar(
     target_url: String,
-    headers: Vec<(String, String)>,
     subtitle_url: Option<String>,
     max_height: Option<u64>,
 ) {
+    let headers_line = tokio::task::spawn_blocking(|| {
+        use std::io::BufRead as _;
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        line
+    })
+    .await
+    .unwrap_or_default();
+    let headers: Vec<(String, String)> =
+        serde_json::from_str(headers_line.trim()).unwrap_or_default();
+
     let client = crate::net::http_client_builder_base()
         .http1_only()
         .pool_max_idle_per_host(16)
@@ -187,7 +205,13 @@ pub async fn run_sidecar(
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 10 {
                 attempt.error("too many redirects")
-            } else if !is_safe_proxy_url(attempt.url().as_str()) {
+            } else if !is_safe_proxy_url(attempt.url().as_str())
+                || (attempt.url().scheme() == "http"
+                    && attempt
+                        .previous()
+                        .last()
+                        .is_some_and(|u| u.scheme() == "https"))
+            {
                 attempt.stop()
             } else {
                 attempt.follow()
