@@ -41,13 +41,13 @@ scoop install moviebox-tui
 
 ### Direct PowerShell Script
 
-No package manager required. Open **PowerShell** and run:
+No package manager required. Open PowerShell and run:
 
 ```powershell
 irm https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.ps1 | iex
 ```
 
-> **SmartScreen prompt:** If Windows displays *"Windows protected your PC"*, click **More info** → **Run anyway**.
+> SmartScreen prompt: If Windows displays *"Windows protected your PC"*, click More info -> Run anyway.
 ---
 
 ## Android (Termux)
@@ -102,7 +102,7 @@ gh attestation verify <archive-file> -R mesamirh/MovieBox-Tui
 
 ### Automated Installer (macOS, Linux, Windows, Android)
 
-Simply re-run your original install command (`curl ... | bash` or `irm ... | iex`). When MovieBox-TUI is already installed, the installer automatically detects it and displays an interactive menu:
+Re-run your original install command (`curl ... | bash` or `irm ... | iex`). When MovieBox-TUI is already installed, the installer detects it and shows an interactive menu:
 
 ```text
 MovieBox-TUI is already installed.

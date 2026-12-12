@@ -4,8 +4,8 @@ MovieBox-TUI uses a disk-backed binary MessagePack caching engine to minimize ne
 
 ## Cache Directory
 
-- **Linux / macOS / Termux**: `~/.cache/moviebox-tui/`
-- **Windows**: `%LOCALAPPDATA%\MovieBox-Tui\cache\`
+- Linux / macOS / Termux: `~/.cache/moviebox-tui/`
+- Windows: `%LOCALAPPDATA%\MovieBox-Tui\cache\`
 
 Override with the `MOVIEBOX_CACHE_DIR` environment variable.
 
@@ -33,6 +33,6 @@ The envelope stores the expiration timestamp (`expires_at: u64`) alongside the s
 
 ## Durability & Safety
 
-- **Atomic File Writes**: All cache entries write to a temporary sidecar file (`.tmp-<pid>-<stamp>`) and rename atomically to the destination so interrupted writes never corrupt cache files.
-- **Automatic Purging**: Stale cache entries older than 7 days are automatically removed by a background worker at startup.
-- **Manual Purge**: Enter `/settings` → **Maintenance** → **Clear Disk Cache** to immediately wipe all cached files, images, and playlist snapshots.
+- Cache writes go to a temporary sidecar file (`.tmp-<pid>-<stamp>`) and rename atomically to the destination so interrupted writes do not corrupt cache files.
+- Stale cache entries older than 7 days are removed by a background worker at startup.
+- Open `/settings` -> Maintenance -> Clear Disk Cache to wipe all cached files, images, and playlist snapshots immediately.

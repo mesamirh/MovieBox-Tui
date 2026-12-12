@@ -20,21 +20,21 @@
 
 ## Características
 
-- **Streaming:** Películas, series, anime, dramas asiáticos y complementos comunitarios de Stremio en múltiples proveedores nativos.
-- **TV en vivo:** Importación de listas M3U con categorías de canales, soporte EPG y búsqueda.
-- **Selector de resolución:** Selección directa de calidad de stream (`4K`, `1080p`, `720p`, `480p`, `Auto`) antes de reproducir.
-- **Reproductores por hardware:** Inicio directo en `mpv`, `VLC` o `IINA` con reenvío de cabeceras de autenticación y cookies.
-- **Descargador por lotes:** Descargador concurrente multisegmento con pausa y reanudación por rangos HTTP para episodios y temporadas completas.
-- **Selector de subtítulos:** Pistas de subtítulos en múltiples idiomas extraídas y seleccionables mediante un selector interactivo antes de reproducir o descargar.
-- **Interfaz de terminal:** Navegación Vim, soporte de ratón, paleta de comandos (`/help`, `/settings`) y 9 temas integrados.
-- **Carátulas:** Renderizado nativo de pósters con Kitty, Sixel e iTerm2 con alternativa automática en texto.
-- **Reanudación y biblioteca:** Marcas de tiempo de continuar viendo, historial y favoritos almacenados localmente en disco. Cero telemetría.
+- Reproduce películas, series, anime, dramas asiáticos y complementos comunitarios de Stremio en múltiples proveedores nativos.
+- Importa listas M3U para TV en vivo con categorías de canales, soporte EPG y búsqueda.
+- Elige la calidad del stream (`4K`, `1080p`, `720p`, `480p`, `Auto`) antes de reproducir.
+- Inicia directamente en `mpv`, `VLC` o `IINA` con reenvío de cabeceras de autenticación y cookies.
+- Descarga episodios y temporadas completas en paralelo con pausa y reanudación por rangos HTTP.
+- Selecciona pistas de subtítulos en múltiples idiomas antes de reproducir o descargar.
+- Navega con atajos Vim, ratón, paleta de comandos (`/help`, `/settings`) y 9 temas integrados.
+- Renderiza carátulas de forma nativa en Kitty, Sixel e iTerm2 con alternativa automática en texto.
+- Guarda marcas de tiempo, historial y favoritos localmente en disco, sin telemetría.
 
 ## Requisitos previos
 
-- **Reproductor multimedia:** `mpv`, `VLC` o `IINA` (macOS) / cualquier reproductor de video externo (Android).
-- **Pósters:** Terminal con soporte Sixel, Kitty o iTerm2 (Ghostty, Kitty, WezTerm, iTerm2, foot, Windows Terminal v1.22+).
-- **Descargas DASH:** `yt-dlp` y `ffmpeg` (requeridos solo para descargas DASH de MovieBox).
+- Reproductor multimedia: `mpv`, `VLC` o `IINA` (macOS) / cualquier reproductor de video externo (Android).
+- Pósters: terminal con soporte Sixel, Kitty o iTerm2 (Ghostty, Kitty, WezTerm, iTerm2, foot, Windows Terminal v1.22+).
+- Reproducción DASH (IINA) y descargas: `yt-dlp` y `ffmpeg` (requeridos para descargas DASH de MovieBox, y `yt-dlp` es requerido para reproducir DASH en IINA en macOS).
 
 ## Instalación
 

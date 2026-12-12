@@ -4,9 +4,9 @@ MovieBox-TUI includes a multi-segment HTTP chunked downloader supporting pause, 
 
 ## Overview
 
-- **Storage Location**: Defaults to `~/Downloads/MovieBox-TUI/`. Configurable via `/settings` (General → Download Folder).
-- **Multi-Segment Engine**: Files are partitioned into concurrent byte ranges using HTTP RFC 7233 `Range: bytes=X-Y` requests.
-- **Single-Stream Fallback**: If an upstream server or CDN does not support range requests (returns HTTP `200 OK` instead of `206 Partial Content`) or terminates concurrent connections with HTTP 403 or 429, the engine falls back to single-stream sequential downloading.
+- Defaults to `~/Downloads/MovieBox-TUI/`. You can change it via `/settings` (General -> Download Folder).
+- Files are split into concurrent byte ranges using HTTP RFC 7233 `Range: bytes=X-Y` requests.
+- If an upstream server or CDN does not support range requests (returns HTTP `200 OK` instead of `206 Partial Content`) or rejects concurrent connections with HTTP 403 or 429, the downloader falls back to a single sequential stream.
 ## File Lifecycle & State Files
 
 During download, files are saved with temporary extensions:

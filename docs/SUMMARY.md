@@ -27,8 +27,7 @@
 # Reference & Maintenance
 
 - [Testing Suite](testing.md)
-- [Debugging Guide](debugging.md)
+- [Debugging & Known Limitations](debugging.md)
 - [Release Checklist](release-checklist.md)
-- [Known Issues](known-issues.md)
 - [Contributing Guide](contributing.md)
 - [Changelog](changelog.md)

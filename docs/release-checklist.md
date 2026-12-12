@@ -115,4 +115,4 @@ Only call the release production-ready when:
 - all static gates pass
 - the relevant GitHub Actions workflows pass
 - the runtime checks above were performed on real target environments
-- no open blocker remains in `docs/known-issues.md` for the release target
+- no open blocker remains in `docs/debugging.md` for the release target

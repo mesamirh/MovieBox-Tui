@@ -27,25 +27,15 @@ To test playback and download features locally, install `mpv` (see [Media Player
 
 ## Project layout
 
-The app is message-driven and organized into focused modules. Full maps live in
-[`docs/architecture.md`](docs/architecture.md) and [`docs/modules.md`](docs/modules.md).
+The app is message-driven: user input and background tasks produce `Action` values, which `run.rs` dispatches to `handle_*` modules. When adding behavior, prefer adding a new `Action` variant over blocking the UI thread. Full maps live in [`docs/architecture.md`](docs/architecture.md) and [`docs/modules.md`](docs/modules.md).
 
-Short version:
-
-- `src/tui/app/`: The application object (`App`). `run.rs` holds the thin
-  `handle_action` dispatcher that routes every `Action` to a `handle_*` method in its
-  module (`run.rs`, `requests.rs`, `search.rs`, `playback.rs`, `download.rs`, `favorites.rs`,
-  `navigation.rs`, `tv.rs`, `addons.rs`, `keyboard.rs`, `mouse.rs`, `system.rs`, `network.rs`).
+- `src/tui/app/`: The application object (`App`). `run.rs` routes every `Action` to a `handle_*` method (`run.rs`, `requests.rs`, `search.rs`, `playback.rs`, `download.rs`, `favorites.rs`, `navigation.rs`, `tv.rs`, `addons.rs`, `keyboard.rs`, `mouse.rs`, `system.rs`, `network.rs`).
 - `src/tui/`: UI state, event loop plumbing, slash commands (`commands.rs`), screens, themes, and widgets.
-- `src/providers/`: HTTP clients for streaming sources (`moviebox`, `fourkhdhub`, `dramachi`,
-  `bdix`), community HTTP addons (`addons/`), and Live TV playlists (`tv/`).
-- `src/service.rs`: Unified headless multi-provider client & engine.
-- `src/proxy.rs`: Local loopback HTTP proxy for authenticated CloudFront streams.
+- `src/providers/`: HTTP clients for streaming sources (`moviebox`, `fourkhdhub`, `dramachi`, `bdix`), community HTTP addons (`addons/`), and Live TV playlists (`tv/`).
+- `src/service.rs`: Unified headless multi-provider client and engine.
+- `src/proxy.rs`: Local loopback HTTP proxy for authenticated CloudFront and DASH streams.
 - `src/download.rs`: Background multi-segment media downloading.
 - `src/cache.rs`: Local binary MessagePack disk caching.
-The app is message-driven. User input and background tasks produce `Action` values,
-handled by the dispatcher in `src/tui/app/run.rs`. When adding behavior, prefer adding a
-new `Action` variant over blocking the UI thread.
 
 ## Workflow
 
@@ -73,7 +63,7 @@ commit again.
 For release readiness, static checks are not enough on their own. Before declaring a
 release production-ready, work through [`docs/release-checklist.md`](docs/release-checklist.md).
 
-**Guidelines:**
+### Guidelines
 
 - Follow idiomatic Rust and standard `rustfmt` defaults. Don't hand-format.
 - Keep the async, message-passing architecture intact.

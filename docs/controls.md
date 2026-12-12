@@ -103,6 +103,6 @@ Type `/` in the search bar on the Home screen to trigger slash commands:
 
 ## Mouse Controls
 
-- **Left Click**: Select and activate search cards, tabs, buttons, or playlist entries.
-- **Scroll Wheel**: Scroll search results, seasons, episodes, and modal dialogs.
-- **Click Outside**: Click anywhere outside an active dialog to dismiss it.
+- Left Click: Select and activate search cards, tabs, buttons, or playlist entries.
+- Scroll Wheel: Scroll search results, seasons, episodes, and modal dialogs.
+- Click Outside: Click anywhere outside an active dialog to dismiss it.

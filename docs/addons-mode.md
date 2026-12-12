@@ -4,19 +4,19 @@ MovieBox-TUI supports Stremio HTTP addons. You can install standard addon manife
 
 ## Quick Start
 
-- **Switch to Addons**: Press `Ctrl+P` on the home screen until `[Addons]` is selected.
-- **Open Addon Manager**: Type `/config` or click `[Addons]` in the search bar.
-- **Browse Catalogs**: Type `/browse` to view Top Movies, Top Series, and curated lists.
-- **Search**: Type in the search bar to search titles across installed addons.
+- Press `Ctrl+P` on the home screen until `[Addons]` is selected.
+- Type `/config` or click `[Addons]` in the search bar to open the Addon Manager.
+- Type `/browse` to view Top Movies, Top Series, and curated lists.
+- Type in the search bar to search titles across installed addons.
 
 ## Addon Manager
 
 The Addon Manager lets you add, enable, or remove addon manifests:
 
-- **Toggle Addon**: Press `Enter` or `Space` on an addon to enable (`✓`) or disable it.
-- **Add Addon**: Select `+ Add manifest URL`, paste the addon manifest URL, and press `Enter`.
-- **Remove Addon**: Press `d` or `Delete` to remove an addon.
-- **Core Addon (Cinemeta)**: Pre-installed for movie and series metadata. It cannot be deleted.
+- Press `Enter` or `Space` on an addon to enable (`✓`) or disable it.
+- Select `+ Add manifest URL`, paste the addon manifest URL, and press `Enter` to add an addon.
+- Press `d` or `Delete` to remove an addon.
+- Cinemeta is pre-installed for movie and series metadata and cannot be deleted.
 
 ## Supported Streams
 
@@ -27,5 +27,5 @@ The Addon Manager lets you add, enable, or remove addon manifests:
 ## Storage
 
 Installed addons are saved to `addons_config.json` in your configuration directory:
-- **Linux / macOS / Termux**: `~/.config/moviebox-tui/addons_config.json`
-- **Windows**: `%APPDATA%\MovieBox-Tui\addons_config.json`
+- Linux / macOS / Termux: `~/.config/moviebox-tui/addons_config.json`
+- Windows: `%APPDATA%\MovieBox-Tui\addons_config.json`

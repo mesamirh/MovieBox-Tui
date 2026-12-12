@@ -24,25 +24,26 @@ You can set a default player via `/settings` (Media Player), or override it with
 ```bash
 mpv --autofit=WxH --geometry=50%:50% --hwdec=auto-safe --stream-buffer-size=4M --idle=no --keep-open=no [OPTIONS] <url>
 ```
-- **Tracking**: Injects `moviebox_tracker.lua` to record playback progress, total duration, and chosen stream filename, then restores that stream mirror when re-opening multi-stream titles.
-- **Hardware Decoding & Direct Streams**: Enables `--hwdec=auto-safe` for hardware-accelerated 4K 10-bit HEVC HDR decoding and passes `--ytdl=no` on non-DASH direct streams (`.mkv`, `.mp4`, `.m3u8`) for direct `ffmpeg` demuxer startup.
-- **Headers**: Passes custom stream headers (`User-Agent`, `Referer`) via `--http-header-fields`.
-- **DASH Manifests & Loopback Acceleration**: Routes DASH `.mpd` streams through the local `StreamRelay` proxy (`127.0.0.1:<port>`), which caches rewritten manifests in RAM, warm-prefetches initialization and opening fragments on sidecar startup, fetches `.m4s` segments via parallel `95 KB` HTTP `Range` sub-requests, and prefetches the next 3 video segments (`N+1..N+3`) and matching audio segments (`chunk-stream3-N..N+1`).
-- **Subtitles**: Pre-downloads remote subtitles to temporary storage in parallel with sidecar startup and passes `--sub-file=<path>`, with fallback to the remote URL if local download fails.
+- Injects `moviebox_tracker.lua` to record playback progress, total duration, and chosen stream filename, then restores that stream mirror when re-opening multi-stream titles.
+- Passes `--hwdec=auto-safe` for hardware-accelerated 4K 10-bit HEVC HDR decoding, and passes `--ytdl=no` on non-DASH direct streams (`.mkv`, `.mp4`, `.m3u8`) for direct `ffmpeg` demuxer startup.
+- Passes custom stream headers (`User-Agent`, `Referer`) via `--http-header-fields`.
+- Routes DASH `.mpd` streams through the local `StreamRelay` proxy (`127.0.0.1:<port>`), which caches rewritten manifests in RAM, warm-prefetches initialization and opening fragments on sidecar startup, fetches `.m4s` segments via parallel `95 KB` HTTP `Range` sub-requests, and prefetches the next 3 video segments (`N+1..N+3`) and matching audio segments (`chunk-stream3-N..N+1`).
+- Pre-downloads remote subtitles to temporary storage in parallel with sidecar startup and passes `--sub-file=<path>`, falling back to the remote URL if local download fails.
 
 ### VLC
 ```bash
 vlc --width=W --height=H --no-one-instance --network-caching=3000 --file-caching=3000 --http-reconnect --adaptive-logic=predictive [OPTIONS] <url>
 ```
-- **Headers**: Mapped to `--http-user-agent` and `--http-referrer`.
-- **DASH & CloudFront Streams**: Cookie-authenticated and DASH `.mpd` streams route through the local `StreamRelay` proxy sidecar (`127.0.0.1:<port>`) with HTTP/1.1 persistent connections (`Keep-Alive`), parallel `95 KB` `Range`-chunked `.m4s` segment fetching, lookahead segment prefetching (`N+1..N+3`), and resolution representation capping.
-- **Subtitles**: Remote subtitles are pre-downloaded to temporary storage and passed via `--sub-file=<path>` using native Windows backslash separators (`C:\...`) on Windows and `--no-one-instance` on Windows/Linux so existing VLC instances do not strip CLI flags over IPC.
+- Maps headers to `--http-user-agent` and `--http-referrer`.
+- Routes cookie-authenticated and DASH `.mpd` streams through the local `StreamRelay` proxy sidecar (`127.0.0.1:<port>`) with HTTP/1.1 persistent connections (`Keep-Alive`), parallel `95 KB` `Range`-chunked `.m4s` segment fetching, lookahead segment prefetching (`N+1..N+3`), and resolution representation capping.
+- Pre-downloads remote subtitles to temporary storage and passes `--sub-file=<path>` using native Windows backslash separators (`C:\...`) on Windows and `--no-one-instance` on Windows/Linux so existing VLC instances do not strip CLI flags over IPC.
 
 ### IINA (macOS)
 ```bash
 iina-cli --keep-running --no-stdin --mpv-autofit=WxH [OPTIONS] <url>
 ```
-- Forwards `--mpv-*` arguments (including `--mpv-sub-files=<path>`) to internal mpv core.
+- Forwards `--mpv-*` arguments (including `--mpv-sub-files=<path>`) to the internal mpv core.
+- Passes `--mpv-ytdl=yes` for DASH `.mpd` streams (`yt-dlp` must be in `PATH` because IINA's bundled FFmpeg cannot parse DASH XML manifests).
 - Falls back to `open -a IINA <url>` if CLI tools are unlinked.
 
 ### Android / Termux
@@ -54,9 +55,9 @@ termux-open --chooser --content-type video/* <url>
 
 ## Watch History & Resume
 
-- **Position Resumption**: In-progress items launch with `--start=<seconds>` (`mpv`/`IINA`) or `--start-time=<seconds>` (`VLC`).
-- **Completion Detection**: Reaching 90% or stream EOF marks media as completed.
-- **State Reconciliation**: `mpv` and `IINA` sync playback progress via background IPC state files so pauses or seeks do not cause wall-clock drift.
+- In-progress items launch with `--start=<seconds>` (`mpv`/`IINA`) or `--start-time=<seconds>` (`VLC`).
+- Reaching 90% or stream EOF marks media as completed.
+- `mpv` and `IINA` sync playback progress via background IPC state files so pauses or seeks do not cause wall-clock drift.
 
 ## Spawning & Process Safety
 

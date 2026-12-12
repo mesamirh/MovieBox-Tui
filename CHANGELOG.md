@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- Enable `ytdl=yes` for DASH `.mpd` playback in IINA (`--mpv-ytdl=yes`), skip `ytdl-raw-options-append` on IINA, and warn when `yt-dlp` is missing.
+- Prioritize MovieBox `play-info` releases over detector/resource entries so `Edge-Cache-Cookie` and `Referer` headers are kept on duplicate URLs.
+- Escape JSON strings in the `mpv` Lua progress tracker instead of using Lua `%q`, and persist `HistoryManager::update_progress` when `completed` flips without a higher timestamped progress value.
+- Reject non-HTTP(S) download URLs, clear queued season state on invalid links, flush `segment_written` on segment completion, and tighten `hubcloud`/`hubdrive`/`greenmotors` domain checks.
+
+### Changed
+- Collapse repeated `RequestTaskHandles` methods into `task_slot_methods!`.
+- Clean up docs, merge `docs/known-issues.md` into `docs/debugging.md`, and note the `yt-dlp` requirement for IINA DASH playback.
+
 ## [0.1.30] - 2026-11-18
 
 ### Fixed

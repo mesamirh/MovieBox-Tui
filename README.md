@@ -20,21 +20,21 @@ Want to feature your brand or product here? Contact [et6253013@gmail.com](mailto
 
 ## Features
 
-- **Streaming:** Movies, TV series, anime, Asian dramas, and community Stremio addons across multiple native providers.
-- **Live TV:** M3U playlist import with channel categories, EPG support, and search.
-- **Resolution Picker:** Direct stream quality selection (`4K`, `1080p`, `720p`, `480p`, `Auto`) before playback.
-- **Hardware Players:** Direct launch in `mpv`, `VLC`, or `IINA` with custom auth header and cookie forwarding.
-- **Batch Downloader:** Multi-segment concurrent downloader with HTTP range pause and resume for episodes and full seasons.
-- **Subtitle Picker:** Multi-language subtitle tracks extracted and selectable via an interactive picker before playback or download.
-- **Terminal UI:** Vim navigation, mouse interaction, slash command palette (`/help`, `/settings`), and 9 built-in themes.
-- **Cover Art:** Native Kitty, Sixel, and iTerm2 poster rendering with automatic text fallback.
-- **Resume & Library:** Home deck with continue-watching timestamps, watch history, and favorites stored strictly on local disk. Zero telemetry.
+- Stream movies, TV series, anime, Asian dramas, and community Stremio addons across multiple native providers.
+- Import M3U playlists for Live TV with channel categories, EPG support, and search.
+- Pick stream resolution (`4K`, `1080p`, `720p`, `480p`, `Auto`) before playback.
+- Launch directly in `mpv`, `VLC`, or `IINA` with custom auth header and cookie forwarding.
+- Download episodes and full seasons in parallel with HTTP range pause and resume.
+- Pick from multi-language subtitle tracks before playback or download.
+- Navigate with Vim keys, mouse clicks, slash commands (`/help`, `/settings`), and 9 built-in themes.
+- Render cover art in Kitty, Sixel, and iTerm2 terminals, with automatic text fallback.
+- Track continue-watching timestamps, watch history, and favorites locally on disk, with zero telemetry.
 
 ## Prerequisites
 
-- **Media Player:** `mpv`, `VLC`, or `IINA` (macOS) / any external video player (Android).
-- **Posters:** Terminal with Sixel, Kitty, or iTerm2 support (Ghostty, Kitty, WezTerm, iTerm2, foot, Windows Terminal v1.22+).
-- **DASH Downloads:** `yt-dlp` and `ffmpeg` (required only for MovieBox DASH downloads).
+- Media player: `mpv`, `VLC`, or `IINA` (macOS) / any external video player (Android).
+- Posters: terminal with Sixel, Kitty, or iTerm2 support (Ghostty, Kitty, WezTerm, iTerm2, foot, Windows Terminal v1.22+).
+- DASH playback (IINA) and downloads: `yt-dlp` and `ffmpeg` (required for MovieBox DASH downloads, and `yt-dlp` is required for DASH playback in IINA on macOS).
 
 ## Installation
 

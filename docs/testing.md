@@ -106,18 +106,18 @@ cargo audit
 Because TUI and media player interactions depend on terminal capabilities and external processes, manual QA testing covers:
 
 ### Terminal Emulators
-- **Ghostty** (Primary testing terminal)
-- **macOS Terminal.app**
-- **iTerm2**
-- **Windows Terminal**
-- **Linux VTE / Alacritty / Kitty**
-- **tmux** session & pane switching
+- Ghostty (primary testing terminal)
+- macOS Terminal.app
+- iTerm2
+- Windows Terminal
+- Linux VTE / Alacritty / Kitty
+- `tmux` session & pane switching
 
 ### Supported Media Players
-- **mpv** (Full IPC tracking, script options, state reconciliation)
-- **VLC** (Local playback and stream forwarding)
-- **IINA** (macOS native player integration)
-- **termux-open / Android Intents** (Android Termux)
+- `mpv` (full IPC tracking, script options, state reconciliation)
+- `VLC` (local playback and stream forwarding)
+- `IINA` (macOS native player integration)
+- `termux-open` / Android Intents (Android Termux)
 
 ### Key Flows to Verify
 1. **Search & Browse**: Type queries, switch between MovieBox, 4KHDHub, BDIX, Addons, and Live TV.
