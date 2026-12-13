@@ -5,6 +5,7 @@ param(
     [switch]$DryRun,
     [switch]$NoModifyPath,
     [switch]$Uninstall,
+    [switch]$Purge,
     [switch]$Help
 )
 
@@ -38,9 +39,25 @@ OPTIONS:
     -DryRun              Perform preflight checks without writing files
     -NoModifyPath        Do not modify User PATH environment variable
     -Uninstall           Uninstall MovieBox-TUI from your system
+    -Purge               Remove user config, cache, data, and PATH entry (with -Uninstall)
     -Help                Show this help message
 "@
     return
+}
+
+function Invoke-WithRetry {
+    param([string]$Uri, [string]$OutFile)
+    $Attempt = 1
+    while ($true) {
+        try {
+            Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -TimeoutSec 180
+            return
+        } catch {
+            if ($Attempt -ge 3) { throw }
+            $Attempt++
+            Start-Sleep -Seconds $Attempt
+        }
+    }
 }
 
 function Write-Step { param([string]$Message) Write-Host "  > " -ForegroundColor Cyan -NoNewline; Write-Host $Message }
@@ -92,7 +109,8 @@ function Add-ToUserPath {
     $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
     $raw = Get-UserPathRaw -Kind ([ref]$kind)
     $segments = @($raw -split ";" | Where-Object { $_ })
-    if ($segments -notcontains $Directory.TrimEnd("\")) {
+    $normalizedSegments = @($segments | ForEach-Object { $_.TrimEnd("\").ToLowerInvariant() })
+    if ($normalizedSegments -notcontains $Directory.TrimEnd("\").ToLowerInvariant()) {
         $joined = if ($raw.Trim()) { "$raw;$Directory" } else { $Directory }
         Set-UserPathRaw -NewPath $joined -ValueKind $kind
         Broadcast-EnvironmentChange
@@ -172,38 +190,74 @@ function Print-Header {
 
 function Do-Uninstall {
     Print-Header
+    if ($DryRun) {
+        Write-Step "[Dry Run] Would uninstall $AppName (no files will be removed)."
+        return
+    }
     Write-Step "Uninstalling $AppName..."
-    
+
+    if ($Purge) {
+        Write-Step "Purge requested: config/data directories will also be removed."
+    }
+
     $Found = $false
     $TargetDirs = @(
         $DefaultInstallDir,
-        "$env:LOCALAPPDATA\MovieBox-Tui"
+        "$env:LOCALAPPDATA\MovieBox-Tui\bin"
     )
+    if ($InstallDir) {
+        $TargetDirs += $InstallDir
+    }
+    $Cmd = Get-Command "moviebox-tui" -ErrorAction SilentlyContinue
+    if ($Cmd -and $Cmd.Source) {
+        $TargetDirs += (Split-Path $Cmd.Source -Parent)
+    }
+    $TargetDirs = @($TargetDirs | Select-Object -Unique)
 
     foreach ($Dir in $TargetDirs) {
         $Exe = Join-Path $Dir $BinName
         if (Test-Path $Exe) {
-            try {
-                $RunningProcesses = Get-Process -Name "moviebox-tui" -ErrorAction SilentlyContinue
-                if ($RunningProcesses) {
-                    $RunningProcesses | Stop-Process -Force
-                    Start-Sleep -Seconds 1
+            $RunningProcesses = Get-Process -Name "moviebox-tui" -ErrorAction SilentlyContinue
+            if ($RunningProcesses) {
+                $IsInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
+                if ($IsInteractive) {
+                    $Answer = Read-Host "moviebox-tui is running. Kill it and uninstall? [y/N]"
+                    if ($Answer -notmatch "^[Yy]") {
+                        Write-Warn "Aborting uninstall; close moviebox-tui and retry."
+                        return
+                    }
                 }
-                Remove-Item -Path $Exe -Force -ErrorAction SilentlyContinue
-                Write-Success "Removed $Exe"
+                $RunningProcesses | Stop-Process -Force
+                Start-Sleep -Seconds 1
+            }
+            Remove-Item -Path $Exe -Force -ErrorAction SilentlyContinue
+            Write-Success "Removed $Exe"
+            $Found = $true
+        }
+        Remove-Item -Path (Join-Path $Dir "$BinName.old") -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -Path $Dir -Filter ".$BinName.new.*" -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path (Join-Path $Dir "moviebox_update_failed.txt") -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path (Join-Path $Dir "moviebox_update_helper.bat") -Force -ErrorAction SilentlyContinue
+    }
+
+    $RemovedPath = Remove-FromUserPath -Directories @($TargetDirs)
+    if ($RemovedPath) {
+        Write-Success "Removed stale entry from User PATH."
+    }
+
+    if ($Purge) {
+        foreach ($PurgeDir in @("$env:APPDATA\moviebox-tui", "$env:LOCALAPPDATA\moviebox-tui")) {
+            if ($PurgeDir -and (Test-Path $PurgeDir)) {
+                Remove-Item -Path $PurgeDir -Recurse -Force -ErrorAction SilentlyContinue
+                Write-Success "Purged $PurgeDir"
                 $Found = $true
-            } catch {
-                Write-Warn "Could not remove $Exe"
             }
         }
     }
 
     if ($Found) {
-        $Removed = Remove-FromUserPath -Directories @($DefaultInstallDir, "$env:LOCALAPPDATA\MovieBox-Tui\bin")
         Write-Success "$AppName was successfully uninstalled."
-        if ($Removed) {
-            Write-Success "Removed stale entry from User PATH."
-        }
     } else {
         Write-Warn "No installed binary of $BinName was found."
     }
@@ -316,8 +370,10 @@ $BackupVerified = $false
 
 try {
     Write-Step "[2/4] Downloading $ArchiveName..."
-    Invoke-WebRequest -Uri $Url -OutFile $ZipFile -UseBasicParsing
-    Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS" -OutFile $ChecksumFile -UseBasicParsing
+    Invoke-WithRetry -Uri $Url -OutFile $ZipFile
+    Invoke-WithRetry -Uri "$BaseUrl/SHA256SUMS" -OutFile $ChecksumFile
+    $ChecksumSigFile = Join-Path $TempDir "SHA256SUMS.sig"
+    Invoke-WithRetry -Uri "$BaseUrl/SHA256SUMS.sig" -OutFile $ChecksumSigFile
     try { Unblock-File -Path $ZipFile -ErrorAction SilentlyContinue } catch {}
     Write-Success "[2/4] Downloaded $ArchiveName"
 
@@ -331,7 +387,25 @@ try {
     if ($ActualHash -ne $ExpectedHash) {
         throw "Checksum verification failed."
     }
-    Write-Success "[3/4] Cryptographic checksum verified"
+
+    $Openssl = Get-Command openssl -ErrorAction SilentlyContinue
+    if ($Openssl) {
+        $PubKeyPath = Join-Path $TempDir "pub.pem"
+        @(
+            "-----BEGIN PUBLIC KEY-----",
+            "MCowBQYDK2VwAyEAlkMco1qVCU7q0MvdwoyourWFww2SSh2pFo6+IktBtfw=",
+            "-----END PUBLIC KEY-----"
+        ) | Set-Content -Path $PubKeyPath -Encoding Ascii
+        $SigRaw = Join-Path $TempDir "sig.raw"
+        & openssl enc -base64 -d -A -in $ChecksumSigFile -out $SigRaw
+        if ($LASTEXITCODE -ne 0) { throw "Release signature is not valid base64." }
+        & openssl pkeyutl -verify -rawin -pubin -inkey $PubKeyPath -in $ChecksumFile -sigfile $SigRaw
+        if ($LASTEXITCODE -ne 0) { throw "Release signature verification failed." }
+        Write-Success "[3/4] Checksum and signature verified"
+    } else {
+        Write-Warn "openssl not found; release signature NOT verified. Install openssl for full verification."
+        Write-Success "[3/4] Checksum verified (signature skipped: openssl not found)"
+    }
 
     Write-Step "[4/4] Installing binary to $EffectiveInstallDir..."
     if (-not (Test-Path $EffectiveInstallDir)) {

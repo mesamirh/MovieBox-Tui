@@ -13,6 +13,11 @@ on:
 
 permissions:
   contents: read
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -23,17 +28,28 @@ jobs:
     steps:
       - name: Determine ref
         id: ref
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            REF="${{ github.event.inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if ! echo "$INPUT_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$'; then
+              echo "::error::Invalid tag '$INPUT_TAG' (expected e.g. v0.1.30)."
+              exit 1
+            fi
+            REF="$INPUT_TAG"
           else
             REF="${{ github.event.workflow_run.head_sha }}"
           fi
           echo "target_ref=$REF" >> $GITHUB_OUTPUT
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           ref: ${{ steps.ref.outputs.target_ref }}
+
+      - uses: ./.github/actions/get-version
+        id: ver
 
       - name: Skip when no release was published or version already exists
         id: release_gate
@@ -41,7 +57,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION=$(grep '^version =' Cargo.toml | head -1 | awk -F'"' '{print $2}')
+          VERSION="${{ steps.ver.outputs.version }}"
           if ! gh release view "v$VERSION" --repo "${{ github.repository }}" --json id > /dev/null 2>&1; then
             echo "Release run finished without publishing v$VERSION (no new GitHub release). Nothing to do."
             echo "publish=false" >> "$GITHUB_OUTPUT"
@@ -54,22 +70,29 @@ jobs:
 
       - name: Confirm version
         if: ${{ steps.release_gate.outputs.publish != 'false' }}
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          VERSION=$(grep '^version =' Cargo.toml | head -1 | awk -F'"' '{print $2}')
+          VERSION="${{ steps.ver.outputs.version }}"
           echo "Publishing version $VERSION from ${{ steps.ref.outputs.target_ref }}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "v$VERSION" != "${{ github.event.inputs.tag }}" ]; then
-            echo "Cargo.toml version v$VERSION does not match requested tag ${{ github.event.inputs.tag }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "v$VERSION" != "$INPUT_TAG" ]; then
+            echo "Cargo.toml version v$VERSION does not match requested tag $INPUT_TAG"
             exit 1
           fi
 
       - name: Install Rust
         if: ${{ steps.release_gate.outputs.publish != 'false' }}
-        uses: dtolnay/rust-toolchain@stable
+        uses: ./.github/actions/setup-rust
         with:
-          toolchain: 1.90.0
+          cache-prefix-key: "publish"
+
+      - name: Exchange OIDC token with crates.io
+        if: ${{ steps.release_gate.outputs.publish != 'false' }}
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: crates-io-auth
 
       - name: Publish to crates.io
         if: ${{ steps.release_gate.outputs.publish != 'false' }}
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
         run: cargo publish --locked

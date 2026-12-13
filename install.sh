@@ -12,6 +12,7 @@ FORCE=0
 DRY_RUN=0
 NO_MODIFY_PATH=0
 UNINSTALL=0
+PURGE=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -55,6 +56,11 @@ while [ $# -gt 0 ]; do
             UNINSTALL=1
             shift
             ;;
+        --purge)
+            PURGE=1
+            UNINSTALL=1
+            shift
+            ;;
         --help|-h)
             cat << 'EOF'
 MovieBox-TUI Installer
@@ -70,6 +76,7 @@ OPTIONS:
         --dry-run          Perform preflight checks without writing files
         --no-modify-path   Do not modify shell profile configuration
         --uninstall        Uninstall MovieBox-TUI from your system
+        --purge            With --uninstall: also remove config/data/cache
     -h, --help             Show this help message
 EOF
             exit 0
@@ -324,8 +331,16 @@ run_spinner() {
 
 do_uninstall() {
     print_header
+    if [ "$DRY_RUN" -eq 1 ]; then
+        log_step "[Dry Run] Would uninstall $APP_NAME (no files will be removed)."
+        if command -v "$BIN_NAME" >/dev/null 2>&1; then
+            log_step "[Dry Run] Would remove: $(command -v "$BIN_NAME")"
+        fi
+        log_step "[Dry Run] Would remove: $HOME/.local/bin/$BIN_NAME (if present)"
+        exit 0
+    fi
     log_step "Uninstalling $APP_NAME..."
-    
+
     local found=0
     local target_paths=(
         "$HOME/.local/bin/$BIN_NAME"
@@ -334,13 +349,15 @@ do_uninstall() {
     if [ -n "${PREFIX:-}" ]; then
         target_paths+=("$PREFIX/bin/$BIN_NAME")
     fi
-
-    if command -v "$BIN_NAME" >/dev/null 2>&1; then
-        local current_path
-        current_path=$(command -v "$BIN_NAME")
-        target_paths+=("$current_path")
+    if [ -n "${CUSTOM_DIR:-}" ]; then
+        target_paths+=("$CUSTOM_DIR/$BIN_NAME")
     fi
 
+    if command -v "$BIN_NAME" >/dev/null 2>&1; then
+        target_paths+=("$(command -v "$BIN_NAME")")
+    fi
+
+    local removed_dirs=()
     for path in "${target_paths[@]}"; do
         if [ -n "$path" ] && [ -f "$path" ]; then
             if [ -w "$path" ] || [ -w "$(dirname "$path")" ]; then
@@ -352,8 +369,60 @@ do_uninstall() {
                 log_success "Removed $path (with sudo)"
                 found=1
             fi
+            removed_dirs+=("$(dirname "$path")")
         fi
     done
+
+    for dir in "${removed_dirs[@]+"${removed_dirs[@]}"}"; do
+        rm -f "$dir/$BIN_NAME.old" "$dir/$BIN_NAME.old.exe" 2>/dev/null || true
+        rm -f "$dir"/."$BIN_NAME".new.* "$dir"/.moviebox_update_staged* 2>/dev/null || true
+        rm -f "$dir/moviebox_update_failed.txt" "$dir/moviebox_update_helper.bat" 2>/dev/null || true
+    done
+
+    local rc_files=("$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.config/fish/config.fish")
+    for rc in "${rc_files[@]}"; do
+        [ -f "$rc" ] || continue
+        local changed=0
+        for dir in "${removed_dirs[@]+"${removed_dirs[@]}"}"; do
+            local tmp_rc
+            tmp_rc=$(mktemp)
+            grep -v -F -x \
+                -e "export PATH=\"$dir:\$PATH\"" \
+                -e "fish_add_path $dir" \
+                -e "fish_add_path '$dir'" \
+                "$rc" > "$tmp_rc" || true
+            if ! cmp -s "$rc" "$tmp_rc"; then
+                cat "$tmp_rc" > "$rc"
+                changed=1
+            fi
+            rm -f "$tmp_rc"
+        done
+        if [ "$changed" -eq 1 ]; then
+            log_success "Removed PATH entry from $rc"
+        fi
+    done
+
+    if [ "$PURGE" -eq 1 ]; then
+        local purge_dirs=(
+            "${XDG_CONFIG_HOME:-$HOME/.config}/moviebox-tui"
+            "${XDG_DATA_HOME:-$HOME/.local/share}/moviebox-tui"
+            "${XDG_CACHE_HOME:-$HOME/.cache}/moviebox-tui"
+            "$HOME/.config/moviebox-tui"
+            "$HOME/Library/Application Support/moviebox-tui"
+            "$HOME/Library/Caches/moviebox-tui"
+        )
+        for pdir in "${purge_dirs[@]}"; do
+            case "$pdir" in
+                "$HOME"/*)
+                    if [ -d "$pdir" ]; then
+                        rm -rf "$pdir"
+                        log_success "Purged $pdir"
+                        found=1
+                    fi
+                    ;;
+            esac
+        done
+    fi
 
     if [ "$found" -eq 1 ]; then
         log_success "$APP_NAME was successfully uninstalled."
@@ -513,15 +582,24 @@ fi
 TMP_DIR=$(mktemp -d)
 
 if [ -n "${MOVIEBOX_RELEASE_URL:-}" ]; then
+    case "${MOVIEBOX_RELEASE_URL}" in
+        https://*|http://127.0.0.1*|http://localhost*)
+            ;;
+        *)
+            log_error "MOVIEBOX_RELEASE_URL must use https:// (loopback http://127.0.0.1 or http://localhost allowed for local mirrors)."
+            exit 1
+            ;;
+    esac
     URL="${MOVIEBOX_RELEASE_URL%/}/$FILE"
     CHECKSUM_URL="${MOVIEBOX_RELEASE_URL%/}/SHA256SUMS"
 else
     URL="https://github.com/$REPO/releases/download/$TARGET_VERSION/$FILE"
     CHECKSUM_URL="https://github.com/$REPO/releases/download/$TARGET_VERSION/SHA256SUMS"
 fi
+SIG_URL="${CHECKSUM_URL%SHA256SUMS}SHA256SUMS.sig"
 
 download_files() {
-    if ! curl -fsSL "$URL" -o "$TMP_DIR/$FILE"; then
+    if ! curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 -C - "$URL" -o "$TMP_DIR/$FILE"; then
         if [ "$IS_TERMUX" -eq 1 ]; then
             printf "\n" >&2
             log_error "Failed to download $FILE."
@@ -531,7 +609,22 @@ download_files() {
         fi
         return 1
     fi
-    curl -fsSL "$CHECKSUM_URL" -o "$TMP_DIR/SHA256SUMS"
+    curl -fsSL --retry 3 --connect-timeout 10 "$CHECKSUM_URL" -o "$TMP_DIR/SHA256SUMS" || return 1
+    curl -fsSL --retry 3 --connect-timeout 10 "$SIG_URL" -o "$TMP_DIR/SHA256SUMS.sig" || return 1
+}
+
+verify_signature() {
+    if ! command -v openssl >/dev/null 2>&1; then
+        touch "$TMP_DIR/sig_skipped"
+        return 0
+    fi
+    cat > "$TMP_DIR/pub.pem" <<'EOF'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAlkMco1qVCU7q0MvdwoyourWFww2SSh2pFo6+IktBtfw=
+-----END PUBLIC KEY-----
+EOF
+    openssl enc -base64 -d -A -in "$TMP_DIR/SHA256SUMS.sig" -out "$TMP_DIR/sig.raw" >/dev/null 2>&1 || return 1
+    openssl pkeyutl -verify -rawin -pubin -inkey "$TMP_DIR/pub.pem" -in "$TMP_DIR/SHA256SUMS" -sigfile "$TMP_DIR/sig.raw" >/dev/null 2>&1
 }
 
 run_spinner "[2/4] Downloading $FILE" download_files || exit 1
@@ -558,8 +651,17 @@ verify_checksum() {
     [ "$actual_sha" = "$expected_sha" ]
 }
 
-run_spinner "[3/4] Verifying SHA256 checksum" verify_checksum || exit 1
-log_success "[3/4] Cryptographic checksum verified"
+verify_all() {
+    verify_checksum && verify_signature
+}
+
+run_spinner "[3/4] Verifying checksum and release signature" verify_all || exit 1
+if [ -f "$TMP_DIR/sig_skipped" ]; then
+    log_warn "openssl not found; release signature NOT verified. Install openssl for full verification."
+    log_success "[3/4] Checksum verified (signature skipped: openssl not found)"
+else
+    log_success "[3/4] Checksum and signature verified"
+fi
 
 mkdir -p "$INSTALL_DIR" 2>/dev/null || true
 if [ ! -w "$INSTALL_DIR" ] && [ ! -w "$(dirname "$INSTALL_DIR")" ]; then
@@ -600,6 +702,9 @@ if [ "$DRY_RUN" -eq 0 ]; then
     smoke_status=$?
     set -e
     if [ "$smoke_status" -ne 0 ]; then
+        if [ -f "$APP_PATH.old" ]; then
+            cp "$APP_PATH.old" "$APP_PATH" 2>/dev/null && log_warn "Restored previous binary from $APP_PATH.old"
+        fi
         log_error "Installed binary failed execution smoke test ($APP_PATH, exit code $smoke_status):"
         if [ -n "$smoke_output" ]; then
             printf "  %s\n" "$smoke_output" >&2
@@ -620,38 +725,38 @@ SHELL_MODIFIED=""
 if [ "$NO_MODIFY_PATH" -eq 0 ]; then
     if ! echo "$PATH" | tr ':' '\n' | grep -Fqx "$INSTALL_DIR"; then
         CURRENT_SHELL=$(basename "${SHELL:-bash}")
-        RC_FILE=""
+        RC_FILES=()
         case "$CURRENT_SHELL" in
             zsh)
-                RC_FILE="$HOME/.zshrc"
+                RC_FILES=("$HOME/.zshrc")
                 ;;
             bash)
-                if [ -f "$HOME/.bashrc" ]; then
-                    RC_FILE="$HOME/.bashrc"
-                elif [ -f "$HOME/.bash_profile" ]; then
-                    RC_FILE="$HOME/.bash_profile"
-                else
-                    RC_FILE="$HOME/.bashrc"
-                fi
+                RC_FILES=("$HOME/.bashrc" "$HOME/.bash_profile")
                 ;;
             fish)
-                RC_FILE="$HOME/.config/fish/config.fish"
+                RC_FILES=("$HOME/.config/fish/config.fish")
                 ;;
         esac
 
-        if [ -n "$RC_FILE" ]; then
+        ESCAPED_BASH=$(printf '%s' "$INSTALL_DIR" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g')
+        ESCAPED_FISH=$(printf '%s' "$INSTALL_DIR" | sed "s/'/'\\\\''/g")
+        BASH_LINE="export PATH=\"$ESCAPED_BASH:\$PATH\""
+        FISH_LINE="fish_add_path '$ESCAPED_FISH'"
+
+        for RC_FILE in "${RC_FILES[@]}"; do
             mkdir -p "$(dirname "$RC_FILE")"
-            if [ -f "$RC_FILE" ] && grep -Fq -- "$INSTALL_DIR" "$RC_FILE"; then
-                :
+            touch "$RC_FILE" 2>/dev/null || continue
+            if [ "$CURRENT_SHELL" = "fish" ]; then
+                LINE="$FISH_LINE"
             else
-                if [ "$CURRENT_SHELL" = "fish" ]; then
-                    printf "\nfish_add_path %s\n" "$INSTALL_DIR" >> "$RC_FILE"
-                else
-                    printf "\nexport PATH=\"%s:\$PATH\"\n" "$INSTALL_DIR" >> "$RC_FILE"
-                fi
-                SHELL_MODIFIED="$RC_FILE"
+                LINE="$BASH_LINE"
             fi
-        fi
+            if grep -Fxq -- "$LINE" "$RC_FILE"; then
+                continue
+            fi
+            printf "\n%s\n" "$LINE" >> "$RC_FILE"
+            SHELL_MODIFIED="$RC_FILE"
+        done
     fi
 fi
 

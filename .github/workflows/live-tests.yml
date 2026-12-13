@@ -1,13 +1,6 @@
 name: Live Stream Verification
 
-# Opt-in live-network suite (tests/live_stream_verification.rs is #[ignore]d
-# in normal CI). Runs weekly and on demand so provider breakage is noticed
-# even though PR CI stays offline and deterministic. Failures here do not
-# block merges: the check is informational until the suite proves stable.
-
 on:
-  schedule:
-    - cron: "17 5 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -23,11 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          toolchain: 1.90.0
-      - uses: Swatinem/rust-cache@v2
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
         with:
-          prefix-key: "live-tests"
+          cache-prefix-key: "live-tests"
       - run: cargo test --test live_stream_verification --all-features --locked -- --ignored --nocapture

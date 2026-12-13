@@ -1,0 +1,32 @@
+name: Setup Android NDK
+description: Install the Android NDK and export clang/linker env vars for aarch64-linux-android builds.
+
+outputs:
+  ndk-path:
+    description: Path to the installed NDK
+    value: ${{ steps.setup-ndk.outputs.ndk-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Android NDK
+      id: setup-ndk
+      uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
+      with:
+        ndk-version: r26d
+        add-to-path: false
+    - name: Export NDK environment
+      shell: bash
+      env:
+        NDK_PATH: ${{ steps.setup-ndk.outputs.ndk-path }}
+      run: |
+        TOOLCHAIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        {
+          echo "TOOLCHAIN=$TOOLCHAIN"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLCHAIN/aarch64-linux-android24-clang"
+          echo "CC_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android24-clang"
+          echo "CXX_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android24-g++"
+          echo "AR_aarch64_linux_android=$TOOLCHAIN/llvm-ar"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_AR=$TOOLCHAIN/llvm-ar"
+        } >> "$GITHUB_ENV"
+        echo "$TOOLCHAIN" >> "$GITHUB_PATH"

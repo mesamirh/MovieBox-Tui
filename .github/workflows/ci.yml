@@ -18,15 +18,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          toolchain: 1.90.0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
           components: rustfmt, clippy
           targets: x86_64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: "ci-hygiene"
+          cache-prefix-key: "ci-hygiene"
       - run: cargo fmt --check
       - name: Validate Unix installer syntax
         run: bash -n install.sh
@@ -47,20 +46,23 @@ jobs:
       - name: Verify musl target compilation
         run: cargo check --locked --target x86_64-unknown-linux-musl
       - name: Audit dependencies
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
-          tool: cargo-audit
-      - run: cargo audit
+          tool: cargo-audit@0.22.2
+      - run: cargo audit -D warnings
+      - name: Dependency licenses and bans
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny check
       - name: Verify package
         run: cargo package --locked
       - name: Verify documentation build
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
-          tool: mdbook
+          tool: mdbook@0.4.48
       - name: Test mdBook build
-        run: |
-          cp CHANGELOG.md docs/changelog.md && cp CONTRIBUTING.md docs/contributing.md
-          mdbook build
+        run: bash scripts/build-docs.sh
 
   build-and-test:
     name: Build and test (${{ matrix.os }})
@@ -71,18 +73,17 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          toolchain: 1.90.0
-      - uses: Swatinem/rust-cache@v2
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
         with:
-          prefix-key: "ci-build-test-${{ matrix.os }}"
+          cache-prefix-key: "ci-build-test-${{ matrix.os }}"
       - run: cargo build --all-features --locked
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
       - name: Run test suite with isolated configuration
         env:
           MOVIEBOX_CONFIG_DIR: ${{ runner.temp }}/mb_config
@@ -90,3 +91,19 @@ jobs:
         run: cargo nextest run --all-features --locked
       - name: Smoke-test binary startup
         run: cargo run --all-features --locked -- --version
+
+  android-check:
+    name: Android compile check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: aarch64-linux-android
+          cache-prefix-key: "ci-android-check"
+      - uses: ./.github/actions/setup-android-ndk
+      - name: Check Android target
+        run: cargo check --locked --target aarch64-linux-android --all-features

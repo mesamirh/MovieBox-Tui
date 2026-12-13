@@ -11,6 +11,10 @@ on:
         description: "Release tag to mirror into Homebrew and Scoop (e.g. v0.1.23)"
         required: true
 
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   update-manifests:
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
@@ -21,19 +25,29 @@ jobs:
     steps:
       - name: Determine ref
         id: ref
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            REF="${{ github.event.inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if ! echo "$INPUT_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$'; then
+              echo "::error::Invalid tag '$INPUT_TAG' (expected e.g. v0.1.30)."
+              exit 1
+            fi
+            REF="$INPUT_TAG"
           else
-            REF="${{ github.event.workflow_run.head_sha }}"
+            REF="main"
           fi
           echo "target_ref=$REF" >> $GITHUB_OUTPUT
 
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.ref.outputs.target_ref }}
           fetch-depth: 0
+
+      - uses: ./.github/actions/get-version
+        id: ver
 
       - name: Skip when no release was published
         id: release_gate
@@ -41,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="v$(grep '^version =' Cargo.toml | head -1 | awk -F'"' '{print $2}')"
+          VERSION="v${{ steps.ver.outputs.version }}"
           if gh release view "$VERSION" --repo "${{ github.repository }}" --json id > /dev/null 2>&1; then
             echo "update=true" >> "$GITHUB_OUTPUT"
           else
@@ -52,39 +66,33 @@ jobs:
       - name: Get Release Data
         id: release
         if: ${{ steps.release_gate.outputs.update != 'false' }}
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          VERSION="v$(grep '^version =' Cargo.toml | head -1 | awk -F'"' '{print $2}')"
+          VERSION="v${{ steps.ver.outputs.version }}"
           CLEAN_VERSION="${VERSION#v}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "$VERSION" != "${{ github.event.inputs.tag }}" ]; then
-            echo "Cargo.toml version $VERSION does not match requested tag ${{ github.event.inputs.tag }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "$VERSION" != "$INPUT_TAG" ]; then
+            echo "Cargo.toml version $VERSION does not match requested tag $INPUT_TAG"
             exit 1
+          fi
+          CURRENT="$(grep -o 'VERSION = "[^"]*"' Formula/moviebox-tui.rb | head -1 | sed 's/.*"/v/; s/"//')"
+          if [ "$VERSION" = "$CURRENT" ]; then
+            echo "Manifests already at $VERSION; nothing to do."
+            echo "skip=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          OLDEST="$(printf '%s\n%s\n' "$CURRENT" "$VERSION" | sort -V | head -1)"
+          if [ "$OLDEST" = "$VERSION" ]; then
+            echo "Target $VERSION is not newer than current manifest $CURRENT; skipping."
+            echo "skip=true" >> $GITHUB_OUTPUT
+            exit 0
           fi
           echo "version=$CLEAN_VERSION" >> $GITHUB_OUTPUT
           echo "tag=$VERSION" >> $GITHUB_OUTPUT
 
-          BASE_URL="https://github.com/${{ github.repository }}/releases/download/$VERSION"
-          curl -fsSL --retry 3 "$BASE_URL/SHA256SUMS" -o SHA256SUMS
-
-          macos_sha=$(awk '$2 == "MovieBox_macOS_Universal.tar.gz" {print $1}' SHA256SUMS)
-          linux_x64_sha=$(awk '$2 == "MovieBox_Linux_x64.tar.gz" {print $1}' SHA256SUMS)
-          linux_arm64_sha=$(awk '$2 == "MovieBox_Linux_arm64.tar.gz" {print $1}' SHA256SUMS)
-          windows_x64_sha=$(awk '$2 == "MovieBox_Windows_x64.zip" {print $1}' SHA256SUMS)
-          windows_arm64_sha=$(awk '$2 == "MovieBox_Windows_arm64.zip" {print $1}' SHA256SUMS)
-
-          for sha in "$macos_sha" "$linux_x64_sha" "$linux_arm64_sha" "$windows_x64_sha" "$windows_arm64_sha"; do
-            if [[ ! "$sha" =~ ^[0-9a-fA-F]{64}$ ]]; then
-              echo "::error::Invalid or missing SHA256 checksum in release manifest: $sha"
-              exit 1
-            fi
-          done
-
-          echo "macos_sha=$macos_sha" >> $GITHUB_OUTPUT
-          echo "linux_x64_sha=$linux_x64_sha" >> $GITHUB_OUTPUT
-          echo "linux_arm64_sha=$linux_arm64_sha" >> $GITHUB_OUTPUT
-          echo "windows_x64_sha=$windows_x64_sha" >> $GITHUB_OUTPUT
-          echo "windows_arm64_sha=$windows_arm64_sha" >> $GITHUB_OUTPUT
+          bash scripts/verify-sums.sh "$VERSION" "${{ github.repository }}"
       - name: Update Formula
-        if: ${{ steps.release_gate.outputs.update != 'false' }}
+        if: ${{ (steps.release_gate.outputs.update != 'false' && steps.release.outputs.skip != 'true') }}
         run: |
           FORMULA_FILE="Formula/moviebox-tui.rb"
           VERSION="${{ steps.release.outputs.version }}"
@@ -94,7 +102,7 @@ jobs:
           sed -i "s/LINUX_ARM64_SHA256 = \".*\"/LINUX_ARM64_SHA256 = \"${{ steps.release.outputs.linux_arm64_sha }}\"/" "$FORMULA_FILE"
 
       - name: Update Scoop Manifest
-        if: ${{ steps.release_gate.outputs.update != 'false' }}
+        if: ${{ (steps.release_gate.outputs.update != 'false' && steps.release.outputs.skip != 'true') }}
         run: |
           MANIFEST="bucket/moviebox-tui.json"
           VERSION="${{ steps.release.outputs.version }}"
@@ -112,9 +120,15 @@ jobs:
              "$MANIFEST" > "${MANIFEST}.tmp" && mv "${MANIFEST}.tmp" "$MANIFEST"
 
       - name: Commit and Push Changes
-        if: ${{ steps.release_gate.outputs.update != 'false' }}
-        uses: stefanzweifel/git-auto-commit-action@v7
-        with:
-          commit_message: "chore(dist): update formula and scoop manifest to v${{ steps.release.outputs.version }}"
-          file_pattern: "Formula/moviebox-tui.rb bucket/moviebox-tui.json"
-          branch: main
+        if: ${{ (steps.release_gate.outputs.update != 'false' && steps.release.outputs.skip != 'true') }}
+        run: |
+          if git diff --quiet -- Formula/moviebox-tui.rb bucket/moviebox-tui.json; then
+            echo "No manifest changes."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/moviebox-tui.rb bucket/moviebox-tui.json
+          git commit -m "chore(dist): update formula and scoop manifest to v${{ steps.release.outputs.version }}"
+          git pull --rebase origin main
+          git push origin HEAD:main

@@ -1,0 +1,22 @@
+name: Get package version
+description: Read the moviebox-tui version from Cargo.toml via cargo metadata.
+
+outputs:
+  version:
+    description: Bare package version (no leading v)
+    value: ${{ steps.version.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read version from Cargo.toml
+      id: version
+      shell: bash
+      run: |
+        VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="moviebox-tui") | .version')
+        if [ -z "$VERSION" ] || [ "$VERSION" = "null" ]; then
+          echo "::error::Could not read package version from cargo metadata."
+          exit 1
+        fi
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        echo "moviebox-tui version: $VERSION"

@@ -1,0 +1,32 @@
+name: Setup Rust
+description: Install the pinned Rust toolchain and enable the shared cargo cache.
+
+inputs:
+  toolchain:
+    description: Rust toolchain version/channel
+    required: false
+    default: "1.90.0"
+  components:
+    description: Extra rustup components (comma-separated)
+    required: false
+    default: ""
+  targets:
+    description: Extra rust targets (comma-separated)
+    required: false
+    default: ""
+  cache-prefix-key:
+    description: Prefix key for Swatinem/rust-cache (keep per-target/per-OS variants unique)
+    required: false
+    default: "moviebox-tui"
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        prefix-key: ${{ inputs.cache-prefix-key }}
