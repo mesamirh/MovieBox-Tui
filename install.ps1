@@ -6,8 +6,12 @@ param(
     [switch]$NoModifyPath,
     [switch]$Uninstall,
     [switch]$Purge,
+    [switch]$Quiet,
+    [Alias("y")][switch]$Yes,
     [switch]$Help
 )
+if ($env:CI) { $Quiet = $true }
+if (-not $InstallDir -and $env:MOVIEBOX_INSTALL_DIR) { $InstallDir = $env:MOVIEBOX_INSTALL_DIR }
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -29,7 +33,7 @@ if ($Help) {
 MovieBox-TUI Installer (Windows PowerShell)
 
 USAGE:
-    irm https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.ps1 | iex
+    irm https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.ps1 | iex
     .\install.ps1 [OPTIONS]
 
 OPTIONS:
@@ -40,17 +44,38 @@ OPTIONS:
     -NoModifyPath        Do not modify User PATH environment variable
     -Uninstall           Uninstall MovieBox-TUI from your system
     -Purge               Remove user config, cache, data, and PATH entry (with -Uninstall)
+    -Quiet               Only print errors and the final summary
+    -Yes                 Answer yes to prompts (reinstall/update, close running app)
     -Help                Show this help message
+
+ADVANCED ENVIRONMENT:
+    MOVIEBOX_RELEASE_URL Download releases from this base URL instead of
+                         GitHub (https, or http loopback for mirrors/tests)
+    MOVIEBOX_INSTALL_DIR Same as -InstallDir
+
+Running a downloaded copy of this file needs:
+    powershell -ExecutionPolicy Bypass -File .\install.ps1
+(the irm | iex one-liner above is unaffected by execution policy)
 "@
     return
 }
 
 function Invoke-WithRetry {
     param([string]$Uri, [string]$OutFile)
+    $CurlExe = Get-Command "curl.exe" -ErrorAction SilentlyContinue
     $Attempt = 1
     while ($true) {
         try {
-            Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -TimeoutSec 180
+            if ($CurlExe) {
+                if ($Quiet) {
+                    & curl.exe -fsSL --retry 3 --connect-timeout 10 --speed-limit 1024 --speed-time 20 -o $OutFile $Uri
+                } else {
+                    & curl.exe -fSL --progress-bar --retry 3 --connect-timeout 10 --speed-limit 1024 --speed-time 20 -o $OutFile $Uri
+                }
+                if ($LASTEXITCODE -ne 0) { throw "curl.exe failed with exit code $LASTEXITCODE" }
+            } else {
+                Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -TimeoutSec 180
+            }
             return
         } catch {
             if ($Attempt -ge 3) { throw }
@@ -60,13 +85,23 @@ function Invoke-WithRetry {
     }
 }
 
-function Write-Step { param([string]$Message) Write-Host "  > " -ForegroundColor Cyan -NoNewline; Write-Host $Message }
-function Write-Success { param([string]$Message) Write-Host "  + " -ForegroundColor Green -NoNewline; Write-Host $Message }
+function Write-Step { param([string]$Message) if ($Quiet) { return }; Write-Host "  > " -ForegroundColor Cyan -NoNewline; Write-Host $Message }
+function Write-Success { param([string]$Message) if ($Quiet) { return }; Write-Host "  + " -ForegroundColor Green -NoNewline; Write-Host $Message }
 function Write-Warn { param([string]$Message) Write-Host "  ! " -ForegroundColor Yellow -NoNewline; Write-Host $Message }
 function Write-Err { param([string]$Message) Write-Host "  x " -ForegroundColor Red -NoNewline; Write-Host $Message }
 
-if ($Version -and $Version[0] -ne "v") {
+if (-not $Version -and $env:MOVIEBOX_RELEASE_URL) { $Version = "local-test" }
+if ($Version -and $Version[0] -ne "v" -and $Version -ne "local-test") {
     $Version = "v$Version"
+}
+
+$MirrorBaseUrl = $null
+if ($env:MOVIEBOX_RELEASE_URL) {
+    $MirrorUrl = $env:MOVIEBOX_RELEASE_URL.TrimEnd("/")
+    if ($MirrorUrl -notmatch '^https://' -and $MirrorUrl -notmatch '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/|$)') {
+        throw "MOVIEBOX_RELEASE_URL must use https:// (loopback http allowed for local mirrors)."
+    }
+    $MirrorBaseUrl = $MirrorUrl
 }
 
 function Get-UserPathRaw {
@@ -114,6 +149,12 @@ function Add-ToUserPath {
         $joined = if ($raw.Trim()) { "$raw;$Directory" } else { $Directory }
         Set-UserPathRaw -NewPath $joined -ValueKind $kind
         Broadcast-EnvironmentChange
+        $verifyKind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        $rawAfter = Get-UserPathRaw -Kind ([ref]$verifyKind)
+        $normalizedAfter = @($rawAfter -split ";" | Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\").ToLowerInvariant() })
+        if ($normalizedAfter -notcontains $Directory.TrimEnd("\").ToLowerInvariant()) {
+            throw "Failed to persist PATH entry for $Directory in the User environment."
+        }
         return $true
     }
     return $false
@@ -132,60 +173,9 @@ function Remove-FromUserPath {
     return $true
 }
 
-function Get-TerminalCols {
-    $Cols = 80
-    try {
-        if ($Host.UI.RawUI.WindowSize.Width -gt 0) {
-            $Cols = $Host.UI.RawUI.WindowSize.Width
-        }
-    } catch {
-        $Cols = 80
-    }
-    return $Cols
-}
-
 function Print-Header {
-    $Cols = Get-TerminalCols
-
-    if ($Cols -ge 65) {
-        $BannerWidth = 60
-        $Lines = @(
-            " __  __            _      ____              _____ _   _ ___ ",
-            "|  \/  | _____   _(_) ___| __ )  _____  __ |_   _| | | |_ _|",
-            "| |\/| |/ _ \ \ / / |/ _ \  _ \ / _ \ \/ /   | | | | | || | ",
-            "| |  | | (_) \ V /| |  __/ |_) | (_) >  <    | | | |_| || | ",
-            "|_|  |_|\___/ \_/ |_|\___|____/ \___/_/\_\   |_|  \___/|___|"
-        )
-    } elseif ($Cols -ge 36) {
-        $BannerWidth = 31
-        $Lines = @(
-            "█▀▄▀█ █▀█ █ █ █ █▀▀ █▀▄ █▀█ ▀▄▀",
-            "█ ▀ █ █▄█ ▀▄▀ █ ██▄ █▄▀ █▄█ █ █"
-        )
-    } else {
-        $BannerWidth = 12
-        $Lines = @(
-            "MovieBox-TUI"
-        )
-    }
-
-    $BannerPad = [Math]::Max(0, [int][Math]::Floor(($Cols - $BannerWidth) / 2))
-    $Sub = "Official Installer"
-    $SubPad = [Math]::Max(0, [int][Math]::Floor(($Cols - $Sub.Length) / 2))
-
-    foreach ($Line in $Lines) {
-        if ($BannerPad -gt 0) {
-            Write-Host ((" " * $BannerPad) + $Line) -ForegroundColor Magenta
-        } else {
-            Write-Host $Line -ForegroundColor Magenta
-        }
-    }
-
-    if ($SubPad -gt 0) {
-        Write-Host ((" " * $SubPad) + $Sub + "`n") -ForegroundColor Cyan
-    } else {
-        Write-Host ($Sub + "`n") -ForegroundColor Cyan
-    }
+    if ($Quiet) { return }
+    Write-Host "  MovieBox-TUI installer`n"
 }
 
 function Do-Uninstall {
@@ -220,7 +210,7 @@ function Do-Uninstall {
             $RunningProcesses = Get-Process -Name "moviebox-tui" -ErrorAction SilentlyContinue
             if ($RunningProcesses) {
                 $IsInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
-                if ($IsInteractive) {
+                if ($IsInteractive -and -not $Yes) {
                     $Answer = Read-Host "moviebox-tui is running. Kill it and uninstall? [y/N]"
                     if ($Answer -notmatch "^[Yy]") {
                         Write-Warn "Aborting uninstall; close moviebox-tui and retry."
@@ -271,6 +261,13 @@ if ($Uninstall) {
 
 Print-Header
 
+try {
+    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($IsAdmin) {
+        Write-Warn "Running elevated: this installs to the administrator profile. For a normal per-user install, re-run from a non-elevated PowerShell."
+    }
+} catch {}
+
 $Architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 if ($Architecture -eq "ARM64") {
     $ArchiveName = "MovieBox_Windows_arm64.zip"
@@ -320,7 +317,7 @@ $ExePath = Join-Path $EffectiveInstallDir $BinName
 if (Test-Path $ExePath) {
     if (-not $Force) {
         $IsInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
-        if ($IsInteractive) {
+        if ($IsInteractive -and -not $Yes) {
             Write-Host ""
             Write-Warn "$AppName is already installed at $ExePath"
             Write-Host "  What would you like to do?"
@@ -328,15 +325,15 @@ if (Test-Path $ExePath) {
             Write-Host "    2) Uninstall"
             Write-Host "    3) Cancel"
             Write-Host ""
-            $Choice = Read-Host "  Enter choice [1-3] (default 1)"
+            $Choice = Read-Host "  Enter choice [1-3] (default 3)"
             if ($Choice -eq "2") {
                 Do-Uninstall
                 return
-            } elseif ($Choice -eq "3") {
+            } elseif ($Choice -ne "1") {
                 Write-Success "No changes made. Exiting."
                 return
             }
-        } else {
+        } elseif (-not $Yes) {
             try {
                 $CurrentVerOutput = (& $ExePath --version 2>&1 | Out-String)
                 if ($CurrentVerOutput -match "moviebox-tui\s+([\d\.]+)") {
@@ -363,7 +360,11 @@ New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
 
 $ZipFile = Join-Path $TempDir $ArchiveName
 $ChecksumFile = Join-Path $TempDir "SHA256SUMS"
-$BaseUrl = "https://github.com/$Repo/releases/download/$TargetVersion"
+if ($MirrorBaseUrl) {
+    $BaseUrl = $MirrorBaseUrl
+} else {
+    $BaseUrl = "https://github.com/$Repo/releases/download/$TargetVersion"
+}
 $Url = "$BaseUrl/$ArchiveName"
 $StagedExe = $null
 $BackupVerified = $false
@@ -387,8 +388,29 @@ try {
     if ($ActualHash -ne $ExpectedHash) {
         throw "Checksum verification failed."
     }
+    if (-not $env:MOVIEBOX_RELEASE_URL) {
+        if (-not (Select-String -Path $ChecksumFile -SimpleMatch "# release $TargetVersion" -Quiet)) {
+            throw "Signed checksums are not bound to $TargetVersion; refusing to install."
+        }
+    }
 
-    $Openssl = Get-Command openssl -ErrorAction SilentlyContinue
+    $OpensslCandidates = @()
+    $OpensslCmd = Get-Command openssl -ErrorAction SilentlyContinue
+    if ($OpensslCmd) { $OpensslCandidates += $OpensslCmd.Source }
+    $OpensslCandidates += @(
+        (Join-Path $env:ProgramFiles "Git\usr\bin\openssl.exe"),
+        (Join-Path $env:ProgramFiles "OpenSSL-Win64\bin\openssl.exe")
+    )
+    $Openssl = $null
+    foreach ($Candidate in $OpensslCandidates) {
+        if ($Candidate -and (Test-Path $Candidate)) {
+            $Ver = & $Candidate version 2>$null
+            if ($Ver -match '^OpenSSL [13]\.') {
+                $Openssl = $Candidate
+                break
+            }
+        }
+    }
     if ($Openssl) {
         $PubKeyPath = Join-Path $TempDir "pub.pem"
         @(
@@ -397,17 +419,17 @@ try {
             "-----END PUBLIC KEY-----"
         ) | Set-Content -Path $PubKeyPath -Encoding Ascii
         $SigRaw = Join-Path $TempDir "sig.raw"
-        & openssl enc -base64 -d -A -in $ChecksumSigFile -out $SigRaw
+        & $Openssl enc -base64 -d -A -in $ChecksumSigFile -out $SigRaw
         if ($LASTEXITCODE -ne 0) { throw "Release signature is not valid base64." }
-        & openssl pkeyutl -verify -rawin -pubin -inkey $PubKeyPath -in $ChecksumFile -sigfile $SigRaw
+        & $Openssl pkeyutl -verify -rawin -pubin -inkey $PubKeyPath -in $ChecksumFile -sigfile $SigRaw
         if ($LASTEXITCODE -ne 0) { throw "Release signature verification failed." }
         Write-Success "[3/4] Checksum and signature verified"
     } else {
-        Write-Warn "openssl not found; release signature NOT verified. Install openssl for full verification."
-        Write-Success "[3/4] Checksum verified (signature skipped: openssl not found)"
+        throw "openssl (OpenSSL 3) is required to verify the release signature; refusing to install unverified. Install OpenSSL (e.g. 'winget install ShiningLight.OpenSSL.Light' or Git for Windows), add it to PATH, and re-run."
     }
 
     Write-Step "[4/4] Installing binary to $EffectiveInstallDir..."
+    Write-Host "  (Antivirus may pause briefly while scanning the new binary.)" -ForegroundColor DarkGray
     if (-not (Test-Path $EffectiveInstallDir)) {
         New-Item -ItemType Directory -Force -Path $EffectiveInstallDir | Out-Null
     }
@@ -435,6 +457,13 @@ try {
 
     $RunningProcesses = Get-Process -Name "moviebox-tui" -ErrorAction SilentlyContinue
     if ($RunningProcesses) {
+        $IsInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
+        if ($IsInteractive -and -not $Force -and -not $Yes) {
+            $Answer = Read-Host "moviebox-tui is running; updating will close it. Close it now? [y/N]"
+            if ($Answer -notmatch "^[Yy]") {
+                throw "moviebox-tui is running; close it and retry."
+            }
+        }
         $RunningProcesses | Stop-Process -Force
         # Wait until the exe is actually gone (AV/indexer can hold the lock
         # past process exit); only then is replacing it safe.
@@ -463,6 +492,11 @@ try {
     Move-Item -Path $StagedExe -Destination $ExePath -Force
     try { Unblock-File -Path $ExePath -ErrorAction SilentlyContinue } catch {}
     try {
+        $InstalledHash = (Get-FileHash -Path $ExePath -Algorithm SHA256).Hash.Trim().ToUpper()
+        $ExtractedHash = (Get-FileHash -Path $ExtractedExe -Algorithm SHA256).Hash.Trim().ToUpper()
+        if ($InstalledHash -ne $ExtractedHash) {
+            throw "Installed binary does not match the verified download (antivirus interference?)."
+        }
         & $ExePath --version 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "Installed binary failed its smoke test (exit code $LASTEXITCODE)."
@@ -487,6 +521,7 @@ try {
 }
 
 $PathModified = $false
+$SessionHadPath = (@($env:PATH -split ";") | ForEach-Object { $_.TrimEnd("\").ToLowerInvariant() }) -contains $EffectiveInstallDir.TrimEnd("\").ToLowerInvariant()
 if (-not $NoModifyPath) {
     if (Add-ToUserPath -Directory $EffectiveInstallDir) {
         $PathModified = $true
@@ -531,7 +566,8 @@ if (-not $PlayerDetected) {
     Write-Host "  [i] Note: A media player (mpv or VLC) is recommended for video playback.`n" -ForegroundColor Cyan
 }
 
-if ($PathModified) {
-    Write-Host "  [i] In existing terminal windows, restart the window or run:" -ForegroundColor Cyan
+if (-not $SessionHadPath -and -not $NoModifyPath) {
+    Write-Host "  [i] This terminal session does not have the install directory on PATH yet." -ForegroundColor Cyan
+    Write-Host "      Open a NEW terminal window, or run the binary directly:" -ForegroundColor Cyan
     Write-Host "      & `"$ExePath`"`n" -ForegroundColor White
 }
