@@ -2,7 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+- Add `--doctor` CLI diagnostics, single-instance file locking, `.part.lock` download locking with RAII cleanup, and 30-day stale partial sweeping.
+- Add offline stale-cache fallback for homepage, search, and details, plus `0700`/`0600` cache permissions and poster cache size/file caps.
+- Add bracketed paste, `Ctrl+Z` suspend (Unix), `Ctrl+O` provider popup, `Ctrl+A`/`E`/`K` editing shortcuts, `Home`/`End`/`PageUp`/`PageDown`/`g`/`G` navigation, `HighContrast` theme, and two-press `d` history delete confirmation.
+- Add `SECURITY.md`, `CODEOWNERS`, `deny.toml`, and offline tests (`addons_local_server`, `fourk_fixtures`, and `properties`).
+
 ### Fixed
+- Rewrite foreign, scheme-relative, and absolute-path URLs in DASH manifests without corrupting self-closing XML tags or namespaces, scope auth forwarding to the primary host, preserve `</dash:Period>` when injecting subtitles, and skip caching dynamic MPDs.
+- Format Stremio addon catalog `extra` as `key=value&...`, include `extra` in the addon catalog cache key, and parse `videoSize` as `u64` with non-finite float guards.
+- Fix MovieBox HTTP 403 session refresh and remove double `HostsExhausted` retries; capture `#EXTVLCOPT:` headers in M3U playlists and skip quoted URLs and title commas when parsing attributes.
+- Fix filtered player-picker bounds and state reset, notification overflow badges, `pending_preview` debouncing, sidecar 3s handoff guard, and cleanup of spawned player/sidecar PIDs on quit or panic.
 - Enable `ytdl=yes` for DASH `.mpd` playback in IINA (`--mpv-ytdl=yes`), skip `ytdl-raw-options-append` on IINA, and warn when `yt-dlp` is missing.
 - Prioritize MovieBox `play-info` releases over detector/resource entries so `Edge-Cache-Cookie` and `Referer` headers are kept on duplicate URLs.
 - Escape JSON strings in the `mpv` Lua progress tracker instead of using Lua `%q`, and persist `HistoryManager::update_progress` when `completed` flips without a higher timestamped progress value.
@@ -15,12 +25,14 @@
 - Verify Ed25519 signatures on `SHA256SUMS` (`SHA256SUMS.sig`) in the self-updater, stage and smoke-test binaries in `install.sh`/`install.ps1`, add per-session bearer tokens to the loopback proxy, require validators on download resume, and salvage valid `config.json` fields on partial schema mismatches.
 
 ### Changed
+- Replace `flexi_logger` (and transitive `chrono`) with an in-house rotating `FileLogger`, upgrade `hickory-resolver` to `0.26`, enable `overflow-checks = true` in release builds, and deduplicate four provider adapters with `delegate_provider!`.
+- Pin GitHub Actions to commit SHAs, sign `SHA256SUMS` with Ed25519 in releases and verify signatures/rollback in `install.sh` and `install.ps1`, and trim noisy bot/cron workflows.
 - Collapse repeated `RequestTaskHandles` methods into `task_slot_methods!`.
 - Clean up docs, merge `docs/known-issues.md` into `docs/debugging.md`, and note the `yt-dlp` requirement for IINA DASH playback.
 - Route providers through `DynProvider` and `DynReleaseProvider` adapters in `MovieBoxService`, add explicit path and config injection helpers, and group download-queue transitions on `AppState`.
 - Centralize subtitle fetching, poster decoding, and non-MovieBox release resolution, and remove dead or benchmark-only test files.
 - Fold `ReleaseProvider` into `Provider::episode_streams` and key `ANDROID_OPENERS_CACHE` / `FLATPAK_CACHE` on environment paths.
-- Split `keyboard.rs` key handling into focused handlers, move `tempfile` to `[dev-dependencies]`, and add a weekly opt-in `live-tests.yml` workflow.
+- Split `keyboard.rs` key handling into focused handlers, move `tempfile` to `[dev-dependencies]`, and add a manual opt-in `live-tests.yml` workflow.
 
 ## [0.1.30] - 2026-11-18
 
