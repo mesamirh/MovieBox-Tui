@@ -97,9 +97,11 @@ jobs:
           FORMULA_FILE="Formula/moviebox-tui.rb"
           VERSION="${{ steps.release.outputs.version }}"
           sed -i "s/VERSION = \".*\"/VERSION = \"$VERSION\"/" "$FORMULA_FILE"
-          sed -i "s/MACOS_SHA256 = \".*\"/MACOS_SHA256 = \"${{ steps.release.outputs.macos_sha }}\"/" "$FORMULA_FILE"
+          sed -i "s/MACOS_ARM64_SHA256 = \".*\"/MACOS_ARM64_SHA256 = \"${{ steps.release.outputs.macos_arm64_sha }}\"/" "$FORMULA_FILE"
+          sed -i "s/MACOS_X64_SHA256 = \".*\"/MACOS_X64_SHA256 = \"${{ steps.release.outputs.macos_x64_sha }}\"/" "$FORMULA_FILE"
           sed -i "s/LINUX_X64_SHA256 = \".*\"/LINUX_X64_SHA256 = \"${{ steps.release.outputs.linux_x64_sha }}\"/" "$FORMULA_FILE"
           sed -i "s/LINUX_ARM64_SHA256 = \".*\"/LINUX_ARM64_SHA256 = \"${{ steps.release.outputs.linux_arm64_sha }}\"/" "$FORMULA_FILE"
+          sed -i "s/LINUX_ARMV7_SHA256 = \".*\"/LINUX_ARMV7_SHA256 = \"${{ steps.release.outputs.linux_armv7_sha }}\"/" "$FORMULA_FILE"
 
       - name: Update Scoop Manifest
         if: ${{ (steps.release_gate.outputs.update != 'false' && steps.release.outputs.skip != 'true') }}

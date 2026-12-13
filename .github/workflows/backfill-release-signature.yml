@@ -1,0 +1,63 @@
+name: Backfill Release Signature
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to repair (e.g. v0.1.30)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    name: Sign and re-upload checksums for ${{ inputs.tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Validate tag and download checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid tag '$TAG' (expected e.g. v0.1.30)."
+            exit 1
+          fi
+          mkdir -p work
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern SHA256SUMS --dir work
+          if ! grep -Fxq "# release $TAG" work/SHA256SUMS; then
+            printf '\n# release %s\n' "$TAG" >> work/SHA256SUMS
+            echo "Added missing binding line '# release $TAG'."
+          fi
+
+      - name: Sign checksums
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::UPDATE_SIGNING_KEY secret is not set; refusing to publish an unsigned release."
+            exit 1
+          fi
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > /tmp/update-signing.pem
+          openssl pkeyutl -sign -rawin -inkey /tmp/update-signing.pem -in work/SHA256SUMS -out /tmp/sig.raw
+          base64 -w0 /tmp/sig.raw > work/SHA256SUMS.sig
+          openssl pkeyutl -verify -rawin -pubin -inkey dist/pubkey.pem -in work/SHA256SUMS -sigfile /tmp/sig.raw
+          rm -f /tmp/update-signing.pem /tmp/sig.raw
+          test -s work/SHA256SUMS.sig
+          echo "Signed and verified SHA256SUMS for ${{ inputs.tag }}."
+
+      - name: Re-upload checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" work/SHA256SUMS work/SHA256SUMS.sig --repo "${{ github.repository }}" --clobber

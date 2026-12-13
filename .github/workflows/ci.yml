@@ -29,6 +29,10 @@ jobs:
       - run: cargo fmt --check
       - name: Validate Unix installer syntax
         run: bash -n install.sh
+      - name: Run installer end-to-end tests (fake local release)
+        run: bash tests/installer_test.sh
+      - name: Check distribution single-source-of-truth sync
+        run: python3 scripts/dist.py check
       - name: Validate Windows installer syntax
         shell: pwsh
         run: |
@@ -91,6 +95,20 @@ jobs:
         run: cargo nextest run --all-features --locked
       - name: Smoke-test binary startup
         run: cargo run --all-features --locked -- --version
+      - name: Smoke PowerShell installer dry-run paths
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          ./install.ps1 -DryRun -Yes -Version v0.1.30
+          $env:MOVIEBOX_RELEASE_URL = "http://127.0.0.1.evil.example/sums"
+          $mirrorRejected = $false
+          try {
+            ./install.ps1 -DryRun
+          } catch {
+            $mirrorRejected = $true
+            Write-Host "invalid mirror correctly rejected: $_"
+          }
+          if (-not $mirrorRejected) { throw "install.ps1 accepted an invalid MOVIEBOX_RELEASE_URL" }
 
   android-check:
     name: Android compile check

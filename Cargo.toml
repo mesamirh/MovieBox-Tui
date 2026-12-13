@@ -2,6 +2,7 @@
 name = "moviebox-tui"
 exclude = [
     "docs/",
+    "dist/",
     "Formula/",
     "bucket/",
     ".github/",

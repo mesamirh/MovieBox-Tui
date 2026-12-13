@@ -18,7 +18,9 @@ Thumbs.db
 .LSOverride
 debug_*.json
 *.log
-dist/
+dist/*
+!dist/targets.toml
+!dist/pubkey.pem
 book/
 docs/changelog.md
 docs/contributing.md

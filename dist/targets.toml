@@ -1,0 +1,72 @@
+
+[[targets]]
+os = "macos"
+arch = "arm64"
+rust_target = "aarch64-apple-darwin"
+archive = "MovieBox_macOS_arm64.tar.gz"
+format = "tar.gz"
+channels = ["installer-sh", "updater", "release", "formula"]
+
+[[targets]]
+os = "macos"
+arch = "x86_64"
+rust_target = "x86_64-apple-darwin"
+archive = "MovieBox_macOS_x64.tar.gz"
+format = "tar.gz"
+channels = ["installer-sh", "updater", "release", "formula"]
+
+[[targets]]
+os = "macos"
+arch = "universal"
+rust_target = ""
+archive = "MovieBox_macOS_Universal.tar.gz"
+format = "tar.gz"
+channels = ["updater", "release"]
+
+[[targets]]
+os = "linux"
+arch = "x86_64"
+rust_target = "x86_64-unknown-linux-musl"
+archive = "MovieBox_Linux_x64.tar.gz"
+format = "tar.gz"
+channels = ["installer-sh", "updater", "release", "formula"]
+
+[[targets]]
+os = "linux"
+arch = "arm64"
+rust_target = "aarch64-unknown-linux-musl"
+archive = "MovieBox_Linux_arm64.tar.gz"
+format = "tar.gz"
+channels = ["installer-sh", "updater", "release", "formula"]
+
+[[targets]]
+os = "linux"
+arch = "armv7"
+rust_target = "armv7-unknown-linux-musleabihf"
+archive = "MovieBox_Linux_armv7.tar.gz"
+format = "tar.gz"
+channels = ["installer-sh", "updater", "release"]
+
+[[targets]]
+os = "windows"
+arch = "x86_64"
+rust_target = "x86_64-pc-windows-msvc"
+archive = "MovieBox_Windows_x64.zip"
+format = "zip"
+channels = ["installer-ps1", "updater", "release", "scoop"]
+
+[[targets]]
+os = "windows"
+arch = "arm64"
+rust_target = "aarch64-pc-windows-msvc"
+archive = "MovieBox_Windows_arm64.zip"
+format = "zip"
+channels = ["installer-ps1", "updater", "release", "scoop"]
+
+[[targets]]
+os = "android"
+arch = "arm64"
+rust_target = "aarch64-linux-android"
+archive = "MovieBox_Android_arm64.tar.gz"
+format = "tar.gz"
+channels = ["installer-sh", "release"]

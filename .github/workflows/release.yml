@@ -99,6 +99,8 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
+          - target: armv7-unknown-linux-musleabihf
+            os: ubuntu-latest
           - target: x86_64-apple-darwin
             os: macos-latest
           - target: aarch64-apple-darwin
@@ -145,7 +147,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y qemu-user-static
 
       - name: Smoke-test produced Unix binary
-        if: matrix.os != 'windows-latest'
+        if: matrix.os != 'windows-latest' && matrix.target != 'armv7-unknown-linux-musleabihf'
         run: target/${{ matrix.target }}/release/moviebox-tui --version
 
       - name: Validate aarch64 ELF segment page alignment
@@ -170,38 +172,43 @@ jobs:
       - name: Archive Unix
         if: matrix.os != 'windows-latest'
         run: |
-          mkdir dist
-          cp target/${{ matrix.target }}/release/moviebox-tui dist/
-          cp README.md dist/
-          cp LICENSE-* dist/ || true
+          STAGE_DIR=$(mktemp -d)
+          cp target/${{ matrix.target }}/release/moviebox-tui "$STAGE_DIR/"
+          cp LICENSE-* "$STAGE_DIR/" || true
 
           if [ "${{ matrix.target }}" == "x86_64-unknown-linux-musl" ]; then
             OUT_FILE=MovieBox_Linux_x64.tar.gz
           elif [ "${{ matrix.target }}" == "aarch64-unknown-linux-musl" ]; then
             OUT_FILE=MovieBox_Linux_arm64.tar.gz
+          elif [ "${{ matrix.target }}" == "armv7-unknown-linux-musleabihf" ]; then
+            OUT_FILE=MovieBox_Linux_armv7.tar.gz
+          elif [ "${{ matrix.target }}" == "x86_64-apple-darwin" ]; then
+            OUT_FILE=MovieBox_macOS_x64.tar.gz
+          elif [ "${{ matrix.target }}" == "aarch64-apple-darwin" ]; then
+            OUT_FILE=MovieBox_macOS_arm64.tar.gz
           else
             OUT_FILE=moviebox-tui-${{ matrix.target }}.tar.gz
           fi
-          python3 scripts/archive.py "$OUT_FILE" dist
+          python3 scripts/dist.py archive "$OUT_FILE" "$STAGE_DIR"
 
 
       - name: Archive Windows
         if: matrix.os == 'windows-latest'
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target\${{ matrix.target }}\release\moviebox-tui.exe" "dist\"
-          Copy-Item "README.md" "dist\"
+          $stageDir = Join-Path $env:RUNNER_TEMP "stage-win"
+          Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\moviebox-tui.exe" "$stageDir\"
           $licenses = Get-ChildItem "LICENSE-*" -ErrorAction SilentlyContinue
           if ($licenses) {
-            Copy-Item $licenses.FullName "dist\"
+            Copy-Item $licenses.FullName "$stageDir\"
           } else {
             Write-Host "No license files found"
           }
-          Get-ChildItem dist -File | ForEach-Object { $_.LastWriteTime = [DateTime]::new(2023,11,14,22,13,20) }
           if ("${{ matrix.target }}" -eq "aarch64-pc-windows-msvc") {
-            Compress-Archive -Path dist\* -DestinationPath MovieBox_Windows_arm64.zip
+            python scripts/dist.py archive MovieBox_Windows_arm64.zip $stageDir
           } else {
-            Compress-Archive -Path dist\* -DestinationPath MovieBox_Windows_x64.zip
+            python scripts/dist.py archive MovieBox_Windows_x64.zip $stageDir
           }
 
       - name: Attest artifact (Unix)
@@ -254,13 +261,12 @@ jobs:
       - name: Create Universal Binary
         run: |
           mkdir -p universal/dist
-          tar -xzf x86_64/moviebox-tui-x86_64-apple-darwin.tar.gz -C x86_64/
-          tar -xzf aarch64/moviebox-tui-aarch64-apple-darwin.tar.gz -C aarch64/
+          tar -xzf x86_64/MovieBox_macOS_x64.tar.gz -C x86_64/
+          tar -xzf aarch64/MovieBox_macOS_arm64.tar.gz -C aarch64/
           lipo -create -output universal/dist/moviebox-tui x86_64/moviebox-tui aarch64/moviebox-tui
-          cp README.md universal/dist/
           cp LICENSE-* universal/dist/ || true
           universal/dist/moviebox-tui --version
-          python3 scripts/archive.py MovieBox_macOS_Universal.tar.gz universal/dist
+          python3 scripts/dist.py archive MovieBox_macOS_Universal.tar.gz universal/dist
 
 
       - name: Attest artifact
@@ -311,11 +317,10 @@ jobs:
 
       - name: Archive Android
         run: |
-          mkdir dist
-          cp target/aarch64-linux-android/release/moviebox-tui dist/
-          cp README.md dist/
-          cp LICENSE-* dist/ || true
-          python3 scripts/archive.py MovieBox_Android_arm64.tar.gz dist
+          STAGE_DIR=$(mktemp -d)
+          cp target/aarch64-linux-android/release/moviebox-tui "$STAGE_DIR/"
+          cp LICENSE-* "$STAGE_DIR/" || true
+          python3 scripts/dist.py archive MovieBox_Android_arm64.tar.gz "$STAGE_DIR"
 
 
       - name: Attest artifact
@@ -382,8 +387,11 @@ jobs:
           EXPECTED=(
             "MovieBox_Linux_x64.tar.gz"
             "MovieBox_Linux_arm64.tar.gz"
+            "MovieBox_Linux_armv7.tar.gz"
             "MovieBox_Android_arm64.tar.gz"
             "MovieBox_macOS_Universal.tar.gz"
+            "MovieBox_macOS_arm64.tar.gz"
+            "MovieBox_macOS_x64.tar.gz"
             "MovieBox_Windows_x64.zip"
             "MovieBox_Windows_arm64.zip"
           )
@@ -396,14 +404,7 @@ jobs:
           done
 
       - name: Generate checksums
-        run: |
-          find artifacts -type f \( -name 'MovieBox_*.tar.gz' -o -name 'MovieBox_*.zip' \) -print0 |
-            sort -z |
-            while IFS= read -r -d '' file; do
-              hash=$(sha256sum "$file" | awk '{print $1}')
-              echo "$hash  $(basename "$file")"
-            done > SHA256SUMS
-          echo "# release v${{ needs.check-version.outputs.version }}" >> SHA256SUMS
+        run: python3 scripts/dist.py sums artifacts "v${{ needs.check-version.outputs.version }}" SHA256SUMS
 
       - name: Sign checksums
         env:
@@ -416,12 +417,8 @@ jobs:
           printf '%s\n' "$UPDATE_SIGNING_KEY" > /tmp/update-signing.pem
           openssl pkeyutl -sign -rawin -inkey /tmp/update-signing.pem -in SHA256SUMS -out /tmp/sig.raw
           base64 -w0 /tmp/sig.raw > SHA256SUMS.sig
-          # Round-trip verify against the public key embedded in src/updater/verify.rs
-          printf '302a300506032b6570032100' | xxd -r -p > /tmp/pub.der
-          printf '%s' '96431ca35a95094eead0cbddc28ca8bab585c30d924a1da9168ebe224b41b5fc' | xxd -r -p >> /tmp/pub.der
-          openssl pkey -pubin -inform DER -in /tmp/pub.der -out /tmp/pub.pem
-          openssl pkeyutl -verify -rawin -pubin -inkey /tmp/pub.pem -in SHA256SUMS -sigfile /tmp/sig.raw
-          rm -f /tmp/update-signing.pem /tmp/sig.raw /tmp/pub.der /tmp/pub.pem
+          openssl pkeyutl -verify -rawin -pubin -inkey dist/pubkey.pem -in SHA256SUMS -sigfile /tmp/sig.raw
+          rm -f /tmp/update-signing.pem /tmp/sig.raw
           test -s SHA256SUMS.sig
           echo "Signed and verified SHA256SUMS ($(wc -c < SHA256SUMS.sig) bytes of signature)"
 
@@ -461,6 +458,8 @@ jobs:
             SHA256SUMS
             SHA256SUMS.sig
             sbom.cdx.json
+            install.sh
+            install.ps1
 
       - name: Publish Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
@@ -475,3 +474,5 @@ jobs:
             SHA256SUMS
             SHA256SUMS.sig
             sbom.cdx.json
+            install.sh
+            install.ps1
