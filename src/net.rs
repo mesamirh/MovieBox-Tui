@@ -2,13 +2,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use hickory_resolver::TokioResolver;
-use hickory_resolver::config::{
-    CLOUDFLARE_IPS, GOOGLE_IPS, LookupIpStrategy, NameServerConfigGroup, QUAD9_IPS, ResolverConfig,
-};
-use hickory_resolver::name_server::TokioConnectionProvider;
+use hickory_resolver::config::{LookupIpStrategy, NameServerConfig, ResolverConfig};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
-const FALLBACK_DNS_PORT: u16 = 53;
 pub const DEFAULT_BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 pub const APP_HTTP_USER_AGENT: &str = concat!("MovieBox-Tui/", env!("CARGO_PKG_VERSION"));
 
@@ -19,10 +15,9 @@ static FALLBACK_RESOLVER: std::sync::LazyLock<Arc<TokioResolver>> =
     std::sync::LazyLock::new(|| Arc::new(build_fallback_resolver()));
 
 fn build_fallback_resolver() -> TokioResolver {
-    let mut builder =
-        TokioResolver::builder_with_config(fallback_config(), TokioConnectionProvider::default());
+    let mut builder = TokioResolver::builder_with_config(fallback_config(), Default::default());
     builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-    builder.build()
+    builder.build().expect("fallback resolver build")
 }
 
 #[derive(Debug, Default, Clone)]
@@ -34,20 +29,20 @@ impl FallbackResolver {
     }
 }
 
-fn fallback_servers() -> Vec<std::net::IpAddr> {
-    let mut servers = Vec::with_capacity(CLOUDFLARE_IPS.len() + GOOGLE_IPS.len() + QUAD9_IPS.len());
-    servers.extend_from_slice(CLOUDFLARE_IPS);
-    servers.extend_from_slice(GOOGLE_IPS);
-    servers.extend_from_slice(QUAD9_IPS);
-    servers
-}
-
 fn fallback_config() -> ResolverConfig {
-    ResolverConfig::from_parts(
-        None,
-        Vec::new(),
-        NameServerConfigGroup::from_ips_clear(&fallback_servers(), FALLBACK_DNS_PORT, true),
-    )
+    let servers: Vec<NameServerConfig> = [
+        "1.1.1.1",
+        "1.0.0.1",
+        "8.8.8.8",
+        "8.8.4.4",
+        "9.9.9.9",
+        "149.112.112.112",
+    ]
+    .into_iter()
+    .filter_map(|s| s.parse::<std::net::IpAddr>().ok())
+    .map(NameServerConfig::udp_and_tcp)
+    .collect();
+    ResolverConfig::from_name_servers(servers)
 }
 
 fn build_resolver() -> TokioResolver {
@@ -57,14 +52,11 @@ fn build_resolver() -> TokioResolver {
             log::warn!(
                 "system DNS resolver failed ({e}); falling back to public DNS (Cloudflare/Google/Quad9)"
             );
-            TokioResolver::builder_with_config(
-                fallback_config(),
-                TokioConnectionProvider::default(),
-            )
+            TokioResolver::builder_with_config(fallback_config(), Default::default())
         }
     };
     builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-    builder.build()
+    builder.build().expect("resolver build")
 }
 
 fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
@@ -206,6 +198,22 @@ pub fn http_client_builder() -> reqwest::ClientBuilder {
     http_client_builder_base().timeout(std::time::Duration::from_secs(60))
 }
 
+pub fn build_http_client<F>(make: F) -> reqwest::Client
+where
+    F: Fn() -> reqwest::ClientBuilder,
+{
+    match make().build() {
+        Ok(client) => client,
+        Err(e) => {
+            log::error!("http client build failed ({e}); retrying without proxy env");
+            make()
+                .no_proxy()
+                .build()
+                .expect("http client build failed even without proxy")
+        }
+    }
+}
+
 pub async fn read_capped(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
     use futures::StreamExt;
     let mut out = Vec::new();
@@ -226,11 +234,8 @@ pub async fn read_capped_text(resp: reqwest::Response, max_bytes: usize) -> Resu
 }
 
 pub async fn probe_url(url: &str, timeout: std::time::Duration) -> bool {
-    static PROBE_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-        http_client_builder_base()
-            .build()
-            .expect("http client build")
-    });
+    static PROBE_CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(|| build_http_client(http_client_builder_base));
     match tokio::time::timeout(timeout, PROBE_CLIENT.head(url).send()).await {
         Ok(Ok(resp)) if resp.status().is_success() || resp.status().is_redirection() => {
             return true;
@@ -314,23 +319,14 @@ mod tests {
     fn fallback_config_contains_public_resolvers() {
         let config = fallback_config();
         let servers = config.name_servers();
-        assert!(servers.len() >= 12);
-        assert!(servers.iter().any(|server| server.socket_addr.ip()
-            == std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1))));
-        assert!(
-            servers
-                .iter()
-                .any(|server| server.socket_addr.port() == FALLBACK_DNS_PORT)
-        );
-    }
-
-    #[test]
-    fn fallback_servers_deduplicate_nothing_and_cover_all_providers() {
-        let servers = fallback_servers();
-        assert_eq!(
-            servers.len(),
-            CLOUDFLARE_IPS.len() + GOOGLE_IPS.len() + QUAD9_IPS.len()
-        );
+        assert_eq!(servers.len(), 6);
+        for expected in ["1.1.1.1", "8.8.8.8", "9.9.9.9"] {
+            let ip: std::net::IpAddr = expected.parse().unwrap();
+            assert!(
+                servers.iter().any(|server| server.ip == ip),
+                "missing fallback resolver {expected}"
+            );
+        }
     }
 
     #[tokio::test]

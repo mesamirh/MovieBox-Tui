@@ -154,7 +154,7 @@ impl NotificationKind {
             NotificationKind::Info => Duration::from_secs(4),
             NotificationKind::Success => Duration::from_secs(5),
             NotificationKind::Warning => Duration::from_secs(7),
-            NotificationKind::Error => Duration::from_secs(10),
+            NotificationKind::Error => Duration::from_secs(60),
         }
     }
 }

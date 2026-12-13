@@ -1,3 +1,11 @@
+[env]
+CFLAGS_x86_64_unknown_linux_gnu = { value = "-Wno-builtin-macro-redefined -D__DATE__=\"Jan1_2000\" -D__TIME__=\"00:00:00\"", force = false }
+CFLAGS_aarch64_unknown_linux_gnu = { value = "-Wno-builtin-macro-redefined -D__DATE__=\"Jan1_2000\" -D__TIME__=\"00:00:00\"", force = false }
+CFLAGS_x86_64_unknown_linux_musl = { value = "-Wno-builtin-macro-redefined -D__DATE__=\"Jan1_2000\" -D__TIME__=\"00:00:00\"", force = false }
+CFLAGS_aarch64_unknown_linux_musl = { value = "-Wno-builtin-macro-redefined -D__DATE__=\"Jan1_2000\" -D__TIME__=\"00:00:00\"", force = false }
+CFLAGS_x86_64_apple_darwin = { value = "-Wno-builtin-macro-redefined -D__DATE__=\"Jan1_2000\" -D__TIME__=\"00:00:00\"", force = false }
+CFLAGS_aarch64_apple_darwin = { value = "-Wno-builtin-macro-redefined -D__DATE__=\"Jan1_2000\" -D__TIME__=\"00:00:00\"", force = false }
+CFLAGS_aarch64_linux_android = { value = "-Wno-builtin-macro-redefined -D__DATE__=\"Jan1_2000\" -D__TIME__=\"00:00:00\"", force = false }
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
 

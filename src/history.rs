@@ -249,7 +249,16 @@ impl HistoryManager {
         Self::load_from_path(path.as_deref())
     }
 
+    pub fn new_deferred() -> Self {
+        let path = crate::config::history_path();
+        Self::load_from_path_inner(path.as_deref(), false)
+    }
+
     pub fn load_from_path(path: Option<&std::path::Path>) -> Self {
+        Self::load_from_path_inner(path, true)
+    }
+
+    fn load_from_path_inner(path: Option<&std::path::Path>, reconcile: bool) -> Self {
         let mut history = if let Some(path) = path {
             if path.exists() {
                 if let Ok(content) = fs::read_to_string(path) {
@@ -275,7 +284,9 @@ impl HistoryManager {
             Self::default()
         };
 
-        history.reconcile_pending_playback_states();
+        if reconcile {
+            history.reconcile_pending_playback_states();
+        }
         history
     }
 
@@ -286,11 +297,7 @@ impl HistoryManager {
     }
 
     pub fn save_to_path(&self, path: &std::path::Path) {
-        if let Ok(content) = serde_json::to_string(self) {
-            if let Err(error) = crate::cache::atomic_write_file(path, content.as_bytes()) {
-                log::warn!("failed to save watch history: {error}");
-            }
-        }
+        crate::config::write_json_atomic(path, self, false, "save watch history");
     }
 
     fn same_provider(a: &str, b: &str) -> bool {

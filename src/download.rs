@@ -106,6 +106,8 @@ pub enum DownloadError {
     Incomplete { downloaded: u64, expected: u64 },
     #[error("download paused")]
     Paused,
+    #[error("another download of this file is already in progress")]
+    AlreadyInProgress,
 }
 
 impl DownloadError {
@@ -149,6 +151,9 @@ impl DownloadError {
                 *expected as f64 / 1_048_576.0
             ),
             Self::Paused => "Download paused.".to_string(),
+            Self::AlreadyInProgress => {
+                "Another download of this file is already in progress.".to_string()
+            }
         }
     }
 }
@@ -163,7 +168,100 @@ struct ResumeMetadata {
     segment_progress: Vec<u64>,
 }
 
+struct DownloadLockGuard(std::path::PathBuf);
+
+impl Drop for DownloadLockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub async fn download<F>(
+    client: &Client,
+    url: &str,
+    destination: &Path,
+    cancel: Arc<AtomicBool>,
+    report: F,
+) -> Result<DownloadOutcome, DownloadError>
+where
+    F: FnMut(DownloadProgress),
+{
+    let lock_path = sidecar_path(destination, "part.lock");
+    acquire_download_lock(&lock_path).await?;
+    let _lock_guard = DownloadLockGuard(lock_path);
+    download_inner(client, url, destination, cancel, report).await
+}
+
+async fn acquire_download_lock(lock_path: &Path) -> Result<(), DownloadError> {
+    for _ in 0..3 {
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(lock_path)
+            .await
+        {
+            Ok(mut file) => {
+                use tokio::io::AsyncWriteExt;
+                let _ = file
+                    .write_all(format!("{}", std::process::id()).as_bytes())
+                    .await;
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = tokio::fs::metadata(lock_path)
+                    .await
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| {
+                        t.elapsed()
+                            .is_ok_and(|d| d >= std::time::Duration::from_secs(7 * 24 * 3600))
+                    });
+                if stale {
+                    let _ = tokio::fs::remove_file(lock_path).await;
+                    continue;
+                }
+                return Err(DownloadError::AlreadyInProgress);
+            }
+            Err(e) => return Err(DownloadError::File(e)),
+        }
+    }
+    Err(DownloadError::AlreadyInProgress)
+}
+
+pub fn sweep_stale_partials() {
+    let base = crate::service::resolve_download_dir(None);
+    let mut stack = vec![base];
+    let cutoff = std::time::Duration::from_secs(30 * 24 * 3600);
+    let mut depth = 0usize;
+    while let Some(dir) = stack.pop() {
+        depth += 1;
+        if depth > 4096 {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(path);
+                continue;
+            }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let is_partial =
+                name.ends_with(".part") || name.ends_with(".part.json") || name.contains(".tmp-");
+            if is_partial
+                && entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|d| d >= cutoff))
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+async fn download_inner<F>(
     client: &Client,
     url: &str,
     destination: &Path,

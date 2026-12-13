@@ -11,6 +11,7 @@ pub struct Config {
     pub last_update_check: u64,
     pub active_mode: String,
     pub active_provider: ProviderKind,
+    #[serde(alias = "theme")]
     pub active_theme: String,
     pub moviebox_enabled: bool,
     pub fourkhdhub_enabled: bool,
@@ -91,20 +92,16 @@ pub fn config_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("MOVIEBOX_CONFIG_DIR") {
         return Some(PathBuf::from(dir));
     }
-    if let Some(dir) = dirs::config_dir() {
-        return Some(dir.join(APP_NAME));
-    }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        let p = PathBuf::from(xdg);
-        if !p.as_os_str().is_empty() {
-            return Some(p.join(APP_NAME));
-        }
-    }
-    if let Ok(prefix) = std::env::var("PREFIX") {
+    if is_termux_environment()
+        && let Ok(prefix) = std::env::var("PREFIX")
+    {
         let p = PathBuf::from(prefix).join("etc").join(APP_NAME);
         if p.exists() {
             return Some(p);
         }
+    }
+    if let Some(dir) = dirs::config_dir() {
+        return Some(dir.join(APP_NAME));
     }
     if let Some(dir) = dirs::home_dir().map(|h| h.join(".config").join(APP_NAME)) {
         return Some(dir);
@@ -124,20 +121,16 @@ pub fn data_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("MOVIEBOX_DATA_DIR") {
         return Some(PathBuf::from(dir));
     }
-    if let Some(dir) = dirs::data_dir() {
-        return Some(dir.join(APP_NAME));
-    }
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        let p = PathBuf::from(xdg);
-        if !p.as_os_str().is_empty() {
-            return Some(p.join(APP_NAME));
-        }
-    }
-    if let Ok(prefix) = std::env::var("PREFIX") {
+    if is_termux_environment()
+        && let Ok(prefix) = std::env::var("PREFIX")
+    {
         let p = PathBuf::from(prefix).join("var").join("lib").join(APP_NAME);
         if p.exists() {
             return Some(p);
         }
+    }
+    if let Some(dir) = dirs::data_dir() {
+        return Some(dir.join(APP_NAME));
     }
     if let Some(dir) = dirs::home_dir().map(|h| h.join(".local").join("share").join(APP_NAME)) {
         return Some(dir);
@@ -157,16 +150,9 @@ pub fn cache_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("MOVIEBOX_CACHE_DIR") {
         return PathBuf::from(dir);
     }
-    if let Some(dir) = dirs::cache_dir() {
-        return dir.join(APP_NAME);
-    }
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        let p = PathBuf::from(xdg);
-        if !p.as_os_str().is_empty() {
-            return p.join(APP_NAME);
-        }
-    }
-    if let Ok(prefix) = std::env::var("PREFIX") {
+    if is_termux_environment()
+        && let Ok(prefix) = std::env::var("PREFIX")
+    {
         let p = PathBuf::from(prefix)
             .join("var")
             .join("cache")
@@ -174,6 +160,9 @@ pub fn cache_dir() -> PathBuf {
         if p.exists() {
             return p;
         }
+    }
+    if let Some(dir) = dirs::cache_dir() {
+        return dir.join(APP_NAME);
     }
     dirs::home_dir()
         .map(|h| h.join(".cache").join(APP_NAME))
@@ -263,6 +252,11 @@ pub fn load() -> Config {
             .unwrap_or(false);
         if let Some(obj) = val.as_object_mut() {
             obj.remove("bdix_enabled");
+            if !obj.contains_key("active_theme")
+                && let Some(theme_val) = obj.remove("theme")
+            {
+                obj.insert("active_theme".to_string(), theme_val);
+            }
         }
         let mut merged = serde_json::to_value(Config::default()).unwrap_or_default();
         if let Some(obj) = val.as_object() {
@@ -346,21 +340,64 @@ pub fn load_addons() -> Vec<InstalledAddon> {
     list
 }
 
+pub(crate) fn write_json_atomic<T: serde::Serialize + ?Sized>(
+    path: &std::path::Path,
+    value: &T,
+    pretty: bool,
+    what: &str,
+) {
+    let result = if pretty {
+        serde_json::to_string_pretty(value)
+    } else {
+        serde_json::to_string(value)
+    };
+    let Ok(json) = result else { return };
+    if let Err(error) = crate::cache::atomic_write_file(path, json.as_bytes()) {
+        log::warn!("failed to {what}: {error}");
+    }
+}
+
+pub fn load_tv_playlists() -> Vec<String> {
+    let Some(path) = tv_path() else {
+        return Vec::new();
+    };
+    if !path.exists() {
+        return Vec::new();
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(content) => match serde_json::from_str::<Vec<String>>(&content) {
+            Ok(list) => {
+                let mut seen = std::collections::HashSet::new();
+                list.into_iter()
+                    .map(|item| item.trim().to_string())
+                    .filter(|item| !item.is_empty() && seen.insert(item.clone()))
+                    .collect()
+            }
+            Err(e) => {
+                rotate_corrupt_file(&path, &format!("tv playlists ({e})"));
+                Vec::new()
+            }
+        },
+        Err(e) => {
+            log::warn!(
+                "failed to read tv playlists from {}: {e}",
+                crate::logging::sanitize_path(&path)
+            );
+            Vec::new()
+        }
+    }
+}
+
+pub fn save_tv_playlists(playlists: &[String]) {
+    let Some(path) = tv_path() else { return };
+    write_json_atomic(&path, playlists, true, "save tv playlists");
+}
+
 pub fn save_addons(addons: &[InstalledAddon]) {
     let Some(path) = addons_path() else {
         return;
     };
-    if let Some(app_dir) = path.parent()
-        && std::fs::create_dir_all(app_dir).is_err()
-    {
-        return;
-    }
-    let Ok(json) = serde_json::to_string_pretty(addons) else {
-        return;
-    };
-    if let Err(error) = crate::cache::atomic_write_file(&path, json.as_bytes()) {
-        log::warn!("failed to write addons config: {error}");
-    }
+    write_json_atomic(&path, addons, true, "write addons config");
 }
 
 #[cfg(test)]
@@ -376,5 +413,54 @@ mod tests {
         let json = serde_json::to_string(&config).expect("serialize");
         let deserialized: Config = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(deserialized.active_mode, config.active_mode);
+
+        let aliased: Config =
+            serde_json::from_str(r#"{"theme":"dracula"}"#).expect("alias deserialize");
+        assert_eq!(aliased.active_theme, "dracula");
+    }
+
+    #[tokio::test]
+    async fn load_salvages_valid_fields_and_theme_alias() {
+        let _guard = crate::player::ENV_LOCK.lock().await;
+        let path = config_path().expect("config path in test sandbox");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(
+            &path,
+            r#"{"theme":"dracula","active_provider":12345,"auto_update":false}"#,
+        )
+        .unwrap();
+        let config = load();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(config.active_theme, "dracula");
+        assert!(!config.auto_update);
+
+        std::fs::write(&path, "[]").unwrap();
+        let config = load();
+        let rotated = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("config.corrupt.")
+            });
+        let _ = std::fs::remove_file(&path);
+        if let Some(parent) = path.parent() {
+            if let Ok(entries) = std::fs::read_dir(parent) {
+                for entry in entries.flatten() {
+                    if entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("config.corrupt.")
+                    {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+        assert!(rotated);
+        assert_eq!(config.active_theme, Config::default().active_theme);
     }
 }
