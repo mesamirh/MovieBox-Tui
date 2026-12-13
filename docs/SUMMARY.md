@@ -31,3 +31,4 @@
 - [Release Checklist](release-checklist.md)
 - [Contributing Guide](contributing.md)
 - [Changelog](changelog.md)
+- [Sponsors](sponsors.md)

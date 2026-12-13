@@ -14,10 +14,6 @@
 
 [moviebox-tui-walkthrough.webm](https://github.com/user-attachments/assets/7554a7e5-6ff5-49ec-9d87-f821ea99950e)
 
-## Sponsors
-
-Want to feature your brand or product here? Contact [et6253013@gmail.com](mailto:et6253013@gmail.com).
-
 ## Features
 
 - Stream movies, TV series, anime, Asian dramas, and community Stremio addons across multiple native providers.
@@ -149,6 +145,10 @@ Full documentation at [**mesamirh.github.io/MovieBox-Tui**](https://mesamirh.git
 | [Hardware Players](docs/players.md) | Player detection, launch options, and flags |
 | [Live TV & IPTV](docs/tv-mode.md) | M3U playlist import and channel streaming |
 | [Batch Downloads](docs/downloads.md) | HTTP range engine, pause, and resume |
+
+## Sponsors
+
+Interested in sponsoring MovieBox-TUI? See [sponsorship options and terms](https://github.com/mesamirh/MovieBox-Tui/blob/main/docs/sponsors.md).
 
 ## Contributing
 

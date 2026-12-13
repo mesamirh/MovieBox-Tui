@@ -16,10 +16,6 @@
 
 [moviebox-tui-walkthrough.webm](https://github.com/user-attachments/assets/7554a7e5-6ff5-49ec-9d87-f821ea99950e)
 
-## प्रायोजक (Sponsors)
-
-यहाँ अपना ब्रांड या प्रोडक्ट दिखाने के लिए [et6253013@gmail.com](mailto:et6253013@gmail.com) पर संपर्क करें।
-
 ## खास फीचर्स
 
 - कई नेटिव प्रोवाइडर्स और कम्युनिटी Stremio ऐड-ऑन्स से फिल्में, टीवी सीरीज, एनीमे और एशियन ड्रामा स्ट्रीम करें।
@@ -156,6 +152,10 @@ moviebox-tui
 | [हार्डवेयर प्लेयर्स](docs/players.md) | प्लेयर डिटेक्शन, लॉन्च ऑप्शंस और हार्डवेयर एक्सेलेरेशन |
 | [लाइव टीवी और IPTV](docs/tv-mode.md) | M3U प्लेलिस्ट इम्पोर्ट, चैनल सर्च और लाइव स्ट्रीमिंग |
 | [बैच डाउनलोड](docs/downloads.md) | पॉज और रिज्यूम के साथ मल्टी-सेगमेंट HTTP रेंज डाउनलोड |
+
+## प्रायोजक (Sponsors)
+
+MovieBox-TUI को प्रायोजित करने में रुचि रखते हैं? [प्रायोजन विकल्प और शर्तें](https://github.com/mesamirh/MovieBox-Tui/blob/main/docs/sponsors.md) देखें।
 
 ## योगदान
 

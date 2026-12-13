@@ -16,10 +16,6 @@
 
 [moviebox-tui-walkthrough.webm](https://github.com/user-attachments/assets/7554a7e5-6ff5-49ec-9d87-f821ea99950e)
 
-## Patrocinadores
-
-¿Quieres mostrar tu marca o producto aquí? Escribe a [et6253013@gmail.com](mailto:et6253013@gmail.com).
-
 ## Características
 
 - Reproduce películas, series, anime, dramas asiáticos y complementos comunitarios de Stremio en múltiples proveedores nativos.
@@ -156,6 +152,10 @@ Las guías completas y referencias de arquitectura están disponibles en [**mesa
 | [Reproductores Multimedia](docs/players.md) | Detección de reproductores, opciones de inicio y aceleración por hardware |
 | [TV en vivo e IPTV](docs/tv-mode.md) | Importación de listas M3U, búsqueda de canales y streaming en vivo |
 | [Descargas por Lotes](docs/downloads.md) | Descargas multisegmento por rangos HTTP con soporte de pausa y reanudación |
+
+## Patrocinadores
+
+¿Te interesa patrocinar MovieBox-TUI? Consulta las [opciones y términos de patrocinio](https://github.com/mesamirh/MovieBox-Tui/blob/main/docs/sponsors.md).
 
 ## Contribuir
 
