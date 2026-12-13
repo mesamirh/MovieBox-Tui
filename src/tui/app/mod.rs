@@ -262,6 +262,7 @@ impl App {
     }
 
     fn persist_config(&self) {
+        crate::player::clear_cached_player_executables();
         let active_mode = match self.state.mode() {
             crate::tui::state::AppMode::Tv => "tv",
             crate::tui::state::AppMode::Streaming => "streaming",

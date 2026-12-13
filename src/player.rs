@@ -66,7 +66,7 @@ pub fn detect() -> Vec<PlayerKind> {
 
     let is_termux = crate::config::is_termux_environment();
     let has_gui = has_graphical_display();
-    if is_termux && !has_gui && !android_openers().is_empty() {
+    if (cfg!(target_os = "android") || is_termux) && !has_gui && !android_openers().is_empty() {
         players.push(PlayerKind::AndroidIntent);
     }
 
@@ -107,7 +107,14 @@ pub fn supports_headers(kind: PlayerKind, headers: &[(String, String)]) -> bool 
 }
 
 pub fn is_dash_url(url: &str) -> bool {
-    let clean = url.split('?').next().unwrap_or(url);
+    let clean = url
+        .split('#')
+        .next()
+        .unwrap_or(url)
+        .split('?')
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
     clean.ends_with(".mpd") || clean.contains("/dash/")
 }
 
@@ -347,22 +354,24 @@ fn append_android_intent_extras(
     headers: &[(String, String)],
 ) {
     if let Some(sub) = subtitle {
-        cmd.arg("-e").arg("subtitles_location").arg(sub);
         cmd.arg("--eu").arg("subtitles_location").arg(sub);
-        cmd.arg("-e").arg("subs").arg(sub);
         cmd.arg("--esal").arg("subs").arg(sub);
-        cmd.arg("-e").arg("subs.enable").arg(sub);
         cmd.arg("--esal").arg("subs.enable").arg(sub);
-        cmd.arg("-e").arg("sub").arg(sub);
         cmd.arg("--eu").arg("sub").arg(sub);
         cmd.arg("-e").arg("title_subtitle").arg(sub);
     }
+    let mut header_pairs = Vec::new();
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("user-agent") {
-            cmd.arg("-e").arg("User-Agent").arg(value);
+            header_pairs.push("User-Agent".to_string());
+            header_pairs.push(value.replace(',', ""));
         } else if name.eq_ignore_ascii_case("referer") {
-            cmd.arg("-e").arg("Referer").arg(value);
+            header_pairs.push("Referer".to_string());
+            header_pairs.push(value.replace(',', ""));
         }
+    }
+    if !header_pairs.is_empty() {
+        cmd.arg("--esa").arg("headers").arg(header_pairs.join(","));
     }
 }
 
@@ -561,7 +570,7 @@ fn mpv_command(
                 && !clean_name.eq_ignore_ascii_case("referer")
             {
                 command.arg(format!(
-                    "{prefix}http-header-fields={clean_name}: {clean_value}"
+                    "{prefix}http-header-fields-append={clean_name}: {clean_value}"
                 ));
                 if !iina {
                     if let Some((_, ytdl_value)) = sanitize_header_pair(name, value, true) {
@@ -694,7 +703,7 @@ fn iina_command(
     let mut command = match iina_resolution() {
         Some(IinaResolution::Cli(executable)) => {
             let mut c = Command::new(executable);
-            c.arg("--keep-running").arg("--no-stdin");
+            c.arg("--no-stdin");
             c
         }
         Some(IinaResolution::AppFallback) => {
@@ -1441,7 +1450,7 @@ fn validate_executable_candidate(raw: &str) -> Option<String> {
         return None;
     }
     if trimmed.starts_with("flatpak run ")
-        || Path::new(trimmed).exists()
+        || Path::new(trimmed).is_file()
         || find_in_path(trimmed).is_some()
     {
         Some(trimmed.to_string())
@@ -1710,8 +1719,12 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(args.contains(&"--user-agent=CustomUA".to_string()));
         assert!(args.contains(&"--referrer=https://example.com/".to_string()));
-        assert!(args.contains(&"--http-header-fields=Cookie: session=abc, token=123".to_string()));
-        assert!(args.contains(&"--http-header-fields=Accept: text/html, */*".to_string()));
+        assert!(
+            args.contains(
+                &"--http-header-fields-append=Cookie: session=abc, token=123".to_string()
+            )
+        );
+        assert!(args.contains(&"--http-header-fields-append=Accept: text/html, */*".to_string()));
     }
 
     #[test]
@@ -1827,7 +1840,7 @@ mod tests {
         assert!(args.iter().any(|a| a == "--referrer=https://4khdhub.one"));
         assert!(
             args.iter()
-                .any(|a| a == "--http-header-fields=Cookie: auth=token123")
+                .any(|a| a == "--http-header-fields-append=Cookie: auth=token123")
         );
         assert!(
             args.iter()
@@ -2010,7 +2023,8 @@ mod tests {
             &"--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5".to_string()
         ));
         assert!(
-            args.iter().any(|a| a.starts_with("--http-header-fields="))
+            args.iter()
+                .any(|a| a.starts_with("--http-header-fields-append="))
                 || args
                     .iter()
                     .any(|a| a.starts_with("--ytdl-raw-options-append="))

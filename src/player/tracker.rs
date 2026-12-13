@@ -21,6 +21,8 @@ local meta_stype = 0
 local meta_year = ""
 local meta_stream = ""
 local seed_read = false
+local seed_pos = 0
+local has_progressed = false
 local last_written_pos = -1
 local last_written_completed = false
 local function unescape_json_str(s)
@@ -76,11 +78,16 @@ local function read_seed_meta()
     if st then meta_stype = tonumber(st) or 0 end
     meta_year = extract_json_str(content, "release_year")
     meta_stream = extract_json_str(content, "stream_filename")
+    local sp = content:match('"progress_seconds":%s*(%d+)')
+    if sp then seed_pos = tonumber(sp) or 0 end
 end
 
 mp.observe_property("time-pos", "number", function(name, val)
     if val then
         last_pos = val
+        if val > 0 then
+            has_progressed = true
+        end
     end
 end)
 
@@ -101,7 +108,11 @@ local function write_state(force_completed)
         has_completed = true
     end
 
+    read_seed_meta()
     local pos_floor = math.floor(last_pos + 0.5)
+    if not force_completed and seed_pos > 0 and pos_floor == 0 and not has_progressed then
+        return
+    end
     local is_paused = mp.get_property_native("pause") == true
     if not force_completed and is_paused and pos_floor == last_written_pos and has_completed == last_written_completed then
         return
@@ -110,7 +121,6 @@ local function write_state(force_completed)
         return
     end
 
-    read_seed_meta()
     local dur_val = "null"
     if last_dur > 0 then
         dur_val = string.format("%d", math.floor(last_dur + 0.5))
@@ -118,10 +128,14 @@ local function write_state(force_completed)
 
     local meta_json = ""
     if meta_title ~= "" then
+        local cover_json = "null"
+        if meta_cover ~= "" then
+            cover_json = json_escape(meta_cover)
+        end
         meta_json = string.format(
             ',"title":%s,"cover_url":%s,"stype":%d,"release_year":%s',
             json_escape(meta_title),
-            json_escape(meta_cover),
+            cover_json,
             meta_stype,
             json_escape(meta_year)
         )

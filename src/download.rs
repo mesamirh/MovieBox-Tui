@@ -41,15 +41,16 @@ pub fn safe_file_stem(value: &str) -> String {
         return DEFAULT_STREAM_NAME.into();
     }
     let upper = stem.to_ascii_uppercase();
-    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || upper
+    let device_prefix = upper.split('.').next().unwrap_or("");
+    let reserved = matches!(device_prefix, "CON" | "PRN" | "AUX" | "NUL")
+        || device_prefix
             .strip_prefix("COM")
-            .or_else(|| upper.strip_prefix("LPT"))
+            .or_else(|| device_prefix.strip_prefix("LPT"))
             .is_some_and(|number| {
-                number.len() == 1 && number.bytes().all(|byte| matches!(byte, b'1'..=b'9'))
+                number.len() == 1 && number.bytes().all(|byte: u8| byte.is_ascii_digit())
             });
     if reserved {
-        stem.push('_');
+        stem.insert(device_prefix.len(), '_');
     }
     stem
 }
@@ -1355,6 +1356,8 @@ mod tests {
         assert_eq!(safe_file_stem("NUL"), "NUL_");
         assert_eq!(safe_file_stem("COM1"), "COM1_");
         assert_eq!(safe_file_stem("LPT9"), "LPT9_");
+        assert_eq!(safe_file_stem("CON.2024"), "CON_.2024");
+        assert_eq!(safe_file_stem("nul.part1"), "nul_.part1");
         assert_eq!(
             safe_file_stem("Normal Title: Special"),
             "Normal Title_ Special"

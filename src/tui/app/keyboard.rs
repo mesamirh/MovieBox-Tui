@@ -39,17 +39,26 @@ impl App {
     pub(super) async fn handle_key(&mut self, key: KeyEvent) -> Option<()> {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c' | 'C'))
+        {
             self.action_sender.send(Action::Quit).ok();
             return None;
         }
         #[cfg(unix)]
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('z') {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('z' | 'Z'))
+        {
             self.action_sender.send(Action::Suspend).ok();
             return None;
         }
 
         if self.state.is_updating {
+            if key.code == KeyCode::Esc {
+                crate::updater::request_update_cancel();
+                self.state.update_progress_msg = Some("Cancelling update...".to_string());
+                self.state.dirty = true;
+            }
             return None;
         }
         if self.handle_help_key(key) {
@@ -198,7 +207,7 @@ impl App {
         use crossterm::event::{KeyCode, KeyModifiers};
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             if !self.state.has_active_modal() {
-                if let KeyCode::Char('t') = key.code {
+                if matches!(key.code, KeyCode::Char('t' | 'T')) {
                     if !self.state.tv_enabled {
                         self.state
                             .set_status_short("TV Mode is disabled. Use /settings to enable.");
@@ -210,7 +219,7 @@ impl App {
                     }
                     return true;
                 }
-                if let KeyCode::Char('s') = key.code {
+                if matches!(key.code, KeyCode::Char('s' | 'S')) {
                     if !self.state.streaming_enabled {
                         self.state.set_status_short(
                             "Streaming Mode is disabled. Use /settings to enable.",
@@ -226,13 +235,13 @@ impl App {
                     }
                     return true;
                 }
-                if let KeyCode::Char('p') = key.code {
+                if matches!(key.code, KeyCode::Char('p' | 'P')) {
                     if !self.state.is_tv_mode && self.state.active_screen == Screen::Home {
                         self.cycle_provider();
                     }
                     return true;
                 }
-                if let KeyCode::Char('o') = key.code {
+                if matches!(key.code, KeyCode::Char('o' | 'O')) {
                     if !self.state.is_tv_mode && self.state.active_screen == Screen::Home {
                         let available = self.state.available_providers();
                         if let Some(idx) = available
@@ -259,7 +268,7 @@ impl App {
             let total_count = available.len();
 
             match key.code {
-                KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char('p' | 'P') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.state.show_provider_popup = false;
                     self.state.provider_list_state.select(None);
                     self.cycle_provider();
@@ -684,7 +693,7 @@ impl App {
         use crossterm::event::{KeyCode, KeyModifiers};
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
-                KeyCode::Char('u') => {
+                KeyCode::Char('u' | 'U') => {
                     let had_text = !self.state.search_query.trim().is_empty();
                     self.state.search_query.clear();
                     self.state.suggest_index = None;
@@ -695,22 +704,22 @@ impl App {
                     }
                     return None;
                 }
-                KeyCode::Char('w') => {
+                KeyCode::Char('w' | 'W') => {
                     self.state.search_query.delete_word_backwards();
                     self.state.suggest_index = None;
                     self.state.search_suggestions.clear();
                     self.state.last_search_edit = std::time::Instant::now();
                     return None;
                 }
-                KeyCode::Char('a') => {
+                KeyCode::Char('a' | 'A') => {
                     self.state.search_query.move_home();
                     return None;
                 }
-                KeyCode::Char('e') => {
+                KeyCode::Char('e' | 'E') => {
                     self.state.search_query.move_end();
                     return None;
                 }
-                KeyCode::Char('k') => {
+                KeyCode::Char('k' | 'K') => {
                     self.state.search_query.delete_to_end();
                     self.state.suggest_index = None;
                     self.state.last_search_edit = std::time::Instant::now();
@@ -827,8 +836,9 @@ impl App {
                 self.state.last_search_edit = std::time::Instant::now();
             }
             KeyCode::Char(c) => {
-                if key.modifiers.contains(KeyModifiers::CONTROL)
-                    || key.modifiers.contains(KeyModifiers::ALT)
+                if c.is_control()
+                    || key.modifiers.contains(KeyModifiers::CONTROL)
+                        != key.modifiers.contains(KeyModifiers::ALT)
                 {
                     return None;
                 }

@@ -131,6 +131,17 @@ impl ColorSupport {
             if std::env::var("NO_COLOR").is_ok_and(|v| !v.is_empty()) {
                 return ColorSupport::NoColor;
             }
+            let colorterm = std::env::var("COLORTERM").unwrap_or_default();
+            let term = std::env::var("TERM").unwrap_or_default();
+            let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
+            let term_lower = term.to_ascii_lowercase();
+            if term_lower == "dumb"
+                || term_lower == "linux"
+                || term_lower.starts_with("vt")
+                || (term_lower.starts_with("screen") && !term_lower.contains("256"))
+            {
+                return ColorSupport::Basic;
+            }
             if std::env::var("WT_SESSION").is_ok()
                 || std::env::var("WEZTERM_EXECUTABLE").is_ok()
                 || std::env::var("ALACRITTY_WINDOW_ID").is_ok()
@@ -144,9 +155,6 @@ impl ColorSupport {
             {
                 return ColorSupport::Truecolor;
             }
-            let colorterm = std::env::var("COLORTERM").unwrap_or_default();
-            let term = std::env::var("TERM").unwrap_or_default();
-            let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
             classify_terminal(&colorterm, &term, &term_program)
         });
         *CACHED
@@ -189,12 +197,12 @@ pub(crate) fn classify_terminal(colorterm: &str, term: &str, term_program: &str)
     let basic =
         term == "dumb" || term == "linux" || term.contains("fbterm") || term.starts_with("vt");
     let apple_term = term.contains("apple") || term_program == "apple_terminal";
-    let has_256 = term.contains("256") || term.contains("xterm") || term.contains("screen");
+    let has_256 = term.contains("256") || term.contains("xterm");
     if basic || (apple_term && !has_256) || (term == "xterm" && !truecolor) {
         ColorSupport::Basic
     } else if truecolor {
         ColorSupport::Truecolor
-    } else if has_256 || cfg!(target_os = "windows") {
+    } else if has_256 {
         ColorSupport::Color256
     } else {
         ColorSupport::Basic
@@ -687,39 +695,40 @@ impl Theme {
     }
 
     pub fn monochrome(is_light: bool) -> Self {
-        let foreground = if is_light { Color::Black } else { Color::White };
-
-        let dim = if is_light {
-            Color::DarkGray
-        } else {
-            Color::Gray
-        };
+        let foreground = Color::Reset;
+        let dim = Style::default()
+            .fg(Color::Reset)
+            .add_modifier(Modifier::DIM);
         Self {
-            border: Style::default().fg(Color::DarkGray),
+            border: dim,
             border_focus: Style::default().fg(foreground).add_modifier(Modifier::BOLD),
             text: Style::default().fg(foreground),
-            text_dim: Style::default().fg(dim),
+            text_dim: dim,
             title: Style::default().fg(foreground).add_modifier(Modifier::BOLD),
-            highlight: Style::default().fg(foreground).add_modifier(Modifier::BOLD),
+            highlight: Style::default()
+                .fg(foreground)
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED),
             header: Style::default().fg(foreground).add_modifier(Modifier::BOLD),
-            error: Style::default().fg(foreground).add_modifier(Modifier::BOLD),
+            error: Style::default()
+                .fg(foreground)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
             success: Style::default().fg(foreground),
-            shortcut: Style::default().fg(foreground),
-            overlay: Style::default().fg(Color::DarkGray),
+            shortcut: Style::default().fg(foreground).add_modifier(Modifier::BOLD),
+            overlay: dim,
             rating: Style::default().fg(foreground),
             accent: Style::default().fg(foreground).add_modifier(Modifier::BOLD),
-            muted: Style::default().fg(Color::DarkGray),
+            muted: dim,
             teal: Style::default().fg(foreground),
             lavender: Style::default().fg(foreground),
             sapphire: Style::default().fg(foreground),
             subtext1: Style::default().fg(foreground),
             base: Color::Reset,
             rosewater: Style::default().fg(foreground),
-            surface0: Style::default().fg(Color::DarkGray),
-            surface1: Style::default().fg(Color::DarkGray),
-            surface2: Style::default().fg(Color::DarkGray),
-            overlay0: Style::default().fg(Color::DarkGray),
-            overlay1: Style::default().fg(dim),
+            surface0: dim,
+            surface1: dim,
+            surface2: dim,
+            overlay0: dim,
+            overlay1: dim,
             is_light,
         }
     }
@@ -993,7 +1002,7 @@ mod tests {
     #[test]
     fn monochrome_dark_uses_light_foreground() {
         let mono = Theme::monochrome(false);
-        assert_eq!(mono.text.fg, Some(Color::White));
+        assert_eq!(mono.text.fg, Some(Color::Reset));
     }
 
     #[test]
@@ -1052,9 +1061,6 @@ mod tests {
             ColorSupport::Truecolor
         );
         assert_eq!(classify_terminal("", "", "warp"), ColorSupport::Truecolor);
-        #[cfg(target_os = "windows")]
-        assert_eq!(classify_terminal("", "", ""), ColorSupport::Color256);
-        #[cfg(not(target_os = "windows"))]
         assert_eq!(classify_terminal("", "", ""), ColorSupport::Basic);
     }
 

@@ -205,15 +205,22 @@ impl App {
     where
         B: ratatui::backend::Backend,
     {
-        let _ = crossterm::terminal::disable_raw_mode();
+        if !crate::config::is_termux_environment() {
+            let _ = crossterm::execute!(
+                std::io::stdout(),
+                crossterm::event::PopKeyboardEnhancementFlags
+            );
+        }
         let _ = crossterm::execute!(
             std::io::stdout(),
+            crossterm::cursor::SetCursorStyle::DefaultUserShape,
             crossterm::terminal::LeaveAlternateScreen,
             crossterm::event::DisableMouseCapture,
             crossterm::event::DisableFocusChange,
             crossterm::event::DisableBracketedPaste,
             crossterm::cursor::Show
         );
+        let _ = crossterm::terminal::disable_raw_mode();
         #[cfg(unix)]
         unsafe {
             libc::raise(libc::SIGTSTP);
@@ -226,6 +233,16 @@ impl App {
             crossterm::event::EnableFocusChange,
             crossterm::event::EnableBracketedPaste
         );
+        if !crate::config::is_termux_environment() {
+            let _ = crossterm::execute!(
+                std::io::stdout(),
+                crossterm::event::PushKeyboardEnhancementFlags(
+                    crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | crossterm::event::KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                )
+            );
+        }
+        self.state.cursor_beam = false;
         let _ = terminal.clear();
         self.state.clear_terminal_before_draw = true;
         self.state.dirty = true;
@@ -236,11 +253,6 @@ impl App {
 
         match Self::forced_protocol() {
             Some(ForcedProtocol::None) => {
-                self.state.image_supported = false;
-                self.state.image_picker = None;
-                return;
-            }
-            Some(ForcedProtocol::Type(ProtocolType::Halfblocks)) => {
                 self.state.image_supported = false;
                 self.state.image_picker = None;
                 return;
@@ -341,23 +353,18 @@ impl App {
     }
 
     fn forced_protocol() -> Option<ForcedProtocol> {
-        match std::env::var("MOVIEBOX_IMAGE_PROTOCOL")
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "none" | "off" | "false" => Some(ForcedProtocol::None),
-
-            "sixel" => Some(ForcedProtocol::Type(
+        match crate::tui::terminal::parse_forced_image_protocol()? {
+            None => Some(ForcedProtocol::None),
+            Some("sixel") => Some(ForcedProtocol::Type(
                 ratatui_image::picker::ProtocolType::Sixel,
             )),
-            "kitty" => Some(ForcedProtocol::Type(
+            Some("kitty") => Some(ForcedProtocol::Type(
                 ratatui_image::picker::ProtocolType::Kitty,
             )),
-            "iterm2" => Some(ForcedProtocol::Type(
+            Some("iterm2") => Some(ForcedProtocol::Type(
                 ratatui_image::picker::ProtocolType::Iterm2,
             )),
-            _ => None,
+            Some(_) => None,
         }
     }
 
@@ -708,20 +715,24 @@ impl App {
                 return true;
             }
 
+            let mul = if self.state.basic_terminal { "x" } else { "×" };
             if area.width < 25 || area.height < 5 {
-                let p = Paragraph::new(format!("{}×{} (min 50×14)", area.width, area.height))
-                    .style(self.theme.lavender)
-                    .alignment(Alignment::Center);
+                let p = Paragraph::new(format!(
+                    "{}{mul}{} (min 50{mul}14)",
+                    area.width, area.height
+                ))
+                .style(self.theme.lavender)
+                .alignment(Alignment::Center);
                 frame.render_widget(p, area);
                 return true;
             }
 
             let msg_lines = vec![
                 Line::from(format!(
-                    "Terminal too small ({}×{}).",
+                    "Terminal too small ({}{mul}{}).",
                     area.width, area.height
                 )),
-                Line::from("Minimum required size: 50×14"),
+                Line::from(format!("Minimum required size: 50{mul}14")),
                 Line::from("Enlarge terminal window."),
             ];
 
@@ -1326,8 +1337,6 @@ impl App {
                     }
                 }
                 crate::updater::apply::InstallationEnvironment::Termux
-                | crate::updater::apply::InstallationEnvironment::Flatpak
-                | crate::updater::apply::InstallationEnvironment::Snap
                 | crate::updater::apply::InstallationEnvironment::ReadOnly => vec![
                     Span::styled("[o]", self.theme.shortcut),
                     Span::styled(" Open GitHub", self.theme.text),
@@ -1393,23 +1402,6 @@ impl App {
                         Span::raw("  "),
                         Span::styled(
                             "Termux / Android • Re-run installer script to update",
-                            self.theme.accent,
-                        ),
-                    ]));
-                    text.push(Line::from(""));
-                }
-                crate::updater::apply::InstallationEnvironment::Flatpak => {
-                    text.push(Line::from(vec![
-                        Span::raw("  "),
-                        Span::styled("Flatpak sandbox • Run: flatpak update", self.theme.accent),
-                    ]));
-                    text.push(Line::from(""));
-                }
-                crate::updater::apply::InstallationEnvironment::Snap => {
-                    text.push(Line::from(vec![
-                        Span::raw("  "),
-                        Span::styled(
-                            "Snap sandbox • Run: sudo snap refresh moviebox-tui",
                             self.theme.accent,
                         ),
                     ]));
@@ -1569,7 +1561,7 @@ impl App {
         use ratatui::widgets::Paragraph;
 
         let width = 42.min(area.width.saturating_sub(4)).max(32);
-        let height = 5.min(area.height.saturating_sub(2)).max(3);
+        let height = 6.min(area.height.saturating_sub(2)).max(3);
         let x = area.x + area.width.saturating_sub(width) / 2;
         let search_y = crate::tui::overlay::home_search_y(area);
         let y = search_y.min(area.bottom().saturating_sub(height));
@@ -1599,15 +1591,24 @@ impl App {
             .as_deref()
             .unwrap_or("Applying update...");
 
-        let action_text = if progress_msg.contains("SHA256") || progress_msg.contains("checksum") {
-            "Verifying checksum"
-        } else if progress_msg.contains("Extracting") || progress_msg.contains("Applying") {
-            "Installing binary"
+        let action_text = if progress_msg.contains("Cancelling") {
+            "Cancelling update..."
+        } else if progress_msg.contains("SHA256")
+            || progress_msg.contains("SHA-256")
+            || progress_msg.contains("checksum")
+            || progress_msg.contains("signature")
+        {
+            "Verifying release (Esc cancels)"
+        } else if progress_msg.contains("Extracting")
+            || progress_msg.contains("Applying")
+            || progress_msg.contains("Verifying staged")
+        {
+            "Installing binary (Esc cancels)"
         } else {
-            "Downloading release"
+            "Downloading release (Esc cancels)"
         };
 
-        let text = vec![
+        let mut text = vec![
             Line::from(""),
             Line::from(vec![
                 Span::styled(
@@ -1622,8 +1623,14 @@ impl App {
                 ),
             ])
             .alignment(Alignment::Center),
-            Line::from(""),
         ];
+        if progress_msg.contains('%') {
+            text.push(
+                Line::from(Span::styled(progress_msg.to_string(), self.theme.text_dim))
+                    .alignment(Alignment::Center),
+            );
+        }
+        text.push(Line::from(""));
         let popup = Paragraph::new(text);
         frame.render_widget(popup, inner_area);
     }

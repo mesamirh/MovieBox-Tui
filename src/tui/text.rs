@@ -296,8 +296,8 @@ impl TextInputBuffer {
             }
             KeyCode::Char(c)
                 if !c.is_control()
-                    && !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    && key.modifiers.contains(KeyModifiers::CONTROL)
+                        == key.modifiers.contains(KeyModifiers::ALT) =>
             {
                 self.insert(c);
                 true
@@ -412,7 +412,10 @@ pub fn truncate_line(
             budget = 0;
         }
     }
-    ratatui::text::Line::from(spans)
+    let mut out = ratatui::text::Line::from(spans);
+    out.style = line.style;
+    out.alignment = line.alignment;
+    out
 }
 
 pub fn truncate_width<'a>(value: &'a str, max_width: usize) -> Cow<'a, str> {
@@ -983,5 +986,29 @@ mod tests {
         assert_eq!(width(""), 0);
         assert_eq!(width("abc 123"), 7);
         assert_eq!(width("🦀"), 2);
+    }
+
+    #[test]
+    fn altgr_input_and_truncate_line_preserve_style() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::layout::Alignment;
+        use ratatui::style::{Color, Style};
+
+        let mut buf = TextInputBuffer::default();
+        assert!(buf.handle_key(KeyEvent::new(
+            KeyCode::Char('@'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        )));
+        assert_eq!(buf.as_str(), "@");
+        assert!(!buf.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT,)));
+        assert_eq!(buf.as_str(), "@");
+
+        let style = Style::default().fg(Color::Yellow);
+        let line = ratatui::text::Line::from("Hello, world!")
+            .style(style)
+            .alignment(Alignment::Center);
+        let truncated = truncate_line(line, 8);
+        assert_eq!(truncated.style, style);
+        assert_eq!(truncated.alignment, Some(Alignment::Center));
     }
 }

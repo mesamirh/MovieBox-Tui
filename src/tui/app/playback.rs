@@ -493,11 +493,8 @@ impl App {
                 !name.eq_ignore_ascii_case("referer") && !name.eq_ignore_ascii_case("user-agent")
             });
             let eager_proxy = is_dash
-                || (matches!(
-                    kind,
-                    crate::tui::state::PlayerKind::Vlc
-                        | crate::tui::state::PlayerKind::AndroidIntent
-                ) && has_extra_headers);
+                || (matches!(kind, crate::tui::state::PlayerKind::Vlc) && has_extra_headers)
+                || (is_android && !headers.is_empty());
             let sidecar_sub = if is_android {
                 subtitle.as_deref()
             } else {
@@ -802,6 +799,7 @@ impl App {
                         let error_output = std::fs::read_to_string(&log_path).unwrap_or_default();
                         let _ = std::fs::remove_file(&log_path);
 
+                        let mut clean_exit = false;
                         match &result {
                             Ok(status)
                                 if status.success()
@@ -812,6 +810,7 @@ impl App {
                                     )
                                     || is_user_quit(status) =>
                             {
+                                clean_exit = true;
                                 log::info!(
                                     "player {kind:?} finished cleanly (code: {:?}, duration: {}s)",
                                     status.code(),
@@ -919,8 +918,15 @@ impl App {
                                     .ok();
                             }
                         }
+                        let may_be_handoff = clean_exit
+                            && matches!(
+                                kind,
+                                crate::tui::state::PlayerKind::Iina
+                                    | crate::tui::state::PlayerKind::Vlc
+                            )
+                            && start_time.elapsed() < std::time::Duration::from_secs(3);
                         if !is_android
-                            && start_time.elapsed() >= std::time::Duration::from_secs(3)
+                            && !may_be_handoff
                             && !(kind == crate::tui::state::PlayerKind::Iina
                                 && crate::player::iina_is_app_fallback())
                             && let Some(mut sc) = sidecar_child
@@ -930,9 +936,7 @@ impl App {
                             let _ = sc.wait();
                             crate::tui::state::unregister_playback_pid(pid);
                         }
-                        if start_time.elapsed() >= std::time::Duration::from_secs(3)
-                            && let Some(path) = temporary_subtitle
-                        {
+                        if !may_be_handoff && let Some(path) = temporary_subtitle {
                             let _ = std::fs::remove_file(path);
                         }
                         sender.send(Action::PlayerExited).ok();
@@ -971,9 +975,16 @@ fn is_vlc_normal_exit(
     code: Option<i32>,
     stderr: &str,
 ) -> bool {
-    matches!(kind, crate::tui::state::PlayerKind::Vlc)
-        && (code == Some(1) || code == Some(0))
-        && stderr.is_empty()
+    #[cfg(windows)]
+    {
+        matches!(kind, crate::tui::state::PlayerKind::Vlc) && code == Some(0) && stderr.is_empty()
+    }
+    #[cfg(not(windows))]
+    {
+        matches!(kind, crate::tui::state::PlayerKind::Vlc)
+            && (code == Some(1) || code == Some(0))
+            && stderr.is_empty()
+    }
 }
 
 fn is_user_quit(status: &std::process::ExitStatus) -> bool {
@@ -1484,7 +1495,10 @@ mod tests {
     #[test]
     fn vlc_exit_code_1_empty_stderr_is_normal_exit() {
         use crate::tui::state::PlayerKind;
+        #[cfg(not(windows))]
         assert!(super::is_vlc_normal_exit(PlayerKind::Vlc, Some(1), ""));
+        #[cfg(windows)]
+        assert!(!super::is_vlc_normal_exit(PlayerKind::Vlc, Some(1), ""));
         assert!(super::is_vlc_normal_exit(PlayerKind::Vlc, Some(0), ""));
         assert!(!super::is_vlc_normal_exit(
             PlayerKind::Vlc,

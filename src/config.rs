@@ -79,8 +79,7 @@ pub fn is_test_environment() -> bool {
 pub const TERMUX_PREFIX_USR: &str = "/data/data/com.termux/files/usr";
 
 pub fn is_termux_environment() -> bool {
-    cfg!(target_os = "android")
-        || std::env::var("TERMUX_VERSION").is_ok()
+    std::env::var("TERMUX_VERSION").is_ok()
         || std::env::var("PREFIX").is_ok_and(|p| p.contains("com.termux"))
         || std::path::Path::new(TERMUX_PREFIX_USR).exists()
 }
@@ -170,6 +169,12 @@ pub fn cache_dir() -> PathBuf {
 }
 
 pub fn logs_dir() -> PathBuf {
+    if let Some(sandbox) = TEST_SANDBOX_DIR.as_ref() {
+        return sandbox.join("data").join(APP_NAME).join("logs");
+    }
+    if let Ok(dir) = std::env::var("MOVIEBOX_DATA_DIR") {
+        return PathBuf::from(dir).join("logs");
+    }
     #[cfg(target_os = "windows")]
     {
         if let Some(dir) = dirs::data_local_dir() {

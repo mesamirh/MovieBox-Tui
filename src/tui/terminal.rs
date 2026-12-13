@@ -12,22 +12,36 @@ pub fn uses_basic_ui() -> bool {
         crate::tui::theme::ColorSupport::Basic | crate::tui::theme::ColorSupport::NoColor
     )
 }
+pub fn parse_forced_image_protocol() -> Option<Option<&'static str>> {
+    let raw = std::env::var("MOVIEBOX_IMAGE_PROTOCOL").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("false")
+    {
+        return Some(None);
+    }
+    if trimmed.eq_ignore_ascii_case("kitty") {
+        return Some(Some("kitty"));
+    }
+    if trimmed.eq_ignore_ascii_case("sixel") {
+        return Some(Some("sixel"));
+    }
+    if trimmed.eq_ignore_ascii_case("iterm2") {
+        return Some(Some("iterm2"));
+    }
+    None
+}
+
 pub fn should_query_images() -> bool {
     if std::env::var("MOVIEBOX_NO_IMAGE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
         return false;
     }
-    if let Ok(forced) = std::env::var("MOVIEBOX_IMAGE_PROTOCOL") {
-        let forced = forced.trim();
-        if forced.eq_ignore_ascii_case("none")
-            || forced.eq_ignore_ascii_case("off")
-            || forced.eq_ignore_ascii_case("false")
-        {
-            return false;
-        }
-        if !forced.is_empty() {
-            return true;
-        }
+    match parse_forced_image_protocol() {
+        Some(None) => return false,
+        Some(Some(_)) => return true,
+        None => {}
     }
     if std::env::var_os("TMUX").is_some_and(|v| !v.is_empty()) {
         return false;
