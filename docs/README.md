@@ -14,23 +14,10 @@
 
 [moviebox-tui-walkthrough.webm](https://github.com/user-attachments/assets/7554a7e5-6ff5-49ec-9d87-f821ea99950e)
 
-## Features
+## Features and prerequisites
 
-- Stream movies, TV series, anime, Asian dramas, and community Stremio addons across multiple native providers.
-- Import M3U playlists for Live TV with channel categories, EPG support, and search.
-- Pick stream resolution (`4K`, `1080p`, `720p`, `480p`, `Auto`) before playback.
-- Launch directly in `mpv`, `VLC`, or `IINA` with custom auth header and cookie forwarding.
-- Download episodes and full seasons in parallel with HTTP range pause and resume.
-- Pick from multi-language subtitle tracks before playback or download.
-- Navigate with Vim keys, mouse clicks, slash commands (`/help`, `/settings`), and 9 built-in themes.
-- Render cover art in Kitty, Sixel, and iTerm2 terminals, with automatic text fallback.
-- Track continue-watching timestamps, watch history, and favorites locally on disk, with zero telemetry.
+See the [root README](https://github.com/mesamirh/MovieBox-Tui#readme) for the full feature list and prerequisites.
 
-## Prerequisites
-
-- Media player: `mpv`, `VLC`, or `IINA` (macOS) / any external video player (Android).
-- Posters: terminal with Sixel, Kitty, or iTerm2 support (Ghostty, Kitty, WezTerm, iTerm2, foot, Windows Terminal v1.22+).
-- DASH playback (IINA) and downloads: `yt-dlp` and `ffmpeg` (required for MovieBox DASH downloads, and `yt-dlp` is required for DASH playback in IINA on macOS).
 ---
 
 ## Documentation Directory Map

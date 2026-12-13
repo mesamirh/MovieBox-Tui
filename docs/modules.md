@@ -28,7 +28,7 @@ src/
   history.rs         Watch history: read/write history.json, dedupe exact
                      provider/subject/episode entries, cap 100.
 
-  logging.rs         File logging: flexi_logger, rotation (5MB, keep 3),
+  logging.rs         File logging: in-house file logger (log crate), rotation (5MB, keep 3 rotated),
                      MOVIEBOX_LOG level, URL/path sanitization for sharing.
 
   models.rs          Pure domain data models: SearchResult, BrowseMetric,

@@ -13,15 +13,17 @@ Enter `/settings` in the search bar or click `[ ⚙ Settings ]` on the Home scre
 
 ## Configuration File Paths
 
-- Linux / macOS / Termux: `~/.config/moviebox-tui/config.json`
-- Windows: `%APPDATA%\MovieBox-Tui\config.json`
+- Linux: `~/.config/moviebox-tui/config.json` (or `$XDG_CONFIG_HOME/moviebox-tui/`)
+- macOS: `~/Library/Application Support/moviebox-tui/config.json`
+- Termux: `$PREFIX/etc/moviebox-tui/config.json` if present, else `~/.config/moviebox-tui/config.json`
+- Windows: `%APPDATA%\moviebox-tui\config.json`
 
 ## Configuration Options (`config.json`)
 
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `auto_update` | `bool` | `true` | Check for application updates on launch |
-| `default_player` | `string` | `"mpv"` | Default player (`"mpv"`, `"vlc"`, `"iina"`, `"android"`) |
+| `default_player` | `string?` | `None` (auto-detect) | Default player (`"mpv"`, `"vlc"`, `"iina"`, `"android"`) |
 | `download_dir` | `string?` | `None` | Custom download directory (defaults to `~/Downloads/MovieBox-TUI`) |
 | `streaming_enabled` | `bool` | `true` | Enable on-demand streaming |
 | `tv_enabled` | `bool` | `true` | Enable live TV mode |
@@ -31,7 +33,7 @@ Enter `/settings` in the search bar or click `[ ⚙ Settings ]` on the Home scre
 | `dramachi_enabled` | `bool` | `true` | Enable Dramachi streaming provider |
 | `bdix_circleftp_enabled` | `bool` | `false` | Enable CircleFTP (BDIX) provider |
 | `bdix_dhakaflix_enabled` | `bool` | `false` | Enable DhakaFlix (BDIX) provider |
-| `theme` | `string` | `"TokyoNight"` | Active color theme |
+| `active_theme` | `string` | `""` (auto-detect) | Active color theme name; legacy key `theme` is accepted as an alias |
 | `mpv_path` | `string?` | `None` | Custom executable path for `mpv` |
 | `vlc_path` | `string?` | `None` | Custom executable path for `VLC` |
 | `iina_path` | `string?` | `None` | Custom executable path for `IINA` (macOS) |
@@ -44,6 +46,8 @@ Enter `/settings` in the search bar or click `[ ⚙ Settings ]` on the Home scre
 | `MOVIEBOX_MPV_PATH` | Custom executable path for `mpv` |
 | `MOVIEBOX_VLC_PATH` | Custom executable path for `VLC` |
 | `MOVIEBOX_IINA_PATH` | Custom executable path for `IINA` (macOS) |
+| `MOVIEBOX_ANDROID_PLAYER_PATH` | Custom Android opener binary path |
+| `MOVIEBOX_FOURKHDHUB_URL` | Custom 4KHDHub base URL (must be https) |
 | `MOVIEBOX_CONFIG_DIR` | Custom directory for `config.json` |
 | `MOVIEBOX_DATA_DIR` | Custom directory for watch history and favorites |
 | `MOVIEBOX_CACHE_DIR` | Custom directory for disk cache |

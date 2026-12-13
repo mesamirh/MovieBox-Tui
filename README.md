@@ -21,12 +21,12 @@ Want to feature your brand or product here? Contact [et6253013@gmail.com](mailto
 ## Features
 
 - Stream movies, TV series, anime, Asian dramas, and community Stremio addons across multiple native providers.
-- Import M3U playlists for Live TV with channel categories, EPG support, and search.
+- Import M3U playlists for Live TV with channel categories and search.
 - Pick stream resolution (`4K`, `1080p`, `720p`, `480p`, `Auto`) before playback.
 - Launch directly in `mpv`, `VLC`, or `IINA` with custom auth header and cookie forwarding.
 - Download episodes and full seasons in parallel with HTTP range pause and resume.
 - Pick from multi-language subtitle tracks before playback or download.
-- Navigate with Vim keys, mouse clicks, slash commands (`/help`, `/settings`), and 9 built-in themes.
+- Navigate with Vim keys, mouse clicks, slash commands (`/help`, `/settings`), and 10 built-in themes.
 - Render cover art in Kitty, Sixel, and iTerm2 terminals, with automatic text fallback.
 - Track continue-watching timestamps, watch history, and favorites locally on disk, with zero telemetry.
 
@@ -95,7 +95,19 @@ cargo build --release --locked
 <summary><b>Verify Release Integrity</b></summary>
 
 ```bash
+# 1. Checksum (catches corruption)
 sha256sum -c SHA256SUMS --ignore-missing
+
+# 2. Release signature over SHA256SUMS (Ed25519, release signing key)
+cat > pubkey.pem <<'EOF'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAlkMco1qVCU7q0MvdwoyourWFww2SSh2pFo6+IktBtfw=
+-----END PUBLIC KEY-----
+EOF
+openssl enc -base64 -d -A -in SHA256SUMS.sig -out sig.raw
+openssl pkeyutl -verify -rawin -pubin -inkey pubkey.pem -in SHA256SUMS -sigfile sig.raw
+
+# 3. Build attestation
 gh attestation verify <archive-file> -R mesamirh/MovieBox-Tui
 ```
 
@@ -121,7 +133,7 @@ cargo uninstall moviebox-tui    # Cargo
 moviebox-tui
 ```
 
-- Type to search, press `Enter` to play.
+- Type to search, press `Enter` to open, then `Enter` again to play.
 - Press `?` for shortcuts, or type `/settings` for preferences.
 
 ## Documentation

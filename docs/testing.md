@@ -51,6 +51,10 @@ Integration tests live in the `tests/` directory and test externally observable 
 - **`live_stream_verification.rs`**: Validates real-world stream link resolution across MovieBox signed CDN endpoints, 4KHDHub multi-mirror releases, and Dramachi streams. The tests are `#[ignore]`-gated for offline execution; opt in with `cargo test --test live_stream_verification -- --ignored`.
 ---
 
+### C. Property and loopback tests
+- **`properties.rs`**: proptest checks for M3U parsing, URL log sanitization, text truncation, theme parsing round-trips, and MD5 output shape.
+- **`addons_local_server.rs`**: offline `AddonClient` tests against a local loopback HTTP server (manifest fetch, HTTP errors, and malformed JSON).
+
 ## 2. Running Automated Tests
 
 Run the full test suite (all unit and integration tests):

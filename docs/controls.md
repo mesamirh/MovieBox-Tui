@@ -1,12 +1,12 @@
 # Controls & Shortcuts
 
-Press `?` anywhere inside the application to open the interactive help dialog.
+Press `?` or `F1` outside text entry and popups to open the interactive help dialog.
 
 ## Global Shortcuts
 
 | Key | Action |
 | :--- | :--- |
-| **`↑` / `↓` / `k` / `j`** | Move selection up / down |
+| **`↑` / `↓` / `k` / `j`** | Move selection up / down (vim keys apply when results are shown; on an empty Home screen they start a search instead) |
 | **`←` / `→` / `h` / `l`** | Switch Details panes, step grid columns, or move input cursor |
 | **`Home` / `End` / `g` / `G`** | Jump to start / end of lists or text inputs |
 | **`PageUp` / `PageDown`** | Scroll lists by one page height |
@@ -17,12 +17,13 @@ Press `?` anywhere inside the application to open the interactive help dialog.
 | **`d`** | Download selected stream/season (Details) or delete entry (`/history`, managers) |
 | **`f`** | Toggle favorite on highlighted card or active media title |
 | **`r`** | Refresh search results (Home), reload playlists (TV), or refresh streams (Details) |
-| **`c`** | Clear active search query and return to landing (Normal mode) |
+| **`c`** | Clear active search query and return to landing (Normal mode, unless a download is running) |
 | **`x` / `X`** | Cancel active download |
-| **`Ctrl+P`** | Cycle active streaming provider |
+| **`Ctrl+P`** | Cycle active streaming provider (Home only) |
+| **`Ctrl+O`** | Open provider selection list (Home only) |
 | **`Ctrl+S`** | Switch to **Streaming Mode** |
 | **`Ctrl+T`** | Switch to **TV Mode** |
-| **`?`** | Open interactive help overlay |
+| **`?` / `F1`** | Open interactive help overlay (outside text entry and popups) |
 | **`Ctrl+C` / `q`** | Quit application |
 
 ## Text Editing (Search & Dialog Prompts)
@@ -31,7 +32,8 @@ Press `?` anywhere inside the application to open the interactive help dialog.
 - **`Home` / `End`**: Jump to start / end of input.
 - **`Backspace` / `Delete`**: Delete character before / at cursor.
 - **`Ctrl+W`**: Delete preceding word.
-- **`Ctrl+U`**: Clear entire input line.
+- **`Ctrl+U`**: Clear the input line (stays in search; `Esc` exits and clears everything).
+- **`Ctrl+A` / `Ctrl+E` / `Ctrl+K`**: Jump to start / end of line, delete to end of line.
 - **`Tab`**: Auto-complete suggestion or command.
 - **`Enter`**: Submit input.
 - **`Esc`**: Cancel input prompt.
@@ -45,7 +47,7 @@ All popups (Themes, Providers, Players, Resolution, Subtitles, TV Manager, Addon
 - **`Enter`**: Confirm selection.
 - **`Esc` / `q`**: Dismiss popup without applying changes.
 - **TV & Addon Managers**:
-  - `r`: Reload playlist sources or addon catalogs.
+  - `r`: Reload playlist sources (TV manager only).
   - `d` / `Delete`: Remove selected source.
 
 
@@ -61,6 +63,7 @@ All popups (Themes, Providers, Players, Resolution, Subtitles, TV Manager, Addon
 | **`f`** | Toggle favorite bookmark for current title |
 | **`i`** | Open synopsis and plot overview dialog |
 | **`r`** | Refresh stream list for current title or episode |
+| **`Home` / `End` / `g` / `G` / `PgUp` / `PgDn`** | Jump or page within the active pane list |
 | **`Esc` / `q`** | Return to previous screen (Home or Search) |
 
 ## Synopsis & Overview Modal
@@ -75,14 +78,15 @@ All popups (Themes, Providers, Players, Resolution, Subtitles, TV Manager, Addon
 - **`↑` / `↓` / `k` / `j`**: Navigate setting rows.
 - **`←` / `→` / `h` / `l`**: Adjust setting values or toggle options.
 - **`Enter` / `Space`**: Activate setting row (edit path, pick theme, run maintenance action).
+- **`Home` / `End` / `PgUp` / `PgDn`**: Jump or page between setting rows.
 - **`d`** (on Download Folder): Reset custom download path back to `~/Downloads/MovieBox-TUI`.
 - **`Esc` / `q`**: Close settings and persist changes.
 
 ## Update Notification Modal
 
 - **`u`**: Update immediately (Direct installation). Downloads, verifies, stages, and restarts the process automatically.
-- **`b`**: Copy Homebrew update command to clipboard.
-- **`s`**: Copy Scoop update command to clipboard.
+- **`b`**: Show the Homebrew update command (Homebrew installs).
+- **`s`**: Show the Scoop update command (Scoop installs).
 - **`o`**: Open GitHub release notes in default browser.
 - **`Esc` / `q`**: Dismiss update prompt.
 ## Slash Commands

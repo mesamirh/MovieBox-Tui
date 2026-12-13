@@ -1,3 +1,5 @@
+> Note: Translations may lag behind the English README.
+
 <div align="center">
 
 # MovieBox-TUI
@@ -21,7 +23,7 @@
 ## खास फीचर्स
 
 - कई नेटिव प्रोवाइडर्स और कम्युनिटी Stremio ऐड-ऑन्स से फिल्में, टीवी सीरीज, एनीमे और एशियन ड्रामा स्ट्रीम करें।
-- चैनल कैटेगरी, EPG सपोर्ट और सर्च के साथ M3U प्लेलिस्ट इम्पोर्ट करके लाइव टीवी देखें।
+- चैनल कैटेगरी, सर्च के साथ M3U प्लेलिस्ट इम्पोर्ट करके लाइव टीवी देखें।
 - प्लेबैक से पहले सीधे स्ट्रीम क्वालिटी (`4K`, `1080p`, `720p`, `480p`, `Auto`) चुनें।
 - कस्टम ऑथेंटिकेशन हेडर और कुकी फॉरवर्डिंग के साथ `mpv`, `VLC`, या `IINA` में सीधे लॉन्च करें।
 - एपिसोड और पूरे सीजन के लिए HTTP रेंज पॉज और रिज्यूम के साथ मल्टी-सेगमेंट डाउनलोड करें।
@@ -100,7 +102,19 @@ cargo build --release --locked
 <summary><b>रिलीज की सत्यता जांचें (Verification)</b></summary>
 
 ```bash
+# 1. Checksum (catches corruption)
 sha256sum -c SHA256SUMS --ignore-missing
+
+# 2. Release signature over SHA256SUMS (Ed25519, release signing key)
+cat > pubkey.pem <<'EOF'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAlkMco1qVCU7q0MvdwoyourWFww2SSh2pFo6+IktBtfw=
+-----END PUBLIC KEY-----
+EOF
+openssl enc -base64 -d -A -in SHA256SUMS.sig -out sig.raw
+openssl pkeyutl -verify -rawin -pubin -inkey pubkey.pem -in SHA256SUMS -sigfile sig.raw
+
+# 3. Build attestation
 gh attestation verify <archive-file> -R mesamirh/MovieBox-Tui
 ```
 

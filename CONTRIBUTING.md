@@ -29,7 +29,7 @@ To test playback and download features locally, install `mpv` (see [Media Player
 
 The app is message-driven: user input and background tasks produce `Action` values, which `run.rs` dispatches to `handle_*` modules. When adding behavior, prefer adding a new `Action` variant over blocking the UI thread. Full maps live in [`docs/architecture.md`](docs/architecture.md) and [`docs/modules.md`](docs/modules.md).
 
-- `src/tui/app/`: The application object (`App`). `run.rs` routes every `Action` to a `handle_*` method (`run.rs`, `requests.rs`, `search.rs`, `playback.rs`, `download.rs`, `favorites.rs`, `navigation.rs`, `tv.rs`, `addons.rs`, `keyboard.rs`, `mouse.rs`, `system.rs`, `network.rs`).
+- `src/tui/app/`: The application object (`App`). `run.rs` routes every `Action` to a `handle_*` method (`run.rs`, `requests.rs`, `search.rs`, `playback.rs`, `download.rs`, `favorites.rs`, `navigation.rs`, `mode.rs`, `addons.rs`, `keyboard.rs`, `mouse.rs`, `system.rs`, `network.rs`).
 - `src/tui/`: UI state, event loop plumbing, slash commands (`commands.rs`), screens, themes, and widgets.
 - `src/providers/`: HTTP clients for streaming sources (`moviebox`, `fourkhdhub`, `dramachi`, `bdix`), community HTTP addons (`addons/`), and Live TV playlists (`tv/`).
 - `src/service.rs`: Unified headless multi-provider client and engine.

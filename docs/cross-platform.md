@@ -31,3 +31,11 @@ MovieBox-TUI adapts to your terminal emulator:
 - Colors & themes: detects 24-bit TrueColor, 256-color palettes, and high-contrast monochrome mode (`NO_COLOR=1`).
 - Keyboard navigation: uses the Kitty keyboard protocol on supported emulators. Mobile Termux keyboards use standard ANSI input to avoid character garbage.
 - Window titles: updates terminal window titles based on the current title and screen mode.
+
+## Platform notes
+
+- **No 32-bit ARM (armv7) builds.** Prebuilt releases ship for x86_64 and aarch64 only (Linux musl, macOS universal, Windows x86_64/ARM64, and Android arm64). On armv7, use Termux on an arm64 device or build from source.
+- **Windows long paths.** Deeply nested download or cache paths can hit the 260-character limit. Either keep your download folder shallow or enable long paths via Group Policy ("Enable Win32 long paths") or the `LongPathsEnabled` registry value under `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`.
+- **Custom player paths on Windows.** Include the `.exe` extension (`mpv.exe`, not `mpv`). Auto-detection checks WinGet, Scoop, Program Files, and the Windows registry for `mpv.exe` and `vlc.exe` instead of relying on `PATHEXT`.
+- **SmartScreen and antivirus warnings.** Release binaries are not signed with an OV/EV code-signing certificate, so SmartScreen or Windows Defender may flag a new download. Check the file's SHA-256 against `SHA256SUMS` (whose signature the installer verifies) before restoring it, and do not disable antivirus globally.
+- **Terminal capabilities.** Inside `tmux` or `screen`, the app skips graphics protocol probes because multiplexers mangle the responses, so posters fall back to halfblocks/text unless `MOVIEBOX_IMAGE_PROTOCOL` is set. On Windows, the app expects VT processing (Windows Terminal or a modern `conhost`); older `conhost` builds show raw escape sequences. BSDs are build-from-source only with no prebuilt binaries or CI checks.

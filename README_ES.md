@@ -1,3 +1,5 @@
+> Note: Translations may lag behind the English README.
+
 <div align="center">
 
 # MovieBox-TUI
@@ -21,7 +23,7 @@
 ## Características
 
 - Reproduce películas, series, anime, dramas asiáticos y complementos comunitarios de Stremio en múltiples proveedores nativos.
-- Importa listas M3U para TV en vivo con categorías de canales, soporte EPG y búsqueda.
+- Importa listas M3U para TV en vivo con categorías de canales y búsqueda.
 - Elige la calidad del stream (`4K`, `1080p`, `720p`, `480p`, `Auto`) antes de reproducir.
 - Inicia directamente en `mpv`, `VLC` o `IINA` con reenvío de cabeceras de autenticación y cookies.
 - Descarga episodios y temporadas completas en paralelo con pausa y reanudación por rangos HTTP.
@@ -100,7 +102,19 @@ cargo build --release --locked
 <summary><b>Verificación de integridad de la versión</b></summary>
 
 ```bash
+# 1. Checksum (catches corruption)
 sha256sum -c SHA256SUMS --ignore-missing
+
+# 2. Release signature over SHA256SUMS (Ed25519, release signing key)
+cat > pubkey.pem <<'EOF'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAlkMco1qVCU7q0MvdwoyourWFww2SSh2pFo6+IktBtfw=
+-----END PUBLIC KEY-----
+EOF
+openssl enc -base64 -d -A -in SHA256SUMS.sig -out sig.raw
+openssl pkeyutl -verify -rawin -pubin -inkey pubkey.pem -in SHA256SUMS -sigfile sig.raw
+
+# 3. Build attestation
 gh attestation verify <archive-file> -R mesamirh/MovieBox-Tui
 ```
 

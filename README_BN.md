@@ -1,3 +1,5 @@
+> Note: Translations may lag behind the English README.
+
 <div align="center">
 
 # MovieBox-TUI
@@ -21,7 +23,7 @@
 ## মূল সুবিধাসমূহ
 
 - একাধিক নেটিভ প্রোভাইডার এবং কমিউনিটি Stremio অ্যাড-অন থেকে মুভি, টিভি সিরিজ, অ্যানিমে ও এশিয়ান ড্রামা স্ট্রিম করুন।
-- চ্যানেল ক্যাটাগরি, EPG সাপোর্ট এবং সার্চ সহ M3U প্লেলিস্ট ইমপোর্ট করে লাইভ টিভি দেখুন।
+- চ্যানেল ক্যাটাগরি, সার্চ সহ M3U প্লেলিস্ট ইমপোর্ট করে লাইভ টিভি দেখুন।
 - প্লেব্যাকের আগে সরাসরি স্ট্রিম কোয়ালিটি (`4K`, `1080p`, `720p`, `480p`, `Auto`) নির্বাচন করুন।
 - কাস্টম অথেনটিকেশন হেডার ও কুকি ফরওয়ার্ডিং সহ সরাসরি `mpv`, `VLC`, বা `IINA`-তে প্লেব্যাক করুন।
 - HTTP রেঞ্জ পজ ও রিজুম সাপোর্ট সহ একক পর্ব এবং পুরো সিজনের মাল্টি-সেগমেন্ট ডাউনলোড করুন।
@@ -100,7 +102,19 @@ cargo build --release --locked
 <summary><b>রিলিজের সত্যতা যাচাই (Verification)</b></summary>
 
 ```bash
+# 1. Checksum (catches corruption)
 sha256sum -c SHA256SUMS --ignore-missing
+
+# 2. Release signature over SHA256SUMS (Ed25519, release signing key)
+cat > pubkey.pem <<'EOF'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAlkMco1qVCU7q0MvdwoyourWFww2SSh2pFo6+IktBtfw=
+-----END PUBLIC KEY-----
+EOF
+openssl enc -base64 -d -A -in SHA256SUMS.sig -out sig.raw
+openssl pkeyutl -verify -rawin -pubin -inkey pubkey.pem -in SHA256SUMS -sigfile sig.raw
+
+# 3. Build attestation
 gh attestation verify <archive-file> -R mesamirh/MovieBox-Tui
 ```
 
