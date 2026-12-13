@@ -21,7 +21,7 @@ pub fn compute_sha256(path: &Path) -> Result<String, String> {
     let mut file =
         std::fs::File::open(path).map_err(|e| format!("failed to open file for hashing: {e}"))?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 8192];
+    let mut buffer = [0u8; 65536];
     loop {
         let bytes_read = file
             .read(&mut buffer)

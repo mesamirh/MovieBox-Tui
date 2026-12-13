@@ -16,8 +16,11 @@ pub struct Release {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetPlatform {
     MacosUniversal,
+    MacosArm64,
+    MacosX64,
     LinuxX64,
     LinuxArm64,
+    LinuxArmv7,
     WindowsX64,
     WindowsArm64,
 }
@@ -37,10 +40,15 @@ impl TargetPlatform {
         }
 
         match os {
-            "macos" | "darwin" => Some(Self::MacosUniversal),
+            "macos" | "darwin" => match arch {
+                "aarch64" | "arm64" => Some(Self::MacosArm64),
+                "x86_64" | "x86-64" | "x64" | "amd64" => Some(Self::MacosX64),
+                _ => Some(Self::MacosUniversal),
+            },
             "linux" => match arch {
                 "x86_64" | "x86-64" | "x64" | "amd64" => Some(Self::LinuxX64),
                 "aarch64" | "arm64" => Some(Self::LinuxArm64),
+                "arm" | "armv7" | "armv7l" | "armv6l" | "armhf" => Some(Self::LinuxArmv7),
                 _ => None,
             },
             "windows" => match arch {
@@ -55,8 +63,11 @@ impl TargetPlatform {
     pub fn expected_asset_name(self) -> &'static str {
         match self {
             Self::MacosUniversal => "MovieBox_macOS_Universal.tar.gz",
+            Self::MacosArm64 => "MovieBox_macOS_arm64.tar.gz",
+            Self::MacosX64 => "MovieBox_macOS_x64.tar.gz",
             Self::LinuxX64 => "MovieBox_Linux_x64.tar.gz",
             Self::LinuxArm64 => "MovieBox_Linux_arm64.tar.gz",
+            Self::LinuxArmv7 => "MovieBox_Linux_armv7.tar.gz",
             Self::WindowsX64 => "MovieBox_Windows_x64.zip",
             Self::WindowsArm64 => "MovieBox_Windows_arm64.zip",
         }
@@ -75,6 +86,16 @@ impl Release {
     pub fn find_compatible_asset(&self, platform: TargetPlatform) -> Option<ReleaseAsset> {
         let expected = platform.expected_asset_name();
         if let Some(asset) = self.assets.iter().find(|a| a.name == expected) {
+            return Some(asset.clone());
+        }
+        if matches!(
+            platform,
+            TargetPlatform::MacosArm64 | TargetPlatform::MacosX64
+        ) && let Some(asset) = self
+            .assets
+            .iter()
+            .find(|a| a.name == TargetPlatform::MacosUniversal.expected_asset_name())
+        {
             return Some(asset.clone());
         }
         if self.assets.is_empty() && !self.tag_name.is_empty() {

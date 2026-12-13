@@ -1,6 +1,8 @@
+use std::fmt::Write as _;
 use std::path::Path;
 
 use futures::StreamExt;
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use super::check::{download_client, http_client};
@@ -34,7 +36,8 @@ pub async fn download_file(
     url: &str,
     destination: &Path,
     expected_size: Option<u64>,
-) -> Result<(), String> {
+    progress: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
+) -> Result<String, String> {
     validate_download_url(url)?;
     if let Some(expected) = expected_size
         && expected > MAX_DOWNLOAD_BYTES
@@ -86,6 +89,11 @@ pub async fn download_file(
             Err(e) => return Err(format!("failed to create temp download file: {e}")),
         };
 
+        let attempt_start = std::time::Instant::now();
+        let total = resp.content_length().or(expected_size);
+        let mut hasher = Sha256::new();
+        let mut last_progress = std::time::Instant::now() - std::time::Duration::from_millis(250);
+
         let mut stream = resp.bytes_stream();
         let mut write_err = None;
         let mut written: u64 = 0;
@@ -110,6 +118,35 @@ pub async fn download_file(
                         write_err = Some(format!("failed to write download data: {e}"));
                         break;
                     }
+                    if super::update_cancel_requested() {
+                        write_err = Some("update cancelled by user".to_string());
+                        break;
+                    }
+                    let elapsed = attempt_start.elapsed();
+                    if elapsed >= std::time::Duration::from_secs(30)
+                        && written > 0
+                        && (written as f64 / elapsed.as_secs_f64()) < 1024.0
+                    {
+                        write_err =
+                            Some("download stalled (under 1 KB/s after 30s); aborting".to_string());
+                        break;
+                    }
+                    hasher.update(&chunk);
+                    if let Some(tx) = progress
+                        && last_progress.elapsed() >= std::time::Duration::from_millis(200)
+                    {
+                        last_progress = std::time::Instant::now();
+                        let msg = match total {
+                            Some(t) if t > 0 => format!(
+                                "Downloading... {}% ({:.1}/{:.1} MB)",
+                                written * 100 / t,
+                                written as f64 / 1e6,
+                                t as f64 / 1e6
+                            ),
+                            _ => format!("Downloading... {:.1} MB", written as f64 / 1e6),
+                        };
+                        let _ = tx.send(msg);
+                    }
                 }
                 Err(e) => {
                     write_err = Some(format!("download chunk stream error: {e}"));
@@ -129,6 +166,9 @@ pub async fn download_file(
 
         if let Some(err) = write_err {
             let _ = tokio::fs::remove_file(destination).await;
+            if super::update_cancel_requested() {
+                return Err(err);
+            }
             if attempts < max_attempts {
                 log::warn!(
                     "updater download chunk failed (attempt {attempts}/{max_attempts}): {err}; retrying"
@@ -144,7 +184,11 @@ pub async fn download_file(
             return Err(format!("failed to flush download file: {e}"));
         }
 
-        return Ok(());
+        let mut hex_str = String::with_capacity(64);
+        for byte in hasher.finalize() {
+            let _ = write!(hex_str, "{byte:02x}");
+        }
+        return Ok(hex_str);
     }
 }
 
@@ -201,7 +245,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("out.bin");
-        let err = download_file("http://evil.example.com/x", &dest, None)
+        let err = download_file("http://evil.example.com/x", &dest, None, None)
             .await
             .unwrap_err();
         assert!(
@@ -210,10 +254,56 @@ mod tests {
         );
         assert!(!dest.exists());
 
-        let err = download_file("https://example.com/x", &dest, Some(u64::MAX))
+        let err = download_file("https://example.com/x", &dest, Some(u64::MAX), None)
             .await
             .unwrap_err();
         assert!(err.contains("oversized"), "unexpected error: {err}");
         assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn download_file_honours_update_cancel() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        crate::updater::reset_update_cancel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 10000000\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let chunk = [b'x'; 8192];
+            loop {
+                if socket.write_all(&chunk).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out.bin");
+        let url = format!("http://127.0.0.1:{port}/asset.tar.gz");
+        let download = tokio::spawn(async move {
+            download_file(&url, &dest.clone(), Some(10_000_000), None).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        crate::updater::request_update_cancel();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), download)
+            .await
+            .expect("download task hung after cancel")
+            .unwrap();
+        crate::updater::reset_update_cancel();
+
+        let err = result.unwrap_err();
+        assert!(err.contains("cancelled"), "unexpected error: {err}");
+        assert!(!dir.path().join("out.bin").exists());
+        server.abort();
     }
 }

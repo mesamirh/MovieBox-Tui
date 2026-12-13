@@ -803,6 +803,7 @@ impl App {
                     return None;
                 }
 
+                crate::updater::reset_update_cancel();
                 self.state.is_updating = true;
                 self.state.update_available = None;
                 self.state.update_progress_msg = Some("Starting self-update...".to_string());
@@ -819,7 +820,13 @@ impl App {
                     let release = match cached_release {
                         Some(r) => r,
                         None => {
-                            match crate::updater::check_release(env!("CARGO_PKG_VERSION")).await {
+                            let check_res = tokio::select! {
+                                res = crate::updater::check_release(env!("CARGO_PKG_VERSION")) => res,
+                                _ = crate::updater::update_cancel_notified() => {
+                                    Err("update cancelled by user".to_string())
+                                }
+                            };
+                            match check_res {
                                 Ok(Some(r)) => r,
                                 Ok(None) => {
                                     update_sender
@@ -840,7 +847,7 @@ impl App {
                     let (progress_tx, mut progress_rx) =
                         tokio::sync::mpsc::unbounded_channel::<String>();
                     let fwd_sender = update_sender.clone();
-                    tokio::spawn(async move {
+                    let fwd_handle = tokio::spawn(async move {
                         while let Some(msg) = progress_rx.recv().await {
                             fwd_sender.send(Action::SelfUpdateProgress(msg)).ok();
                         }
@@ -848,6 +855,8 @@ impl App {
 
                     let outcome =
                         crate::updater::perform_self_update(&release, Some(&progress_tx)).await;
+                    drop(progress_tx);
+                    let _ = fwd_handle.await;
                     update_sender.send(Action::SelfUpdateComplete(outcome)).ok();
                 });
             }

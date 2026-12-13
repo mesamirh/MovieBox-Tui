@@ -8,26 +8,34 @@ pub fn release_tag_url(tag: &str) -> String {
     format!("https://github.com/{OWNER}/{REPOSITORY}/releases/tag/v{tag_clean}")
 }
 pub async fn check_release(current: &str) -> Result<Option<Release>, String> {
-    let release = match fetch_release().await {
-        Ok(release) => release,
+    let tag = match fetch_latest_tag().await {
+        Ok(tag) => tag,
+        Err(tag_error) => match fetch_release().await {
+            Ok(release) => {
+                return if is_newer(current, &release.version) {
+                    Ok(Some(release))
+                } else {
+                    Ok(None)
+                };
+            }
+            Err(_) => return Err(tag_error),
+        },
+    };
+    if !is_newer(current, tag.trim_start_matches('v')) {
+        return Ok(None);
+    }
+    match fetch_release().await {
+        Ok(release) => Ok(Some(release)),
         Err(error) => {
-            log::warn!("update check via API failed ({error}); falling back to release page");
-            let tag = fetch_latest_tag().await?;
-            log::info!("resolved latest release via redirect: {tag}");
-            Release {
+            log::warn!("update check via API failed ({error}); using tag-only release");
+            Ok(Some(Release {
                 version: tag.trim_start_matches('v').to_string(),
                 tag_name: tag,
                 notes: String::new(),
                 assets: Vec::new(),
-            }
+            }))
         }
-    };
-
-    if !is_newer(current, &release.version) {
-        return Ok(None);
     }
-
-    Ok(Some(release))
 }
 
 pub async fn check(current: &str) -> Result<Option<(String, String)>, String> {
@@ -42,8 +50,8 @@ pub fn is_newer(current: &str, other: &str) -> bool {
     }
 }
 
-fn parse_version(v: &str) -> Option<(Vec<u64>, Vec<String>)> {
-    let v = v.trim().trim_start_matches('v');
+pub(crate) fn parse_version(v: &str) -> Option<(Vec<u64>, Vec<String>)> {
+    let v = v.trim().trim_start_matches(['v', 'V']);
     let v = v.split('+').next().unwrap_or(v);
     let (core, pre) = match v.split_once('-') {
         Some((core, pre)) => (core, pre.split('.').map(str::to_string).collect()),
@@ -157,6 +165,9 @@ async fn fetch_latest_tag() -> Result<String, String> {
     }
 
     let path = resp.url().path();
+    if !path.contains("/releases/tag/") {
+        return Err("could not resolve the latest release tag".into());
+    }
     let tag = path.rsplit('/').next().unwrap_or("");
     if tag.is_empty() || tag == "latest" {
         return Err("could not resolve the latest release tag".into());
@@ -173,7 +184,7 @@ pub(crate) fn http_client() -> Result<reqwest::Client, String> {
 }
 
 pub(crate) fn download_client() -> Result<reqwest::Client, String> {
-    crate::net::http_client_builder()
+    crate::net::http_client_builder_base()
         .user_agent("MovieBox-Tui")
         .connect_timeout(std::time::Duration::from_secs(15))
         .build()
