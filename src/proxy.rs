@@ -89,6 +89,7 @@ struct ProxyContext {
     max_height: Option<u64>,
     segment_cache: Arc<SegmentCache>,
     manifest_cache: Arc<Mutex<Option<CachedManifest>>>,
+    extra_hosts: Arc<Mutex<Vec<String>>>,
 }
 struct ConnectionGuard {
     conns: Arc<AtomicUsize>,
@@ -196,6 +197,10 @@ pub async fn run_sidecar(
     subtitle_url: Option<String>,
     max_height: Option<u64>,
 ) {
+    if !target_url.contains("://") {
+        log::error!("proxy sidecar requires a target URL, got: {target_url}");
+        return;
+    }
     let headers_line = tokio::task::spawn_blocking(|| {
         use std::io::BufRead as _;
         let mut line = String::new();
@@ -225,27 +230,27 @@ pub async fn run_sidecar(
         return;
     }
 
-    let client = crate::net::http_client_builder_base()
-        .http1_only()
-        .pool_max_idle_per_host(16)
-        .connect_timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 10 {
-                attempt.error("too many redirects")
-            } else if (attempt.url().scheme() == "http"
-                && attempt
-                    .previous()
-                    .last()
-                    .is_some_and(|u| u.scheme() == "https"))
-                || !is_safe_proxy_url(attempt.url().as_str())
-            {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        }))
-        .build()
-        .expect("http client build");
+    let client = crate::net::build_http_client(|| {
+        crate::net::http_client_builder_base()
+            .http1_only()
+            .pool_max_idle_per_host(16)
+            .connect_timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 10 {
+                    attempt.error("too many redirects")
+                } else if (attempt.url().scheme() == "http"
+                    && attempt
+                        .previous()
+                        .last()
+                        .is_some_and(|u| u.scheme() == "https"))
+                    || !is_safe_proxy_url(attempt.url().as_str())
+                {
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            }))
+    });
 
     let listener = match TcpListener::bind("127.0.0.1:0").await {
         Ok(l) => l,
@@ -290,6 +295,7 @@ pub async fn run_sidecar(
         max_height,
         segment_cache: Arc::new(SegmentCache::default()),
         manifest_cache: Arc::new(Mutex::new(None)),
+        extra_hosts: Arc::new(Mutex::new(Vec::new())),
     };
 
     if crate::player::is_dash_url(&target_url) {
@@ -517,13 +523,18 @@ async fn handle_connection(
         };
         let extracted_host = extract_host_authority(&target_url);
         let sub_host = subtitle_url.and_then(extract_host_authority);
+        let extra_hosts_snapshot: Vec<String> = ctx
+            .extra_hosts
+            .lock()
+            .map(|hosts| hosts.clone())
+            .unwrap_or_default();
         let is_allowed = is_safe_proxy_url(&target_url)
-            && match (target_host, extracted_host.as_deref()) {
-                (Some(allowed), Some(extracted)) => {
-                    extracted == allowed || (sub_host.is_some() && extracted_host == sub_host)
-                }
-                _ => false,
-            };
+            && proxy_host_allowed(
+                extracted_host.as_deref(),
+                target_host,
+                sub_host.as_deref(),
+                &extra_hosts_snapshot,
+            );
         if !is_allowed {
             let response =
                 "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -694,16 +705,27 @@ async fn handle_connection(
                 return Ok(());
             }
             let manifest_str = String::from_utf8_lossy(&manifest_bytes);
-            let rewritten = rewrite_dash_manifest(
+            let mpd_scheme = if target_url.starts_with("https://") {
+                Some("https")
+            } else if target_url.starts_with("http://") {
+                Some("http")
+            } else {
+                None
+            };
+            let (rewritten, foreign_authorities) = rewrite_dash_manifest(
                 &manifest_str,
                 proxy_port,
                 &ctx.token,
                 target_host,
+                mpd_scheme,
                 subtitle_url,
                 max_height,
             );
+            register_extra_hosts(ctx, &foreign_authorities);
             let rewritten_bytes = rewritten.as_bytes();
-            if let Ok(mut lock) = ctx.manifest_cache.lock() {
+            if !is_dynamic_mpd(&manifest_bytes)
+                && let Ok(mut lock) = ctx.manifest_cache.lock()
+            {
                 *lock = Some((target_url.clone(), Arc::from(rewritten_bytes)));
             }
 
@@ -808,15 +830,26 @@ async fn warmup_dash_sidecar(ctx: &ProxyContext, mpd_url: &str) {
         return;
     }
     let manifest_str = String::from_utf8_lossy(&manifest_bytes);
-    let rewritten = rewrite_dash_manifest(
+    let mpd_scheme = if mpd_url.starts_with("https://") {
+        Some("https")
+    } else if mpd_url.starts_with("http://") {
+        Some("http")
+    } else {
+        None
+    };
+    let (rewritten, foreign_authorities) = rewrite_dash_manifest(
         &manifest_str,
         ctx.proxy_port,
         &ctx.token,
         ctx.target_host.as_deref(),
+        mpd_scheme,
         ctx.subtitle_url.as_deref(),
         ctx.max_height,
     );
-    if let Ok(mut lock) = ctx.manifest_cache.lock() {
+    register_extra_hosts(ctx, &foreign_authorities);
+    if !is_dynamic_mpd(&manifest_bytes)
+        && let Ok(mut lock) = ctx.manifest_cache.lock()
+    {
         *lock = Some((mpd_url.to_string(), Arc::from(rewritten.as_bytes())));
     }
     let Some((base_dir, _)) = mpd_url.rsplit_once('/') else {
@@ -901,7 +934,7 @@ fn next_dash_segment_urls(url: &str, count: u32) -> Vec<String> {
     };
     let mut out: Vec<String> = (1..=u64::from(count))
         .map(|step| {
-            let next_num = num + step;
+            let next_num = num.saturating_add(step);
             format!("{prefix}{next_num:0digit_count$}.m4s{query_suffix}")
         })
         .collect();
@@ -911,7 +944,7 @@ fn next_dash_segment_urls(url: &str, count: u32) -> Vec<String> {
             out.push(format!(
                 "{dir_prefix}chunk-stream3-{num:0digit_count$}.m4s{query_suffix}"
             ));
-            let next_num = num + 1;
+            let next_num = num.saturating_add(1);
             out.push(format!(
                 "{dir_prefix}chunk-stream3-{next_num:0digit_count$}.m4s{query_suffix}"
             ));
@@ -1187,6 +1220,44 @@ async fn fetch_m4s_chunked(
 
     Ok((reqwest::StatusCode::OK, content_type, Arc::from(assembled)))
 }
+fn proxy_host_allowed(
+    extracted_host: Option<&str>,
+    target_host: Option<&str>,
+    sub_host: Option<&str>,
+    extra_hosts: &[String],
+) -> bool {
+    match extracted_host {
+        None => false,
+        Some(extracted) => {
+            extra_hosts.iter().any(|h| h == extracted)
+                || match target_host {
+                    Some(allowed) => {
+                        extracted == allowed || (sub_host.is_some() && Some(extracted) == sub_host)
+                    }
+                    None => false,
+                }
+        }
+    }
+}
+
+fn register_extra_hosts(ctx: &ProxyContext, authorities: &[String]) {
+    if authorities.is_empty() {
+        return;
+    }
+    if let Ok(mut lock) = ctx.extra_hosts.lock() {
+        for authority in authorities {
+            if !lock.iter().any(|a| a == authority) {
+                lock.push(authority.clone());
+            }
+        }
+    }
+}
+
+fn is_dynamic_mpd(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    text.contains("type=\"dynamic\"") || text.contains("type='dynamic'")
+}
+
 fn format_proxy_response_headers(
     headers: &reqwest::header::HeaderMap,
     target_url: &str,
@@ -1348,11 +1419,12 @@ fn rewrite_dash_manifest(
     proxy_port: u16,
     token: &str,
     target_host: Option<&str>,
+    target_scheme: Option<&str>,
     subtitle_url: Option<&str>,
     max_height: Option<u64>,
-) -> String {
+) -> (String, Vec<String>) {
     let Some(host) = target_host else {
-        return manifest.to_string();
+        return (manifest.to_string(), Vec::new());
     };
 
     let filtered_manifest = if let Some(limit) = max_height.filter(|&h| h > 0) {
@@ -1363,6 +1435,13 @@ fn rewrite_dash_manifest(
 
     let https_prefix = format!("https://{host}/");
     let http_prefix = format!("http://{host}/");
+    let mpd_scheme = target_scheme.unwrap_or_else(|| {
+        if filtered_manifest.contains(&https_prefix) {
+            "https"
+        } else {
+            "http"
+        }
+    });
 
     let token_prefix = if token.is_empty() {
         String::new()
@@ -1372,9 +1451,16 @@ fn rewrite_dash_manifest(
     let proxy_https = format!("http://127.0.0.1:{proxy_port}{token_prefix}/https/{host}/");
     let proxy_http = format!("http://127.0.0.1:{proxy_port}{token_prefix}/http/{host}/");
 
-    let mut rewritten = filtered_manifest
+    let same_host_rewritten = filtered_manifest
         .replace(&https_prefix, &proxy_https)
         .replace(&http_prefix, &proxy_http);
+    let (mut rewritten, foreign_authorities) = rewrite_foreign_dash_urls(
+        &same_host_rewritten,
+        proxy_port,
+        &token_prefix,
+        mpd_scheme,
+        host,
+    );
 
     if let Some(sub) = subtitle_url {
         if !sub.is_empty() {
@@ -1387,27 +1473,146 @@ fn rewrite_dash_manifest(
                 "ass" | "ssa" => "text/x-ssa",
                 _ => "application/x-subrip",
             };
-            let sub_adaptation_set = format!(
-                r#"<AdaptationSet contentType="text" mimeType="{sub_mime}" lang="en">
+            let plain = rewritten.find("</Period>");
+            let namespaced = rewritten.find("</dash:Period>");
+            let closer = match (plain, namespaced) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            if let Some(idx) = closer {
+                let closing_tag = if rewritten[idx..].starts_with("</dash:Period>") {
+                    "</dash:Period>"
+                } else {
+                    "</Period>"
+                };
+                let sub_adaptation_set = format!(
+                    r#"<AdaptationSet contentType="text" mimeType="{sub_mime}" lang="en">
     <Role schemeIdUri="urn:mpeg:dash:role:2011" value="subtitle"/>
     <Representation id="sub_en" bandwidth="1000">
       <BaseURL>{sub_proxy_url}</BaseURL>
     </Representation>
   </AdaptationSet>
-</Period>"#
-            );
-            if rewritten.contains("</Period>") {
-                rewritten = rewritten.replacen("</Period>", &sub_adaptation_set, 1);
+{closing_tag}"#
+                );
+                rewritten.replace_range(idx..idx + closing_tag.len(), &sub_adaptation_set);
             }
         }
     }
 
-    rewritten
+    (rewritten, foreign_authorities)
+}
+
+fn rewrite_foreign_dash_urls(
+    manifest: &str,
+    proxy_port: u16,
+    token_prefix: &str,
+    mpd_scheme: &str,
+    target_host: &str,
+) -> (String, Vec<String>) {
+    let bytes = manifest.as_bytes();
+    let mut out = String::with_capacity(manifest.len() + 1024);
+    let mut authorities: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    let is_url_start = |idx: usize| -> Option<(&str, usize)> {
+        if idx == 0 {
+            return None;
+        }
+        let prev = bytes[idx - 1];
+        if prev == b'"' {
+            if idx < 2 || bytes[idx - 2] != b'=' {
+                return None;
+            }
+            let mut end = idx - 2;
+            while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            let mut start = end;
+            while start > 0
+                && (bytes[start - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[start - 1], b':' | b'_' | b'-'))
+            {
+                start -= 1;
+            }
+            let attr_name = &manifest[start..end];
+            if attr_name.eq_ignore_ascii_case("schemeIdUri")
+                || attr_name.len() >= 5 && attr_name[..5].eq_ignore_ascii_case("xmlns")
+                || attr_name.len() >= 4 && attr_name[..4].eq_ignore_ascii_case("xsi:")
+            {
+                return None;
+            }
+        } else if prev != b'>' {
+            return None;
+        }
+        let rest = &manifest[idx..];
+        if let Some(r) = rest.strip_prefix("https://") {
+            Some(("https", r.len()))
+        } else if let Some(r) = rest.strip_prefix("http://") {
+            Some(("http", r.len()))
+        } else if rest.starts_with("//") {
+            Some((mpd_scheme, rest.len()))
+        } else if rest.starts_with('/') {
+            Some(("", rest.len()))
+        } else {
+            None
+        }
+    };
+    while i < bytes.len() {
+        match is_url_start(i) {
+            Some((scheme, _)) => {
+                let mut end = i;
+                while end < bytes.len()
+                    && !matches!(
+                        bytes[end],
+                        b'"' | b'<' | b'>' | b'\'' | b' ' | b'\t' | b'\r' | b'\n'
+                    )
+                {
+                    end += 1;
+                }
+                let token = &manifest[i..end];
+                if scheme.is_empty() {
+                    out.push_str(&format!(
+                        "http://127.0.0.1:{proxy_port}{token_prefix}/{mpd_scheme}/{target_host}{token}"
+                    ));
+                } else {
+                    let after_scheme = token
+                        .strip_prefix("https://")
+                        .or_else(|| token.strip_prefix("http://"))
+                        .unwrap_or_else(|| token.strip_prefix("//").unwrap_or(token));
+                    let (authority, path_and_query) = match after_scheme.find('/') {
+                        Some(slash) => (&after_scheme[..slash], &after_scheme[slash..]),
+                        None => (after_scheme, ""),
+                    };
+                    if authority.eq_ignore_ascii_case(target_host)
+                        || authority == format!("127.0.0.1:{proxy_port}")
+                    {
+                        out.push_str(token);
+                    } else {
+                        if !authorities.iter().any(|a| a == authority) {
+                            authorities.push(authority.to_string());
+                        }
+                        out.push_str(&format!(
+                            "http://127.0.0.1:{proxy_port}{token_prefix}/{scheme}/{authority}{path_and_query}"
+                        ));
+                    }
+                }
+                i = end;
+            }
+            None => {
+                let ch_len = manifest[i..].chars().next().map_or(1, |c| c.len_utf8());
+                out.push_str(&manifest[i..i + ch_len]);
+                i += ch_len;
+            }
+        }
+    }
+    (out, authorities)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prop_assert;
 
     #[test]
     fn test_parse_content_range_total() {
@@ -1498,6 +1703,123 @@ mod tests {
         assert!(!is_allowed("https://evil.example.com/steal"));
         assert!(!is_allowed("https://sub.evil.com/fake"));
     }
+    proptest::proptest! {
+        #[test]
+        fn prop_rewrite_removes_target_host_urls(
+            seg in "[A-Za-z0-9._-]{1,40}",
+        ) {
+            let manifest = format!(
+                "<MPD><Period><BaseURL>https://cdn.example.com/dash/{seg}/</BaseURL>                 <SegmentTemplate media=\"https://cdn.example.com/dash/{seg}/$Number$.m4s\"/></Period></MPD>"
+            );
+            let (out, _) = rewrite_dash_manifest(
+                &manifest,
+                8888,
+                "tok",
+                Some("cdn.example.com"),
+                Some("https"),
+                None,
+                None,
+            );
+            prop_assert!(!out.contains("https://cdn.example.com/"), "unrewritten target URL in {out}");
+            prop_assert!(out.contains("127.0.0.1:8888"), "proxy URL missing in {out}");
+            prop_assert!(out.contains("$Number$.m4s\"/>"), "self-closing tag corrupted in {out}");
+        }
+    }
+
+    #[test]
+    fn test_proxy_host_allowed_table() {
+        type AllowCase<'a> = (
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+            &'a [&'a str],
+            bool,
+        );
+        let cases: &[AllowCase<'_>] = &[
+            (
+                Some("cdn.example.com"),
+                Some("cdn.example.com"),
+                None,
+                &[],
+                true,
+            ),
+            (
+                Some("cdn.example.com:8443"),
+                Some("cdn.example.com:8443"),
+                None,
+                &[],
+                true,
+            ),
+            (
+                Some("subs.example.com"),
+                Some("cdn.example.com"),
+                Some("subs.example.com"),
+                &[],
+                true,
+            ),
+            (
+                Some("other.example.com"),
+                Some("cdn.example.com"),
+                None,
+                &["other.example.com"],
+                true,
+            ),
+            (
+                Some("evil.example.com"),
+                Some("cdn.example.com"),
+                None,
+                &[],
+                false,
+            ),
+            (
+                Some("sub.cdn.example.com"),
+                Some("cdn.example.com"),
+                None,
+                &[],
+                false,
+            ),
+            (
+                Some("cdn.example.com.evil.com"),
+                Some("cdn.example.com"),
+                None,
+                &[],
+                false,
+            ),
+            (
+                Some("CDN.example.com"),
+                Some("cdn.example.com"),
+                None,
+                &[],
+                false,
+            ),
+            (Some("cdn.example.com"), None, None, &[], false),
+            (
+                Some("cdn.example.com"),
+                None,
+                Some("cdn.example.com"),
+                &[],
+                false,
+            ),
+            (None, Some("cdn.example.com"), None, &[], false),
+            (None, None, None, &["cdn.example.com"], false),
+            (
+                Some("127.0.0.1:9999"),
+                Some("cdn.example.com"),
+                None,
+                &[],
+                false,
+            ),
+        ];
+        for (extracted, target, sub, extra, expected) in cases {
+            let extra_owned: Vec<String> = extra.iter().map(|h| h.to_string()).collect();
+            assert_eq!(
+                proxy_host_allowed(*extracted, *target, *sub, &extra_owned),
+                *expected,
+                "case extracted={extracted:?} target={target:?} sub={sub:?} extra={extra:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_host_whitelist_rejects_missing_target_host() {
         let target_host: Option<&str> = None;
@@ -1531,11 +1853,12 @@ mod tests {
 </Period>
 </MPD>"#;
 
-        let rewritten = rewrite_dash_manifest(
+        let (rewritten, _) = rewrite_dash_manifest(
             manifest,
             8888,
             "tok123",
             Some("sacdn.example.com"),
+            Some("https"),
             None,
             None,
         );
@@ -1563,10 +1886,85 @@ mod tests {
     }
 
     #[test]
+    fn test_rewrite_dash_manifest_foreign_urls() {
+        let manifest = r#"<MPD xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><Period><BaseURL>https://sacdn.example.com/dash/</BaseURL><AdaptationSet><Role schemeIdUri="http://dashif.org/guidelines/trickmode" value="main"/><SegmentTemplate initialization="https://other-cdn.example.com/init.m4s" media="https://other-cdn.example.com/seg-$Number$.m4s"/><SegmentTemplate initialization="//audio.example.com/init.m4s" media="/dash/abs-$Number$.m4s"/></AdaptationSet></Period></MPD>"#;
+        let (rewritten, authorities) = rewrite_dash_manifest(
+            manifest,
+            8888,
+            "tok123",
+            Some("sacdn.example.com"),
+            Some("https"),
+            None,
+            None,
+        );
+        assert!(
+            rewritten.contains("http://127.0.0.1:8888/tok123/https/other-cdn.example.com/init.m4s"),
+            "other-host template URL must be proxied: {rewritten}"
+        );
+        assert!(
+            rewritten.contains("http://127.0.0.1:8888/tok123/https/audio.example.com/init.m4s"),
+            "scheme-relative URL must be proxied: {rewritten}"
+        );
+        assert!(
+            rewritten.contains(
+                "http://127.0.0.1:8888/tok123/https/sacdn.example.com/dash/abs-$Number$.m4s"
+            ),
+            "absolute-path URL must be proxied on target host: {rewritten}"
+        );
+        assert!(
+            !rewritten.contains(r#"media="/dash/abs-$Number$.m4s"/>"#)
+                && rewritten.contains(r#"abs-$Number$.m4s"/>"#),
+            "self-closing tag must stay valid XML: {rewritten}"
+        );
+        assert!(
+            rewritten.contains(r#"xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance""#),
+            "XML namespace URI must not be rewritten: {rewritten}"
+        );
+        assert!(
+            rewritten.contains(r#"schemeIdUri="http://dashif.org/guidelines/trickmode""#),
+            "schemeIdUri must not be rewritten: {rewritten}"
+        );
+        assert!(!authorities.iter().any(|a| a == "www.w3.org"));
+        assert!(!authorities.iter().any(|a| a == "dashif.org"));
+        assert!(authorities.iter().any(|a| a == "other-cdn.example.com"));
+        assert!(authorities.iter().any(|a| a == "audio.example.com"));
+    }
+
+    #[test]
+    fn test_rewrite_dash_manifest_namespaced_period_and_https_scheme() {
+        let manifest = r#"<dash:MPD><dash:Period><dash:AdaptationSet><dash:SegmentTemplate media="/seg/$Number$.m4s"/></dash:AdaptationSet></dash:Period></dash:MPD>"#;
+        let (rewritten, _) = rewrite_dash_manifest(
+            manifest,
+            8888,
+            "tok",
+            Some("cdn.example.com"),
+            Some("https"),
+            Some("https://subs.example.com/en.srt"),
+            None,
+        );
+        assert!(
+            rewritten.contains("http://127.0.0.1:8888/tok/https/cdn.example.com/seg/$Number$.m4s"),
+            "HTTPS target scheme must be preserved for /... paths: {rewritten}"
+        );
+        assert!(
+            rewritten.ends_with("</dash:Period></dash:MPD>"),
+            "namespaced </dash:Period> must be preserved: {rewritten}"
+        );
+    }
+
+    #[test]
     fn test_rewrite_dash_manifest_with_explicit_port() {
         let manifest = r#"<MPD><Period><BaseURL>https://cdn.example.com:8080/dash/seg.mp4</BaseURL></Period></MPD>"#;
-        let rewritten =
-            rewrite_dash_manifest(manifest, 9999, "", Some("cdn.example.com:8080"), None, None);
+        let rewritten = rewrite_dash_manifest(
+            manifest,
+            9999,
+            "",
+            Some("cdn.example.com:8080"),
+            Some("https"),
+            None,
+            None,
+        )
+        .0;
         assert!(
             rewritten.contains("http://127.0.0.1:9999/https/cdn.example.com:8080/dash/seg.mp4"),
             "Port must be preserved in proxy route"
@@ -1803,6 +2201,7 @@ mod tests {
             max_height: Some(720),
             segment_cache: Arc::new(SegmentCache::default()),
             manifest_cache: Arc::new(Mutex::new(None)),
+            extra_hosts: Arc::new(Mutex::new(Vec::new())),
         };
 
         warmup_dash_sidecar(&ctx, &target_url).await;

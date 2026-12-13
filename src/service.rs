@@ -27,10 +27,9 @@ impl Default for MovieBoxService {
 
 impl MovieBoxService {
     pub fn new() -> Self {
-        let http_client = crate::net::http_client_builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .expect("http client build");
+        let http_client = crate::net::build_http_client(|| {
+            crate::net::http_client_builder().timeout(std::time::Duration::from_secs(15))
+        });
 
         let moviebox_client = MovieBoxClient::new();
         let fourk_client = match FourKHdHubClient::new() {
@@ -94,13 +93,6 @@ impl MovieBoxService {
 
     pub async fn init_moviebox(&self) -> Result<(), String> {
         self.moviebox_client.init().await.map_err(|e| e.to_string())
-    }
-
-    pub fn capabilities(&self, provider: ProviderKind) -> crate::providers::ProviderCapabilities {
-        self.providers
-            .get(&provider)
-            .map(|p| p.capabilities())
-            .unwrap_or_default()
     }
 
     pub async fn suggest(&self, query: &str) -> Result<Vec<String>, String> {
@@ -184,12 +176,19 @@ impl MovieBoxService {
         manifest_url: &str,
         r#type: &str,
         catalog_id: &str,
+        extra: Option<&str>,
     ) -> Result<Vec<CatalogItem>, String> {
         let manifest_clone = manifest_url.to_string();
         let type_clone = r#type.to_string();
         let cat_id_clone = catalog_id.to_string();
+        let extra_clone = extra.map(str::to_string);
         if let Ok(Some(cached)) = tokio::task::spawn_blocking(move || {
-            crate::cache::get_addon_catalog_cache_typed(&manifest_clone, &type_clone, &cat_id_clone)
+            crate::cache::get_addon_catalog_cache_typed(
+                &manifest_clone,
+                &type_clone,
+                &cat_id_clone,
+                extra_clone.as_deref(),
+            )
         })
         .await
         {
@@ -199,7 +198,7 @@ impl MovieBoxService {
         let base_url = crate::providers::addons::AddonClient::base_addon_url(manifest_url);
         let metas = self
             .addon_client
-            .fetch_catalog(&base_url, r#type, catalog_id, None)
+            .fetch_catalog(&base_url, r#type, catalog_id, extra)
             .await
             .map_err(|e| e.to_string())?;
 
@@ -211,12 +210,14 @@ impl MovieBoxService {
         let manifest_clone = manifest_url.to_string();
         let type_clone = r#type.to_string();
         let cat_id_clone = catalog_id.to_string();
+        let extra_clone = extra.map(str::to_string);
         let items_clone = items.clone();
         tokio::task::spawn_blocking(move || {
             crate::cache::set_addon_catalog_cache_typed(
                 &manifest_clone,
                 &type_clone,
                 &cat_id_clone,
+                extra_clone.as_deref(),
                 &items_clone,
             );
         });
@@ -337,6 +338,8 @@ impl MovieBoxService {
             }
             Err(e) => Some(e.to_string()),
         };
+        let siblings_complete =
+            sibling_ids.is_empty() || sibling_results.iter().all(|r| !r.is_empty());
         for res in sibling_results {
             Self::append_unique_captions(&mut all_captions, &mut seen_urls, res);
         }
@@ -360,7 +363,12 @@ impl MovieBoxService {
                 clean_a.cmp(&clean_b)
             }
         });
-        if !subject_id.is_empty() && !resource_id.is_empty() && !deduplicated.is_empty() {
+        if !subject_id.is_empty()
+            && !resource_id.is_empty()
+            && !deduplicated.is_empty()
+            && primary_err.is_none()
+            && siblings_complete
+        {
             let sid = subject_id.to_string();
             let rid = resource_id.to_string();
             let to_cache = deduplicated.clone();
@@ -823,16 +831,6 @@ mod tests {
                 ProviderKind::MovieBox
             }
 
-            fn capabilities(&self) -> crate::providers::ProviderCapabilities {
-                crate::providers::ProviderCapabilities {
-                    supports_search: true,
-                    supports_pagination: true,
-                    supports_series: false,
-                    supports_subtitles: false,
-                    supports_homepage: false,
-                }
-            }
-
             async fn search(
                 &self,
                 query: &str,
@@ -877,9 +875,6 @@ mod tests {
         }
 
         let service = MovieBoxService::new().with_provider(Arc::new(FakeMovieBoxProvider));
-        let caps = service.capabilities(ProviderKind::MovieBox);
-        assert!(!caps.supports_series);
-
         let results = service
             .search_typed(ProviderKind::MovieBox, "matrix", 2)
             .await
@@ -901,16 +896,6 @@ mod tests {
         impl crate::providers::Provider for FakeReleaseProvider {
             fn id(&self) -> ProviderKind {
                 ProviderKind::Dramachi
-            }
-
-            fn capabilities(&self) -> crate::providers::ProviderCapabilities {
-                crate::providers::ProviderCapabilities {
-                    supports_search: true,
-                    supports_pagination: true,
-                    supports_series: true,
-                    supports_subtitles: false,
-                    supports_homepage: false,
-                }
             }
 
             async fn search(
