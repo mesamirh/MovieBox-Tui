@@ -370,27 +370,27 @@ fn body_reports_expired(body_lower: &str) -> bool {
 }
 
 fn build_client() -> reqwest::Client {
-    crate::net::http_client_builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .user_agent(BROWSER_UA)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 {
-                attempt.error("too many redirects")
-            } else if !crate::proxy::is_safe_proxy_url(attempt.url().as_str())
-                || (attempt.url().scheme() == "http"
-                    && attempt
-                        .previous()
-                        .last()
-                        .is_some_and(|u| u.scheme() == "https"))
-            {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        }))
-        .build()
-        .expect("http client build")
+    crate::net::build_http_client(|| {
+        crate::net::http_client_builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .user_agent(BROWSER_UA)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    attempt.error("too many redirects")
+                } else if !crate::proxy::is_safe_proxy_url(attempt.url().as_str())
+                    || (attempt.url().scheme() == "http"
+                        && attempt
+                            .previous()
+                            .last()
+                            .is_some_and(|u| u.scheme() == "https"))
+                {
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            }))
+    })
 }
 
 #[cfg(test)]

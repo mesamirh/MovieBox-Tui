@@ -8,22 +8,12 @@ pub use aggregator::aggregate_streams;
 pub use client::AddonClient;
 pub use models::{AddonManifest, InstalledAddon, MetaDetail, MetaItem, StreamItem};
 
+use crate::providers::Provider;
 use crate::providers::models::{CatalogItem, MediaDetails, ProviderError, ProviderKind};
-use crate::providers::{Provider, ProviderCapabilities};
 
 impl Provider for AddonClient {
     fn id(&self) -> ProviderKind {
         ProviderKind::Addons
-    }
-
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            supports_search: true,
-            supports_pagination: false,
-            supports_series: true,
-            supports_subtitles: true,
-            supports_homepage: false,
-        }
     }
 
     async fn search(&self, query: &str, _page: usize) -> Result<Vec<CatalogItem>, ProviderError> {

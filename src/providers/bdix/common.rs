@@ -7,11 +7,14 @@ pub enum BdixError {
 }
 
 pub fn build_bdix_client(user_agent: Option<&str>) -> reqwest::Client {
-    let mut builder = crate::net::http_client_builder().timeout(std::time::Duration::from_secs(5));
-    if let Some(ua) = user_agent {
-        builder = builder.user_agent(ua);
-    }
-    builder.build().expect("http client build")
+    crate::net::build_http_client(|| {
+        let mut builder =
+            crate::net::http_client_builder().timeout(std::time::Duration::from_secs(5));
+        if let Some(ua) = user_agent {
+            builder = builder.user_agent(ua);
+        }
+        builder
+    })
 }
 
 pub fn detect_audio_language(text: &str) -> Option<String> {

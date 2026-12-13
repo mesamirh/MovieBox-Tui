@@ -7,4 +7,6 @@ pub struct Channel {
     pub logo: String,
     pub group: String,
     pub stream_url: String,
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
 }

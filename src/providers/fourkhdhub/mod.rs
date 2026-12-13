@@ -1,11 +1,10 @@
 mod client;
 mod hubcloud;
-mod parser;
+pub mod parser;
 
 pub use client::{FourKHdHubClient, FourKHdHubError};
 
-use crate::providers::models::{CatalogItem, MediaDetails, ProviderError, ProviderKind, Release};
-use crate::providers::{Provider, ProviderCapabilities};
+use crate::providers::models::{ProviderError, ProviderKind};
 
 impl From<FourKHdHubError> for ProviderError {
     fn from(err: FourKHdHubError) -> Self {
@@ -18,37 +17,10 @@ impl From<FourKHdHubError> for ProviderError {
     }
 }
 
-impl Provider for FourKHdHubClient {
-    fn id(&self) -> ProviderKind {
-        ProviderKind::FourKHdHub
-    }
-
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            supports_search: true,
-            supports_pagination: false,
-            supports_series: true,
-            supports_subtitles: true,
-            supports_homepage: false,
-        }
-    }
-
-    async fn search(&self, query: &str, _page: usize) -> Result<Vec<CatalogItem>, ProviderError> {
-        self.search(query).await.map_err(ProviderError::from)
-    }
-
-    async fn details(&self, id: &str) -> Result<MediaDetails, ProviderError> {
-        self.details(id).await.map_err(ProviderError::from)
-    }
-
-    async fn episode_streams(
-        &self,
-        id: &str,
-        season: usize,
-        episode: usize,
-    ) -> Result<Vec<Release>, ProviderError> {
-        self.releases(id, season, episode)
-            .await
-            .map_err(ProviderError::from)
-    }
-}
+crate::providers::delegate_provider!(
+    FourKHdHubClient,
+    ProviderKind::FourKHdHub,
+    search: search(query) with [query, page],
+    details: with [id],
+    streams: releases(id, season, episode) with [id, season, episode]
+);

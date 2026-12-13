@@ -17,7 +17,7 @@ const HOST_POOL: &[&str] = &[
     "https://api.inmoviebox.com",
 ];
 
-const RETRY_STATUS_CODES: &[u16] = &[403, 406, 407, 429, 500, 502, 503, 504];
+const RETRY_STATUS_CODES: &[u16] = &[406, 407, 429, 500, 502, 503, 504];
 
 #[derive(thiserror::Error, Debug)]
 pub enum ScraperError {
@@ -52,14 +52,15 @@ impl Default for MovieBoxClient {
 
 impl MovieBoxClient {
     pub fn new() -> Self {
-        let client = crate::net::http_client_builder()
-            .timeout(std::time::Duration::from_secs(12))
-            .connect_timeout(std::time::Duration::from_secs(3))
-            .tcp_keepalive(std::time::Duration::from_secs(30))
-            .pool_idle_timeout(std::time::Duration::from_secs(90))
-            .pool_max_idle_per_host(4)
-            .build()
-            .expect("http client build");
+        let client = crate::net::build_http_client(|| {
+            crate::net::http_client_builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(12))
+                .connect_timeout(std::time::Duration::from_secs(3))
+                .tcp_keepalive(std::time::Duration::from_secs(30))
+                .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .pool_max_idle_per_host(4)
+        });
 
         let (user_agent, client_info) =
             crate::providers::moviebox::crypto::generate_client_info_and_ua();
@@ -159,7 +160,20 @@ impl MovieBoxClient {
     pub fn invalidate_session(&self) {
         let mut write_guard = self.session.write().unwrap_or_else(|e| e.into_inner());
         *write_guard = None;
+        drop(write_guard);
         clear_persisted_session();
+    }
+
+    fn invalidate_if_matches(&self, sent_token: &str) {
+        let mut write_guard = self.session.write().unwrap_or_else(|e| e.into_inner());
+        let still_current = write_guard.as_ref().is_some_and(|s| s.token == sent_token);
+        if still_current {
+            *write_guard = None;
+        }
+        drop(write_guard);
+        if still_current {
+            clear_persisted_session();
+        }
     }
 
     async fn absorb_x_user(&self, headers: &reqwest::header::HeaderMap) {
@@ -192,7 +206,17 @@ impl MovieBoxClient {
                 });
             let session = MovieBoxSession::from_token_and_payload(token.to_string(), uid);
             let mut write_guard = self.session.write().unwrap_or_else(|e| e.into_inner());
+            let stale = match (&*write_guard, session.expires_at) {
+                (Some(current), Some(new_exp)) => {
+                    current.expires_at.is_some_and(|cur| new_exp < cur)
+                }
+                _ => false,
+            };
+            if stale {
+                return;
+            }
             *write_guard = Some(session.clone());
+            drop(write_guard);
             save_session(&session);
         }
     }
@@ -219,13 +243,7 @@ impl MovieBoxClient {
             .await
         {
             Err(ScraperError::ApiStatus(401 | 403)) => {
-                self.invalidate_session();
-                let fresh_token = self.ensure_session().await?;
-                self.request_hosts(method, path_and_query, body, Some(&fresh_token))
-                    .await
-            }
-            Err(ScraperError::HostsExhausted) => {
-                self.invalidate_session();
+                self.invalidate_if_matches(&token);
                 let fresh_token = self.ensure_session().await?;
                 self.request_hosts(method, path_and_query, body, Some(&fresh_token))
                     .await
@@ -277,6 +295,16 @@ impl MovieBoxClient {
                 Ok(resp) => {
                     self.absorb_x_user(resp.headers()).await;
                     let status = resp.status().as_u16();
+
+                    if resp.status().is_redirection() {
+                        log::warn!(
+                            "moviebox host {idx} returned redirect {status}: {}",
+                            crate::logging::sanitize_url(&url)
+                        );
+                        self.active_base_idx
+                            .store((idx + 1) % HOST_POOL.len(), Ordering::Relaxed);
+                        continue;
+                    }
 
                     if RETRY_STATUS_CODES.contains(&status) {
                         log::warn!(

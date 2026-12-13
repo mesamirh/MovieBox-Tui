@@ -67,10 +67,9 @@ impl DramachiClient {
     }
 
     pub fn with_base_url(base_url: impl Into<String>) -> Self {
-        let client = crate::net::http_client_builder()
-            .timeout(Duration::from_secs(15))
-            .build()
-            .expect("http client build");
+        let client = crate::net::build_http_client(|| {
+            crate::net::http_client_builder().timeout(Duration::from_secs(15))
+        });
         Self {
             client,
             base_url: base_url.into(),

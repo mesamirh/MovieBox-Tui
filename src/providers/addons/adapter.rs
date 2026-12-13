@@ -397,6 +397,8 @@ pub fn stream_item_to_release(
             "x-forwarded-for",
             "accept",
             "accept-language",
+            "cookie",
+            "authorization",
         ];
 
         let mut candidate_map = std::collections::HashMap::new();

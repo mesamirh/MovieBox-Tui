@@ -18,16 +18,28 @@ pub async fn aggregate_streams(
     episode: usize,
     is_series: bool,
 ) -> Result<(Vec<Release>, Vec<String>), String> {
+    let clean_id = clean_addon_subject_id(subject_id);
+    let media_type_for_filter = if is_series { "series" } else { "movie" };
     let stream_addons: Vec<&InstalledAddon> = addons
         .iter()
         .filter(|a| a.enabled && a.provides_stream)
+        .filter(|a| {
+            a.stream_types.is_empty()
+                || a.stream_types
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(media_type_for_filter))
+        })
+        .filter(|a| {
+            a.stream_id_prefixes.is_empty()
+                || a.stream_id_prefixes
+                    .iter()
+                    .any(|p| clean_id.starts_with(p.as_str()))
+        })
         .collect();
 
     if stream_addons.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-
-    let clean_id = clean_addon_subject_id(subject_id);
     let media_type = if is_series { "series" } else { "movie" };
     let stream_id = if is_series && episode > 0 {
         let suffix = format!(":{season}:{episode}");
@@ -226,6 +238,8 @@ mod tests {
                 provides_stream: true,
                 types: vec!["movie".to_string()],
                 catalogs: Vec::new(),
+                stream_types: Vec::new(),
+                stream_id_prefixes: Vec::new(),
             },
             InstalledAddon {
                 manifest_url: format!("http://{addr2}/manifest.json"),
@@ -238,6 +252,8 @@ mod tests {
                 provides_stream: true,
                 types: vec!["movie".to_string()],
                 catalogs: Vec::new(),
+                stream_types: Vec::new(),
+                stream_id_prefixes: Vec::new(),
             },
         ];
 

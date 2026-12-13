@@ -12,36 +12,54 @@ pub use models::{
     AudioTrackOption, CatalogItem, Episode, MediaDetails, MediaType, PlaybackSource, ProviderError,
     ProviderKind, ProviderMediaId, Release, ResolutionIntent, Season, SourceMirror, SubtitleOption,
 };
-use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
 
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+macro_rules! delegate_provider {
+    (
+        $ty:ty, $kind:expr,
+        search: $sname:ident($($sarg:tt)*) with [$q:ident, $p:ident],
+        details: with [$d:ident],
+        streams: $ename:ident($($earg:tt)*) with [$i:ident, $se:ident, $ep:ident]
+    ) => {
+        impl $crate::providers::Provider for $ty {
+            fn id(&self) -> $crate::providers::models::ProviderKind {
+                $kind
+            }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderCapabilities {
-    pub supports_search: bool,
-    pub supports_pagination: bool,
-    pub supports_series: bool,
-    pub supports_subtitles: bool,
-    pub supports_homepage: bool,
-}
+            async fn search(
+                &self,
+                $q: &str,
+                $p: usize,
+            ) -> Result<Vec<$crate::providers::models::CatalogItem>, $crate::providers::models::ProviderError> {
+                let _ = $p;
+                self.$sname($($sarg)*).await.map_err($crate::providers::models::ProviderError::from)
+            }
 
-impl Default for ProviderCapabilities {
-    fn default() -> Self {
-        Self {
-            supports_search: true,
-            supports_pagination: false,
-            supports_series: true,
-            supports_subtitles: true,
-            supports_homepage: false,
+            async fn details(
+                &self,
+                $d: &str,
+            ) -> Result<$crate::providers::models::MediaDetails, $crate::providers::models::ProviderError> {
+                self.details($d).await.map_err($crate::providers::models::ProviderError::from)
+            }
+
+            async fn episode_streams(
+                &self,
+                $i: &str,
+                $se: usize,
+                $ep: usize,
+            ) -> Result<Vec<$crate::providers::models::Release>, $crate::providers::models::ProviderError> {
+                self.$ename($($earg)*).await.map_err($crate::providers::models::ProviderError::from)
+            }
         }
-    }
+    };
 }
+pub(crate) use delegate_provider;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub trait Provider: Send + Sync {
     fn id(&self) -> ProviderKind;
-    fn capabilities(&self) -> ProviderCapabilities;
     fn search<'a>(
         &'a self,
         query: &'a str,
@@ -67,7 +85,6 @@ pub trait Provider: Send + Sync {
 
 pub trait DynProvider: Send + Sync {
     fn id(&self) -> ProviderKind;
-    fn capabilities(&self) -> ProviderCapabilities;
     fn search<'a>(
         &'a self,
         query: &'a str,
@@ -85,10 +102,6 @@ pub trait DynProvider: Send + Sync {
 impl<T: Provider> DynProvider for T {
     fn id(&self) -> ProviderKind {
         Provider::id(self)
-    }
-
-    fn capabilities(&self) -> ProviderCapabilities {
-        Provider::capabilities(self)
     }
 
     fn search<'a>(

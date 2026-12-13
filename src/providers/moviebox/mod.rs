@@ -7,8 +7,8 @@ pub mod title;
 pub use title::clean_moviebox_title;
 
 pub const STREAM_REFERER: &str = "https://sportslive.wine";
+use crate::providers::Provider;
 use crate::providers::models::{CatalogItem, MediaDetails, ProviderError, ProviderKind};
-use crate::providers::{Provider, ProviderCapabilities};
 
 impl From<ScraperError> for ProviderError {
     fn from(err: ScraperError) -> Self {
@@ -29,16 +29,6 @@ impl From<ScraperError> for ProviderError {
 impl Provider for client::MovieBoxClient {
     fn id(&self) -> ProviderKind {
         ProviderKind::MovieBox
-    }
-
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            supports_search: true,
-            supports_pagination: true,
-            supports_series: true,
-            supports_subtitles: true,
-            supports_homepage: true,
-        }
     }
 
     async fn search(&self, query: &str, page: usize) -> Result<Vec<CatalogItem>, ProviderError> {

@@ -703,16 +703,53 @@ pub fn is_deprecation_notice_url(url: &str) -> bool {
 }
 
 fn to_dash_mpd(url_str: &str) -> Option<String> {
-    let base = url_str.trim_end_matches('*').trim_end_matches('/');
-    if !base.is_empty()
-        && (base.starts_with("http://") || base.starts_with("https://"))
-        && crate::proxy::is_safe_proxy_url(base)
-        && base.contains("/dash/")
+    let base = url_str.trim().trim_end_matches('*').trim_end_matches('/');
+    if base.is_empty()
+        || !(base.starts_with("http://") || base.starts_with("https://"))
+        || !crate::proxy::is_safe_proxy_url(base)
     {
-        Some(format!("{base}/index.mpd"))
-    } else {
-        None
+        return None;
     }
+    if base.split('/').any(|seg| seg == "hls") {
+        return None;
+    }
+    let after_scheme = base
+        .strip_prefix("https://")
+        .or_else(|| base.strip_prefix("http://"))
+        .unwrap_or("");
+    let (host_part, path_part) = match after_scheme.split_once('/') {
+        Some((h, p)) => (h, p),
+        None => return None,
+    };
+    if !host_part.contains('.') || path_part.is_empty() {
+        return None;
+    }
+    if base.ends_with(".mpd") {
+        return Some(base.to_string());
+    }
+    let last_segment = base.rsplit('/').next().unwrap_or("");
+    if last_segment.contains('.') {
+        return None;
+    }
+    Some(format!("{base}/index.mpd"))
+}
+
+fn statement_rendition_height(resource: &str) -> u64 {
+    let mut best = 0u64;
+    let mut run = String::new();
+    for ch in resource.chars().chain(std::iter::once('/')) {
+        if ch.is_ascii_digit() {
+            run.push(ch);
+        } else {
+            if let Ok(v) = run.parse::<u64>() {
+                if matches!(v, 2160 | 1440 | 1080 | 720 | 480 | 360 | 240) {
+                    best = best.max(v);
+                }
+            }
+            run.clear();
+        }
+    }
+    best
 }
 
 fn decode_b64_padded(mut s: String) -> Option<Vec<u8>> {
@@ -767,17 +804,22 @@ pub fn resolve_dash_manifest_from_policy(sign_cookie: &str) -> Option<String> {
                 continue;
             };
 
-            let Some(resource) = json
-                .get("Statement")
-                .and_then(|s| s.as_array())
-                .and_then(|arr| arr.first())
-                .and_then(|st| st.get("Resource"))
-                .and_then(|r| r.as_str())
-            else {
-                continue;
-            };
-
-            if let Some(mpd) = to_dash_mpd(resource) {
+            let mut best: Option<(u64, String)> = None;
+            if let Some(statements) = json.get("Statement").and_then(|s| s.as_array()) {
+                for st in statements {
+                    let Some(resource) = st.get("Resource").and_then(|r| r.as_str()) else {
+                        continue;
+                    };
+                    let Some(mpd) = to_dash_mpd(resource) else {
+                        continue;
+                    };
+                    let height = statement_rendition_height(resource);
+                    if best.as_ref().is_none_or(|(h, _)| height > *h) {
+                        best = Some((height, mpd));
+                    }
+                }
+            }
+            if let Some((_, mpd)) = best {
                 return Some(mpd);
             }
         }

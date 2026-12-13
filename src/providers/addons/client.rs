@@ -16,12 +16,12 @@ impl Default for AddonClient {
 
 impl AddonClient {
     pub fn new() -> Self {
-        let http = crate::net::http_client_builder()
-            .timeout(Duration::from_secs(12))
-            .connect_timeout(Duration::from_secs(8))
-            .user_agent("MovieBox-Tui/1.0 (Addon-Client)")
-            .build()
-            .expect("http client build");
+        let http = crate::net::build_http_client(|| {
+            crate::net::http_client_builder()
+                .timeout(Duration::from_secs(12))
+                .connect_timeout(Duration::from_secs(8))
+                .user_agent("MovieBox-Tui/1.0 (Addon-Client)")
+        });
         Self {
             http,
             addons_override: None,
@@ -273,6 +273,6 @@ fn parse_catalog_metas(mut raw: serde_json::Value) -> Result<Vec<MetaItem>, Stri
     } else if raw.is_array() {
         serde_json::from_value(raw).map_err(|e| format!("Failed to parse raw array metas: {e}"))
     } else {
-        Ok(Vec::new())
+        Err("catalog response has no metas array".to_string())
     }
 }
