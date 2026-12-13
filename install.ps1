@@ -85,10 +85,11 @@ function Invoke-WithRetry {
     }
 }
 
-function Write-Step { param([string]$Message) if ($Quiet) { return }; Write-Host "  > " -ForegroundColor Cyan -NoNewline; Write-Host $Message }
-function Write-Success { param([string]$Message) if ($Quiet) { return }; Write-Host "  + " -ForegroundColor Green -NoNewline; Write-Host $Message }
-function Write-Warn { param([string]$Message) Write-Host "  ! " -ForegroundColor Yellow -NoNewline; Write-Host $Message }
-function Write-Err { param([string]$Message) Write-Host "  x " -ForegroundColor Red -NoNewline; Write-Host $Message }
+$NoColor = [bool]$env:NO_COLOR
+function Write-Step { param([string]$Message) if ($Quiet) { return }; if ($NoColor) { Write-Host "  > $Message" } else { Write-Host "  > " -ForegroundColor Cyan -NoNewline; Write-Host $Message } }
+function Write-Success { param([string]$Message) if ($Quiet) { return }; if ($NoColor) { Write-Host "  + $Message" } else { Write-Host "  + " -ForegroundColor Green -NoNewline; Write-Host $Message } }
+function Write-Warn { param([string]$Message) if ($NoColor) { Write-Host "  ! $Message" } else { Write-Host "  ! " -ForegroundColor Yellow -NoNewline; Write-Host $Message } }
+function Write-Err { param([string]$Message) if ($NoColor) { Write-Host "  x $Message" } else { Write-Host "  x " -ForegroundColor Red -NoNewline; Write-Host $Message } }
 
 if (-not $Version -and $env:MOVIEBOX_RELEASE_URL) { $Version = "local-test" }
 if ($Version -and $Version[0] -ne "v" -and $Version -ne "local-test") {
@@ -175,7 +176,13 @@ function Remove-FromUserPath {
 
 function Print-Header {
     if ($Quiet) { return }
-    Write-Host "  MovieBox-TUI installer`n"
+    if ($NoColor) {
+        Write-Host "  MovieBox-TUI Installer"
+        Write-Host "  ----------------------`n"
+    } else {
+        Write-Host "  MovieBox-TUI Installer" -ForegroundColor Cyan
+        Write-Host "  ----------------------`n" -ForegroundColor DarkGray
+    }
 }
 
 function Do-Uninstall {
@@ -309,7 +316,7 @@ if (-not $TargetVersion) {
     return
 }
 
-Write-Success "[1/4] Environment ready ($PlatformName - $TargetVersion)"
+Write-Success "[1/4] $PlatformName - $TargetVersion"
 
 $EffectiveInstallDir = if ($InstallDir) { $InstallDir } else { $DefaultInstallDir }
 $ExePath = Join-Path $EffectiveInstallDir $BinName
@@ -423,7 +430,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Release signature is not valid base64." }
         & $Openssl pkeyutl -verify -rawin -pubin -inkey $PubKeyPath -in $ChecksumFile -sigfile $SigRaw
         if ($LASTEXITCODE -ne 0) { throw "Release signature verification failed." }
-        Write-Success "[3/4] Checksum and signature verified"
+        Write-Success "[3/4] Verified checksum and signature"
     } else {
         throw "openssl (OpenSSL 3) is required to verify the release signature; refusing to install unverified. Install OpenSSL (e.g. 'winget install ShiningLight.OpenSSL.Light' or Git for Windows), add it to PATH, and re-run."
     }
@@ -508,7 +515,7 @@ try {
         }
         throw "Installed binary failed its smoke test: $_"
     }
-    Write-Success "[4/4] Binary installed to $ExePath"
+    Write-Success "[4/4] Installed binary"
 } catch {
     Remove-Item $TempDir -Recurse -Force -ErrorAction SilentlyContinue
     Write-Err "Installation failed: $_"
@@ -538,36 +545,53 @@ if ((Get-Command "mpv" -ErrorAction SilentlyContinue) -or (Test-Path "C:\Program
     $PlayerDetected = "VLC"
 }
 
+function Write-Kv {
+    param([string]$Label, [string]$Value, [string]$Color = "")
+    $padded = $Label.PadRight(9)
+    if ($NoColor) {
+        Write-Host "  $padded$Value"
+    } else {
+        Write-Host "  $padded" -ForegroundColor DarkGray -NoNewline
+        if ($Color) {
+            Write-Host $Value -ForegroundColor $Color
+        } else {
+            Write-Host $Value
+        }
+    }
+}
+
 Write-Host ""
-Write-Host "  + MovieBox-Tui $TargetVersion successfully installed!" -ForegroundColor Green
-Write-Host ""
-Write-Host "  - Binary:  " -ForegroundColor DarkGray -NoNewline
-Write-Host $ExePath -ForegroundColor White
+Write-Kv "Binary" $ExePath
 
 if ($PlayerDetected) {
-    Write-Host "  - Player:  " -ForegroundColor DarkGray -NoNewline
-    Write-Host "$PlayerDetected (ready)" -ForegroundColor Green
+    Write-Kv "Player" "$PlayerDetected (ready)" "Green"
 } else {
-    Write-Host "  - Player:  " -ForegroundColor DarkGray -NoNewline
-    Write-Host "None detected (mpv or VLC recommended)" -ForegroundColor Cyan
+    Write-Kv "Player" "None detected (mpv or VLC recommended)" "Cyan"
 }
 
 if ($PathModified) {
-    Write-Host "  - Shell:   " -ForegroundColor DarkGray -NoNewline
-    Write-Host "PATH updated in User Environment" -ForegroundColor Magenta
+    Write-Kv "Shell" "PATH updated in User Environment" "Magenta"
 }
 
-Write-Host ""
-Write-Host "  To start streaming:" -ForegroundColor White
-Write-Host "    moviebox-tui" -ForegroundColor Green
+if ($SessionHadPath) {
+    Write-Kv "Run" "moviebox-tui" "Green"
+}
 Write-Host ""
 
 if (-not $PlayerDetected) {
-    Write-Host "  [i] Note: A media player (mpv or VLC) is recommended for video playback.`n" -ForegroundColor Cyan
+    $msg = "  [i] Note: A media player (mpv or VLC) is recommended for video playback.`n"
+    if ($NoColor) { Write-Host $msg } else { Write-Host $msg -ForegroundColor Cyan }
 }
 
 if (-not $SessionHadPath -and -not $NoModifyPath) {
-    Write-Host "  [i] This terminal session does not have the install directory on PATH yet." -ForegroundColor Cyan
-    Write-Host "      Open a NEW terminal window, or run the binary directly:" -ForegroundColor Cyan
-    Write-Host "      & `"$ExePath`"`n" -ForegroundColor White
+    $line1 = "  [i] This terminal session does not have the install directory on PATH yet."
+    $line2 = "      Open a NEW terminal window, or run the binary directly:"
+    if ($NoColor) {
+        Write-Host $line1
+        Write-Host $line2
+    } else {
+        Write-Host $line1 -ForegroundColor Cyan
+        Write-Host $line2 -ForegroundColor Cyan
+    }
+    Write-Host "      & `"$ExePath`"`n"
 }

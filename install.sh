@@ -130,26 +130,14 @@ fi
 if [ "$IS_COLOR" -eq 1 ]; then
     C_RESET="\033[0m"
     C_BOLD="\033[1m"
-    
-    if [ "${COLORTERM:-}" = "truecolor" ] || [ "${COLORTERM:-}" = "24bit" ] || [ -n "${WT_SESSION:-}" ] || [ "${TERM_PROGRAM:-}" = "Apple_Terminal" ] || [ "${TERM_PROGRAM:-}" = "iTerm.app" ] || [ "${TERM_PROGRAM:-}" = "ghostty" ] || [ "${TERM_PROGRAM:-}" = "WezTerm" ] || [ "${TERM_PROGRAM:-}" = "warp" ]; then
-        C_BLUE="\033[38;2;137;180;250m"
-        C_SAPPHIRE="\033[38;2;116;199;236m"
-        C_LAVENDER="\033[38;2;180;190;254m"
-        C_GREEN="\033[38;2;166;227;161m"
-        C_YELLOW="\033[38;2;249;226;175m"
-        C_RED="\033[38;2;243;139;168m"
-        C_TEXT="\033[38;2;205;214;244m"
-        C_MUTED="\033[38;2;108;112;134m"
-    else
-        C_BLUE="\033[34m"
-        C_SAPPHIRE="\033[36m"
-        C_LAVENDER="\033[35m"
-        C_GREEN="\033[32m"
-        C_YELLOW="\033[33m"
-        C_RED="\033[31m"
-        C_TEXT="\033[37m"
-        C_MUTED="\033[90m"
-    fi
+    C_BLUE="\033[34m"
+    C_SAPPHIRE="\033[36m"
+    C_LAVENDER="\033[35m"
+    C_GREEN="\033[32m"
+    C_YELLOW="\033[33m"
+    C_RED="\033[31m"
+    C_TEXT=""
+    C_MUTED="\033[2m"
 else
     C_RESET=""
     C_BOLD=""
@@ -199,12 +187,39 @@ fi
 
 print_header() {
     [ "$QUIET" -eq 1 ] && return 0
-    printf "  %bMovieBox-TUI installer%b\n\n" "$C_BOLD" "$C_RESET"
+    if [ "$IS_COLOR" -eq 1 ]; then
+        printf "\n  %b%bMovieBox-TUI Installer%b\n" "$C_BOLD" "$C_LAVENDER" "$C_RESET"
+        printf "  %b──────────────────────%b\n\n" "$C_MUTED" "$C_RESET"
+    else
+        printf "\n  MovieBox-TUI Installer\n"
+        printf "  ----------------------\n\n"
+    fi
 }
 
 run_spinner() {
     local message="$1"
     shift
+    if [ "$QUIET" -eq 0 ] && [ "$IS_TTY" -eq 1 ] && [ "${TERM:-}" != "dumb" ]; then
+        if [ "${1:-}" = "download_files" ]; then
+            log_step "$message..."
+            if "$@"; then
+                printf "\033[1A\r\033[2K\033[1A\r\033[2K"
+                return 0
+            else
+                return $?
+            fi
+        else
+            printf "  %b>%b %s..." "$C_BLUE" "$C_RESET" "$message"
+            if "$@"; then
+                printf "\r\033[2K"
+                return 0
+            else
+                local rc=$?
+                printf "\n"
+                return "$rc"
+            fi
+        fi
+    fi
     log_step "$message..."
     "$@"
 }
@@ -451,7 +466,7 @@ if [ -z "$TARGET_VERSION" ]; then
     exit 1
 fi
 
-log_success "[1/4] Environment ready ($PLATFORM_NAME • $TARGET_VERSION)"
+log_success "[1/4] $PLATFORM_NAME • $TARGET_VERSION"
 
 if [ -n "$CUSTOM_DIR" ]; then
     INSTALL_DIR="$CUSTOM_DIR"
@@ -643,7 +658,7 @@ verify_all() {
 }
 
 run_spinner "[3/4] Verifying checksum and release signature" verify_all || exit 1
-log_success "[3/4] Checksum and signature verified"
+log_success "[3/4] Verified checksum and signature"
 
 mkdir -p "$INSTALL_DIR" 2>/dev/null || true
 if [ ! -w "$INSTALL_DIR" ] && [ ! -w "$(dirname "$INSTALL_DIR")" ]; then
@@ -675,7 +690,7 @@ install_binary() {
 }
 
 run_spinner "[4/4] Installing binary to $INSTALL_DIR" install_binary || exit 1
-log_success "[4/4] Binary installed to $APP_PATH"
+log_success "[4/4] Installed binary"
 
 if [ "$DRY_RUN" -eq 0 ]; then
     set +e
@@ -797,26 +812,22 @@ else
     fi
 fi
 printf "\n"
-printf "  %b✔ MovieBox-Tui %s successfully installed!%b\n\n" "$C_GREEN" "$TARGET_VERSION" "$C_RESET"
-printf "  %b•%b %bBinary:%b  %b%s%b\n" "$C_MUTED" "$C_RESET" "$C_MUTED" "$C_RESET" "$C_TEXT" "$APP_PATH" "$C_RESET"
+printf "  %bBinary%b   %b%s%b\n" "$C_MUTED" "$C_RESET" "$C_TEXT" "$APP_PATH" "$C_RESET"
 
 if [ -n "$PLAYER_DETECTED" ]; then
-    printf "  %b•%b %bPlayer:%b  %b%s (ready)%b\n" "$C_MUTED" "$C_RESET" "$C_MUTED" "$C_RESET" "$C_GREEN" "$PLAYER_DETECTED" "$C_RESET"
+    printf "  %bPlayer%b   %b%s (ready)%b\n" "$C_MUTED" "$C_RESET" "$C_GREEN" "$PLAYER_DETECTED" "$C_RESET"
 elif [ "$IS_TERMUX" -eq 1 ]; then
-    printf "  %b•%b %bPlayer:%b  %bNone detected (run 'pkg install -y termux-tools')%b\n" "$C_MUTED" "$C_RESET" "$C_MUTED" "$C_RESET" "$C_SAPPHIRE" "$C_RESET"
+    printf "  %bPlayer%b   %bNone detected (pkg install -y termux-tools)%b\n" "$C_MUTED" "$C_RESET" "$C_SAPPHIRE" "$C_RESET"
 else
-    printf "  %b•%b %bPlayer:%b  %bNone detected (mpv, VLC, or IINA recommended)%b\n" "$C_MUTED" "$C_RESET" "$C_MUTED" "$C_RESET" "$C_SAPPHIRE" "$C_RESET"
+    printf "  %bPlayer%b   %bNone detected (mpv, VLC, or IINA recommended)%b\n" "$C_MUTED" "$C_RESET" "$C_SAPPHIRE" "$C_RESET"
 fi
 
 if [ -n "$SHELL_MODIFIED" ]; then
-    printf "  %b•%b %bShell:%b   %bPATH added to %s%b\n" "$C_MUTED" "$C_RESET" "$C_MUTED" "$C_RESET" "$C_LAVENDER" "$SHELL_MODIFIED" "$C_RESET"
+    printf "  %bShell%b    %bPATH added to %s%b\n" "$C_MUTED" "$C_RESET" "$C_LAVENDER" "$SHELL_MODIFIED" "$C_RESET"
 fi
 
-printf "\n"
-printf "  %bTo start streaming:%b\n" "$C_TEXT" "$C_RESET"
-printf "    %b$ moviebox-tui%b\n" "$C_GREEN" "$C_RESET"
-if [ "$PATH_IN_CURRENT" -eq 0 ]; then
-    printf "    %bor: %s%b\n" "$C_MUTED" "$APP_PATH" "$C_RESET"
+if [ "$PATH_IN_CURRENT" -eq 1 ]; then
+    printf "  %bRun%b      %bmoviebox-tui%b\n" "$C_MUTED" "$C_RESET" "$C_GREEN" "$C_RESET"
 fi
 printf "\n"
 
