@@ -11,6 +11,7 @@ impl App {
         self.state.show_settings_popup = false;
         self.state.settings_download_dir_input = None;
         self.state.player_picker_popup = false;
+        self.state.player_picker_players.clear();
         self.state.settings_player_picker = false;
 
         self.state.subtitle_popup = false;

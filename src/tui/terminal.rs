@@ -7,40 +7,11 @@ pub fn uses_basic_ui() -> bool {
     if term == "dumb" || term == "linux" {
         return true;
     }
-    crate::tui::theme::ColorSupport::current() == crate::tui::theme::ColorSupport::Basic
-}
-fn is_inside_tmux() -> bool {
-    std::env::var("TMUX").is_ok()
-}
-
-fn outer_terminal_supports_graphics() -> bool {
-    if std::env::var("GHOSTTY_RESOURCES_DIR").is_ok()
-        || std::env::var("KITTY_WINDOW_ID").is_ok()
-        || std::env::var("WEZTERM_EXECUTABLE").is_ok()
-        || std::env::var("ITERM_SESSION_ID").is_ok()
-        || std::env::var("ALACRITTY_LOG").is_ok()
-        || std::env::var("ALACRITTY_WINDOW_ID").is_ok()
-        || std::env::var("ALACRITTY_SOCKET").is_ok()
-        || std::env::var("KONSOLE_VERSION").is_ok()
-        || std::env::var("WT_SESSION").is_ok()
-    {
-        return true;
-    }
-    let term = env("TERM").to_ascii_lowercase();
-    if term.starts_with("foot")
-        || term.contains("kitty")
-        || term.contains("ghostty")
-        || term.contains("alacritty")
-    {
-        return true;
-    }
-    let term_program = env("TERM_PROGRAM").to_ascii_lowercase();
     matches!(
-        term_program.as_str(),
-        "ghostty" | "wezterm" | "iterm.app" | "vscode" | "rio"
+        crate::tui::theme::ColorSupport::current(),
+        crate::tui::theme::ColorSupport::Basic | crate::tui::theme::ColorSupport::NoColor
     )
 }
-
 pub fn should_query_images() -> bool {
     if std::env::var("MOVIEBOX_NO_IMAGE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
@@ -58,10 +29,11 @@ pub fn should_query_images() -> bool {
             return true;
         }
     }
-    if is_inside_tmux()
-        && std::env::var("MOVIEBOX_IMAGE_PROTOCOL").is_err()
-        && !outer_terminal_supports_graphics()
-    {
+    if std::env::var_os("TMUX").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    let term_for_mux = env("TERM");
+    if term_for_mux.starts_with("screen") || term_for_mux.starts_with("tmux") {
         return false;
     }
     if std::env::var("TERM_PROGRAM").is_ok_and(|v| v == "Apple_Terminal") {
@@ -159,8 +131,11 @@ mod tests {
             assert!(!should_query_images());
 
             std::env::set_var("GHOSTTY_RESOURCES_DIR", "/usr/share/ghostty");
-            assert!(should_query_images());
+            assert!(!should_query_images());
             std::env::remove_var("GHOSTTY_RESOURCES_DIR");
+            std::env::set_var("TERM", "screen-256color");
+            assert!(!should_query_images());
+            std::env::remove_var("TERM");
 
             std::env::set_var("MOVIEBOX_IMAGE_PROTOCOL", "kitty");
             assert!(should_query_images());

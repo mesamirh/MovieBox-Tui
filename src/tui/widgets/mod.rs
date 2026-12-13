@@ -15,13 +15,12 @@ const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "�
 
 pub fn loading_spinner(tick_count: u64, basic_terminal: bool) -> &'static str {
     if basic_terminal {
-        match (tick_count / 4) % 4 {
-            0 => "..",
-            1 => "...",
-            2 => "....",
-            _ => "..",
+        match (tick_count / 2) % 3 {
+            0 => ".",
+            1 => "..",
+            _ => "...",
         }
     } else {
-        SPINNER_FRAMES[(tick_count as usize) % SPINNER_FRAMES.len()]
+        SPINNER_FRAMES[((tick_count / 2) as usize) % SPINNER_FRAMES.len()]
     }
 }

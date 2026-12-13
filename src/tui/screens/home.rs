@@ -11,8 +11,72 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
 };
 
+#[cfg(test)]
+use super::home_popups::suggestion_source_badge;
+pub use super::home_popups::{
+    provider_popup_bounds, search_bar_provider_pill_rect, search_suggestions_bounds,
+};
+use super::home_popups::{render_provider_popup, render_search_suggestions};
+
+pub fn search_results_layout(area: Rect) -> (Rect, Rect) {
+    let top_pad = if area.height >= 14 { 1 } else { 0 };
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(top_pad),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .split(area);
+    let search_bar_area = Rect {
+        x: chunks[1].x + 2,
+        width: chunks[1].width.saturating_sub(4),
+        ..chunks[1]
+    };
+    let results_chunk = Rect {
+        x: chunks[3].x + 2,
+        width: chunks[3].width.saturating_sub(4),
+        ..chunks[3]
+    };
+    (search_bar_area, results_chunk)
+}
+
+#[inline(always)]
+fn item_slot_rects(item_area: Rect, poster_width: u16) -> (Rect, Rect) {
+    if poster_width == 0 {
+        return (
+            Rect {
+                x: item_area.x,
+                y: item_area.y,
+                width: 0,
+                height: item_area.height,
+            },
+            item_area,
+        );
+    }
+    let poster_w = poster_width.min(item_area.width);
+    let text_x = item_area.x + poster_w + 1;
+    let text_w = item_area.width.saturating_sub(poster_w + 1);
+
+    (
+        Rect {
+            x: item_area.x,
+            y: item_area.y,
+            width: poster_w,
+            height: item_area.height,
+        },
+        Rect {
+            x: text_x,
+            y: item_area.y,
+            width: text_w,
+            height: item_area.height,
+        },
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SearchViewState {
+pub(super) enum SearchViewState {
     Empty,
     Editing,
     Loading,
@@ -170,46 +234,31 @@ fn render_search_state(
 
     match view {
         SearchViewState::Loading => {
+            let label = if let Some(preset) = state.active_browse_preset {
+                format!("Loading {}", preset.label())
+            } else if let Some(catalog) = &state.active_addon_catalog {
+                format!("Loading {}", catalog.label)
+            } else if state.is_homepage_mode {
+                "Loading discover".to_string()
+            } else if !state.search_query.trim().is_empty() {
+                let query = state.search_query.trim();
+                format!("Searching for \u{201c}{query}\u{201d}")
+            } else {
+                "Loading".to_string()
+            };
+            let spinner =
+                crate::tui::widgets::loading_spinner(state.tick_count, state.basic_terminal);
+            let text_style = if modal_active {
+                theme.muted
+            } else {
+                theme.lavender
+            };
             if state.basic_terminal {
-                let dots = match (state.tick_count / 4) % 3 {
-                    0 => ".",
-                    1 => "..",
-                    _ => "...",
-                };
-                let text = if let Some(preset) = state.active_browse_preset {
-                    format!("Loading {}{dots}", preset.label())
-                } else if let Some(catalog) = &state.active_addon_catalog {
-                    format!("Loading {}{dots}", catalog.label)
-                } else if state.is_homepage_mode {
-                    format!("Loading discover{dots}")
-                } else if !state.search_query.trim().is_empty() {
-                    format!("Searching for “{query}”{dots}")
-                } else {
-                    format!("Loading{dots}")
-                };
                 lines.push(Line::from(vec![Span::styled(
-                    text,
-                    if modal_active {
-                        theme.muted
-                    } else {
-                        theme.lavender
-                    },
+                    format!("{label}{spinner}"),
+                    text_style,
                 )]));
             } else {
-                let spinner =
-                    crate::tui::widgets::loading_spinner(state.tick_count, state.basic_terminal);
-                let text = if let Some(preset) = state.active_browse_preset {
-                    format!("Loading {}", preset.label())
-                } else if let Some(catalog) = &state.active_addon_catalog {
-                    format!("Loading {}", catalog.label)
-                } else if state.is_homepage_mode {
-                    "Loading discover".to_string()
-                } else if !state.search_query.trim().is_empty() {
-                    format!("Searching for “{query}”")
-                } else {
-                    "Loading".to_string()
-                };
-
                 lines.push(Line::from(vec![
                     Span::styled(
                         format!("{spinner} "),
@@ -220,14 +269,7 @@ fn render_search_state(
                         },
                     ),
                     Span::raw(" "),
-                    Span::styled(
-                        text,
-                        if modal_active {
-                            theme.muted
-                        } else {
-                            theme.subtext1.add_modifier(Modifier::BOLD)
-                        },
-                    ),
+                    Span::styled(label, text_style),
                 ]));
             }
         }
@@ -263,6 +305,22 @@ fn render_search_state(
             let sep = if is_compact_btn { "  " } else { "        " };
             let is_history_or_fav = state.search_query.trim().eq_ignore_ascii_case("/history")
                 || state.search_query.trim().eq_ignore_ascii_case("/favorites");
+            if state.search_query.trim().eq_ignore_ascii_case("/history") {
+                lines.push(Line::from(Span::styled(
+                    "Titles you watch will appear here. Search for one to get started.",
+                    theme.subtext1,
+                )));
+            } else if state.search_query.trim().eq_ignore_ascii_case("/favorites") {
+                lines.push(Line::from(Span::styled(
+                    "Search a title, then press f on it to favorite.",
+                    theme.subtext1,
+                )));
+            } else if state.is_tv_mode && state.tv_channels.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "[ /config ] Add an M3U playlist to load channels.",
+                    theme.subtext1,
+                )));
+            }
             let sub_s = if modal_active {
                 theme.muted
             } else {
@@ -805,9 +863,9 @@ pub(crate) fn render_discover_landing(
     };
     let modal_active = state.has_active_modal();
     let (bar, compass) = if state.basic_terminal {
-        ("-", "*")
+        ("-", crate::tui::text::compass_glyph(true))
     } else {
-        ("─", "✦")
+        ("─", crate::tui::text::compass_glyph(false))
     };
     let block = Block::default()
         .title(format!("{bar} {compass}  Discover Categories "))
@@ -1004,8 +1062,13 @@ fn render_search_bar(
                 ("[Enter]".to_string(), theme.accent)
             } else if view == SearchViewState::NoResults {
                 ("[0 results]".to_string(), theme.text_dim)
-            } else {
+            } else if state.is_tv_mode {
                 ("[Enter] Search".to_string(), theme.accent)
+            } else {
+                (
+                    format!("[{} · Enter] Search", state.active_provider.label()),
+                    theme.accent,
+                )
             }
         } else if state.is_tv_mode {
             (String::new(), Style::default())
@@ -1157,8 +1220,12 @@ fn render_search_bar(
                     ))
                 } else {
                     Some(format!(
-                        "Item {} of {} • Page {}/{}",
-                        selected_num, total, page, total_pages
+                        "Item {} of {} • Page {}/{} • {}",
+                        selected_num,
+                        total,
+                        page,
+                        total_pages,
+                        state.active_provider.label()
                     ))
                 }
             } else if total == 1 {
@@ -1166,7 +1233,12 @@ fn render_search_bar(
             } else if area.width < 45 {
                 Some(format!("{}/{}", selected_num, total))
             } else {
-                Some(format!("Item {} of {}", selected_num, total))
+                Some(format!(
+                    "Item {} of {} • {}",
+                    selected_num,
+                    total,
+                    state.active_provider.label()
+                ))
             }
         } else if view == SearchViewState::NoResults {
             Some("0 results".to_string())
@@ -1279,6 +1351,7 @@ fn home_bottom_bar_spans(
 ) -> Vec<Span<'static>> {
     let compact_tabs = width < 76;
     let ultra_compact_tabs = width < 58;
+    let show_labels = width >= 44;
 
     let ctrl_s = if ultra_compact_tabs || compact_tabs {
         "S"
@@ -1321,7 +1394,7 @@ fn home_bottom_bar_spans(
         bar_spans.push(Span::styled("[", bracket_style));
         bar_spans.push(Span::styled(ctrl_s, shortcut_style));
         bar_spans.push(Span::styled("]", bracket_style));
-        if !compact_tabs {
+        if show_labels {
             bar_spans.push(Span::styled(" Stream", text_style));
         }
     }
@@ -1333,7 +1406,7 @@ fn home_bottom_bar_spans(
         bar_spans.push(Span::styled("[", bracket_style));
         bar_spans.push(Span::styled(ctrl_t, shortcut_style));
         bar_spans.push(Span::styled("]", bracket_style));
-        if !compact_tabs {
+        if show_labels {
             bar_spans.push(Span::styled(" TV", text_style));
         }
     }
@@ -1346,7 +1419,7 @@ fn home_bottom_bar_spans(
     bar_spans.push(Span::styled("[", bracket_style));
     bar_spans.push(Span::styled("?", shortcut_style));
     bar_spans.push(Span::styled("]", bracket_style));
-    if !compact_tabs {
+    if show_labels {
         bar_spans.push(Span::styled(" Help", text_style));
         bar_spans.push(Span::raw("  "));
     } else if !ultra_compact_tabs {
@@ -1355,7 +1428,7 @@ fn home_bottom_bar_spans(
     bar_spans.push(Span::styled("[", bracket_style));
     bar_spans.push(Span::styled("q", shortcut_style));
     bar_spans.push(Span::styled("]", bracket_style));
-    if !compact_tabs {
+    if show_labels {
         bar_spans.push(Span::styled(" Quit", text_style));
     }
     bar_spans
@@ -1478,7 +1551,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             && !suggestions_open
             && !update_active
             && !state.show_settings_popup
-            && area.height >= 26
+            && area.height >= 20
         {
             render_discover_landing(frame, vertical_chunks[rows.favorites], state, theme);
         }
@@ -1730,7 +1803,8 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                         .sum::<usize>()
                 });
 
-                let title_reserved = if is_favorited { 3 } else { 1 }
+                let title_reserved = (if is_favorited { 3 } else { 1 })
+                    + if is_selected { 1 } else { 0 }
                     + badge_width
                     + if badge_width > 0 { 1 } else { 0 };
                 let max_title_width = (text_area.width as usize)
@@ -1739,14 +1813,22 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                 let display_title = crate::tui::text::truncate_width(&res.title, max_title_width);
 
                 let mut row1_spans = Vec::new();
-                if is_active_selection {
-                    row1_spans.push(ratatui::text::Span::styled(" ", title_style));
+                if is_selected {
+                    let marker_style = if is_active_selection {
+                        title_style
+                    } else {
+                        theme.muted
+                    };
+                    row1_spans.push(ratatui::text::Span::styled(
+                        crate::tui::text::selection_marker(state.basic_terminal),
+                        marker_style,
+                    ));
                 } else {
                     row1_spans.push(ratatui::text::Span::raw(" "));
                 }
                 if is_favorited {
                     row1_spans.push(ratatui::text::Span::styled(
-                        if state.basic_terminal { "* " } else { "★ " },
+                        crate::tui::text::star(state.basic_terminal),
                         if modal_active {
                             theme.muted
                         } else if is_active_selection {
@@ -1765,7 +1847,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                 }
 
                 if let Some(b_spans) = badge_spans {
-                    let title_actual_w = 1
+                    let title_actual_w = if is_selected { 2 } else { 1 }
                         + if is_favorited { 2 } else { 0 }
                         + crate::tui::text::width(&display_title)
                         + if is_active_selection { 1 } else { 0 };
@@ -1887,7 +1969,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                         .filter(|m| m.id.value == res.id && m.id.provider == res.provider)
                         .or_else(|| state.preview_cache.peek(&res.id));
                     if let Some(r) = matching_meta.and_then(|m| m.imdb_rating.as_deref()) {
-                        let star = if state.basic_terminal { "* " } else { "★ " };
+                        let star = crate::tui::text::star(state.basic_terminal);
                         row2_spans.push(ratatui::text::Span::styled(
                             star,
                             if modal_active {
@@ -1982,22 +2064,28 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
                             }
                         }
                     } else if is_selected && state.preview_loading {
-                        let dots = match (state.tick_count / 4) % 4 {
-                            0 => "",
-                            1 => ".",
-                            2 => "..",
-                            _ => "...",
-                        };
+                        let spinner = crate::tui::widgets::loading_spinner(
+                            state.tick_count,
+                            state.basic_terminal,
+                        );
                         let load_style = if modal_active {
                             theme.muted
                         } else {
                             theme.text_dim
                         };
                         row3_spans.push(ratatui::text::Span::styled("  ", load_style));
-                        row3_spans.push(ratatui::text::Span::styled(
-                            format!("Loading{dots}"),
-                            load_style,
-                        ));
+                        if state.basic_terminal {
+                            row3_spans.push(ratatui::text::Span::styled(
+                                format!("Loading{spinner}"),
+                                load_style,
+                            ));
+                        } else {
+                            row3_spans.push(ratatui::text::Span::styled(
+                                format!("{spinner} "),
+                                load_style,
+                            ));
+                            row3_spans.push(ratatui::text::Span::styled("Loading", load_style));
+                        }
                     }
                 }
 
@@ -2041,7 +2129,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
         && !state.show_settings_popup
         && !state.show_help
     {
-        render_search_suggestions(frame, area, search_bar_area, state, theme, view);
+        render_search_suggestions(frame, area, search_bar_area, state, theme);
     }
     if !state.addon_manager_popup {
         render_provider_popup(frame, area, search_bar_area, state, theme);
@@ -2083,17 +2171,10 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
 
             for (idx, source) in state.tv_playlists.iter().enumerate() {
                 let is_selected = state.tv_manager_selected == idx;
-                let (prefix, prefix_style) = if state.basic_terminal {
-                    (
-                        "* ",
-                        theme.success.add_modifier(ratatui::style::Modifier::BOLD),
-                    )
-                } else {
-                    (
-                        "✓ ",
-                        theme.success.add_modifier(ratatui::style::Modifier::BOLD),
-                    )
-                };
+                let (prefix, prefix_style) = (
+                    crate::tui::text::check_glyph(state.basic_terminal),
+                    theme.success.add_modifier(ratatui::style::Modifier::BOLD),
+                );
                 let name_style = if is_selected {
                     theme.text.add_modifier(ratatui::style::Modifier::BOLD)
                 } else {
@@ -2171,17 +2252,10 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
             for (idx, a) in state.installed_addons.iter().enumerate() {
                 let is_selected = state.addon_manager_selected == idx;
                 let (prefix, prefix_style) = if a.enabled {
-                    if state.basic_terminal {
-                        (
-                            "* ",
-                            theme.success.add_modifier(ratatui::style::Modifier::BOLD),
-                        )
-                    } else {
-                        (
-                            "✓ ",
-                            theme.success.add_modifier(ratatui::style::Modifier::BOLD),
-                        )
-                    }
+                    (
+                        crate::tui::text::check_glyph(state.basic_terminal),
+                        theme.success.add_modifier(ratatui::style::Modifier::BOLD),
+                    )
                 } else {
                     ("  ", theme.text_dim)
                 };
@@ -2291,418 +2365,6 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
         );
     }
 }
-fn suggestion_source_badge<'a>(
-    suggestion: &str,
-    state: &AppState,
-    theme: &'a Theme,
-    basic_terminal: bool,
-) -> Option<Span<'a>> {
-    let (tag, style) = if suggestion.starts_with('/') {
-        if suggestion.eq_ignore_ascii_case("/history") {
-            ("[HISTORY]", theme.sapphire)
-        } else if suggestion.eq_ignore_ascii_case("/favorites") {
-            ("[FAVORITES]", theme.rating)
-        } else if suggestion.eq_ignore_ascii_case("/config") {
-            ("[CONFIG]", theme.lavender)
-        } else if suggestion.eq_ignore_ascii_case("/settings") {
-            ("[SETTINGS]", theme.teal)
-        } else {
-            ("[CMD]", theme.teal)
-        }
-    } else if state.is_tv_mode {
-        ("[TV]", theme.lavender)
-    } else {
-        return None;
-    };
-
-    if basic_terminal {
-        Some(Span::styled(
-            format!("{tag} "),
-            style.add_modifier(Modifier::BOLD),
-        ))
-    } else {
-        Some(Span::styled(format!("{tag} "), style))
-    }
-}
-
-pub fn search_suggestions_bounds(area: Rect, search_bar_area: Rect, count: usize) -> (Rect, Rect) {
-    if count == 0 || search_bar_area.width == 0 || area.width == 0 || area.height == 0 {
-        return (Rect::default(), Rect::default());
-    }
-
-    let start_y = search_bar_area.bottom();
-    let max_h = area.bottom().saturating_sub(start_y);
-    let container_h = ((count as u16).saturating_add(2)).min(max_h);
-
-    let container_w = search_bar_area
-        .width
-        .min(area.width.saturating_sub(2))
-        .max(24);
-    let x = search_bar_area.x;
-
-    let container_area = Rect {
-        x,
-        y: start_y,
-        width: container_w,
-        height: container_h,
-    };
-
-    let inner_area = Rect {
-        x: container_area.x.saturating_add(1),
-        y: container_area.y.saturating_add(1),
-        width: container_area.width.saturating_sub(2),
-        height: container_area.height.saturating_sub(2),
-    };
-
-    (container_area, inner_area)
-}
-
-fn render_search_suggestions(
-    frame: &mut Frame,
-    area: Rect,
-    search_bar_area: Rect,
-    state: &AppState,
-    theme: &Theme,
-    _view: SearchViewState,
-) {
-    if state.input_mode != InputMode::Editing
-        || state.search_suggestions.is_empty()
-        || search_bar_area.width == 0
-    {
-        return;
-    }
-
-    let visible_count = state.search_suggestions.len().min(6);
-    let selected_index = state.suggest_index.unwrap_or(0);
-    let suggestion_offset = selected_index
-        .saturating_add(1)
-        .saturating_sub(visible_count)
-        .min(state.search_suggestions.len().saturating_sub(visible_count));
-
-    let visible_slice: Vec<(usize, &String)> = state
-        .search_suggestions
-        .iter()
-        .enumerate()
-        .skip(suggestion_offset)
-        .take(visible_count)
-        .collect();
-
-    if visible_slice.is_empty() {
-        return;
-    }
-
-    let (container_area, inner_area) =
-        search_suggestions_bounds(area, search_bar_area, visible_slice.len());
-
-    if container_area.width == 0 || container_area.height <= 2 || inner_area.height == 0 {
-        return;
-    }
-
-    crate::tui::clear_area(frame, container_area, theme);
-    let remaining_below = state
-        .search_suggestions
-        .len()
-        .saturating_sub(suggestion_offset + visible_count);
-    let mut container_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(crate::tui::overlay::border_type(state.basic_terminal))
-        .border_style(theme.border_focus);
-
-    if remaining_below > 0 {
-        let hint_text = if state.basic_terminal {
-            format!(" v (+{} more) ", remaining_below)
-        } else {
-            format!(" ▼ (+{} more) ", remaining_below)
-        };
-        container_block = container_block.title_bottom(
-            Line::from(vec![Span::styled(hint_text, theme.overlay1)]).alignment(Alignment::Right),
-        );
-    }
-    frame.render_widget(container_block, container_area);
-
-    let mut list_items = Vec::with_capacity(visible_slice.len());
-    let mut selected_in_slice = None;
-
-    for (slice_idx, &(orig_idx, suggestion)) in visible_slice.iter().enumerate() {
-        let is_selected = Some(orig_idx) == state.suggest_index;
-        if is_selected {
-            selected_in_slice = Some(slice_idx);
-        }
-
-        let is_slash_cmd = suggestion.starts_with('/');
-        let display_name = if is_slash_cmd {
-            suggestion.strip_prefix('/').unwrap_or(suggestion)
-        } else {
-            suggestion.as_str()
-        };
-
-        let desc = crate::tui::commands::SlashCommand::description_for(suggestion, state);
-        let text_style = if is_selected {
-            theme.highlight.add_modifier(Modifier::BOLD)
-        } else {
-            theme.text_dim
-        };
-        let desc_style = if is_selected {
-            theme.subtext1.add_modifier(Modifier::BOLD)
-        } else {
-            theme.overlay1
-        };
-
-        let badge_span = suggestion_source_badge(suggestion, state, theme, state.basic_terminal);
-        let badge_width = badge_span
-            .as_ref()
-            .map_or(0, |b| crate::tui::text::width(&b.content));
-
-        let mut spans = vec![Span::raw(" ")];
-        if let Some(badge) = badge_span {
-            spans.push(badge);
-        }
-        spans.push(Span::styled(display_name, text_style));
-
-        if let Some(description) = desc {
-            let name_len = crate::tui::text::width(display_name) + badge_width;
-            let pad = 28usize.saturating_sub(name_len).max(2);
-            spans.push(Span::raw(" ".repeat(pad)));
-            let left_pad = 1;
-            let desc_budget = (inner_area.width as usize).saturating_sub(left_pad + name_len + pad);
-            if desc_budget > 0 {
-                spans.push(Span::styled(
-                    crate::tui::text::truncate_width(description, desc_budget),
-                    desc_style,
-                ));
-            }
-        }
-
-        list_items.push(ListItem::new(Line::from(spans)));
-    }
-
-    let mut list_state = ListState::default();
-    list_state.select(selected_in_slice);
-
-    let hl_style = crate::tui::overlay::selection_style(theme, state.basic_terminal);
-    let list = List::new(list_items)
-        .highlight_symbol("")
-        .highlight_style(hl_style);
-
-    let list_area = Rect {
-        x: inner_area.x,
-        y: inner_area.y,
-        width: inner_area.width,
-        height: (visible_slice.len() as u16).min(inner_area.height),
-    };
-    frame.render_stateful_widget(list, list_area, &mut list_state);
-}
-pub fn search_bar_provider_pill_rect(search_card_area: Rect, state: &AppState) -> Rect {
-    let inner_width = search_card_area.width.saturating_sub(4);
-    let inner_row_area = Rect {
-        x: search_card_area.x + 2,
-        y: search_card_area.y + 1,
-        width: inner_width,
-        height: 1,
-    };
-    let is_ultra_compact = search_card_area.width < 58;
-    let ctrl_p = if is_ultra_compact {
-        "P"
-    } else {
-        crate::tui::text::CTRL_P_STR
-    };
-    let sep = if state.basic_terminal { "-" } else { "·" };
-    let pill_text = if state.is_tv_mode {
-        String::new()
-    } else if state.active_provider == crate::providers::models::ProviderKind::Addons {
-        "[Addons]".to_string()
-    } else {
-        let label = state.active_provider.label();
-        if is_ultra_compact {
-            format!("[{label}]")
-        } else {
-            format!("[{label} {sep} {ctrl_p}]")
-        }
-    };
-    let pill_width = crate::tui::text::width(&pill_text) as u16;
-    if pill_width == 0 {
-        return Rect::default();
-    }
-    let search_split = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(1),
-            Constraint::Length(pill_width.saturating_add(1)),
-        ])
-        .split(inner_row_area);
-    search_split[1]
-}
-
-pub fn provider_popup_bounds(
-    area: Rect,
-    search_card_area: Rect,
-    provider_count: usize,
-) -> (Rect, Rect) {
-    if provider_count == 0 || search_card_area.width == 0 || area.width == 0 || area.height == 0 {
-        return (Rect::default(), Rect::default());
-    }
-
-    let min_width = 20u16.min(area.width.saturating_sub(2));
-    let popup_width = 24u16.min(area.width.saturating_sub(2)).max(min_width);
-    let popup_height =
-        ((provider_count as u16).saturating_add(2)).min(area.height.saturating_sub(2));
-    let x = search_card_area
-        .right()
-        .saturating_sub(popup_width)
-        .max(area.x)
-        .min(area.right().saturating_sub(popup_width));
-
-    let start_y = search_card_area.bottom();
-    let y = if start_y.saturating_add(popup_height) <= area.bottom() {
-        start_y
-    } else {
-        search_card_area.y.saturating_sub(popup_height)
-    };
-
-    let container_area = Rect {
-        x,
-        y,
-        width: popup_width,
-        height: popup_height,
-    };
-
-    let inner_area = Rect {
-        x: container_area.x.saturating_add(1),
-        y: container_area.y.saturating_add(1),
-        width: container_area.width.saturating_sub(2),
-        height: container_area.height.saturating_sub(2),
-    };
-
-    (container_area, inner_area)
-}
-
-fn render_provider_popup(
-    frame: &mut Frame,
-    area: Rect,
-    search_bar_area: Rect,
-    state: &mut AppState,
-    theme: &Theme,
-) {
-    if !state.show_provider_popup || search_bar_area.width == 0 {
-        return;
-    }
-
-    let providers = state.available_providers();
-    if providers.is_empty() {
-        return;
-    }
-
-    let (container_area, inner_area) =
-        provider_popup_bounds(area, search_bar_area, providers.len());
-
-    if container_area.width == 0 || container_area.height <= 2 || inner_area.height == 0 {
-        return;
-    }
-
-    crate::tui::clear_area(frame, container_area, theme);
-
-    let container_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(crate::tui::overlay::border_type(state.basic_terminal))
-        .border_style(theme.border_focus)
-        .title(" Providers ")
-        .title_style(theme.title);
-
-    frame.render_widget(container_block, container_area);
-
-    let list_items: Vec<ListItem> = providers
-        .iter()
-        .map(|provider| {
-            let is_active = *provider == state.active_provider;
-            let (active_prefix, prefix_width) = if is_active {
-                if state.basic_terminal {
-                    ("* ", 2)
-                } else {
-                    ("✓ ", 2)
-                }
-            } else {
-                ("", 0)
-            };
-            let active_style = if is_active {
-                theme.success.add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-            };
-            let label_style = theme.text;
-            ListItem::new(Line::from(vec![
-                Span::raw(if prefix_width == 0 { "    " } else { "  " }),
-                Span::styled(active_prefix, active_style),
-                Span::styled(provider.label(), label_style),
-            ]))
-        })
-        .collect();
-
-    let list = List::new(list_items)
-        .highlight_style(crate::tui::overlay::selection_style(
-            theme,
-            state.basic_terminal,
-        ))
-        .highlight_symbol("");
-    frame.render_stateful_widget(list, inner_area, &mut state.provider_list_state);
-}
-
-pub fn search_results_layout(area: Rect) -> (Rect, Rect) {
-    let top_pad = if area.height >= 14 { 1 } else { 0 };
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(top_pad),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(0),
-        ])
-        .split(area);
-    let search_bar_area = Rect {
-        x: chunks[1].x + 2,
-        width: chunks[1].width.saturating_sub(4),
-        ..chunks[1]
-    };
-    let results_chunk = Rect {
-        x: chunks[3].x + 2,
-        width: chunks[3].width.saturating_sub(4),
-        ..chunks[3]
-    };
-    (search_bar_area, results_chunk)
-}
-
-#[inline(always)]
-fn item_slot_rects(item_area: Rect, poster_width: u16) -> (Rect, Rect) {
-    if poster_width == 0 {
-        return (
-            Rect {
-                x: item_area.x,
-                y: item_area.y,
-                width: 0,
-                height: item_area.height,
-            },
-            item_area,
-        );
-    }
-    let poster_w = poster_width.min(item_area.width);
-    let text_x = item_area.x + poster_w + 1;
-    let text_w = item_area.width.saturating_sub(poster_w + 1);
-
-    (
-        Rect {
-            x: item_area.x,
-            y: item_area.y,
-            width: poster_w,
-            height: item_area.height,
-        },
-        Rect {
-            x: text_x,
-            y: item_area.y,
-            width: text_w,
-            height: item_area.height,
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2758,14 +2420,7 @@ mod tests {
             .draw(|frame| {
                 let area = Rect::new(0, 0, 80, 24);
                 let search_bar = Rect::new(10, 2, 60, 3);
-                render_search_suggestions(
-                    frame,
-                    area,
-                    search_bar,
-                    &state,
-                    &theme,
-                    SearchViewState::Empty,
-                );
+                render_search_suggestions(frame, area, search_bar, &state, &theme);
             })
             .unwrap();
 
@@ -2804,14 +2459,7 @@ mod tests {
             .draw(|frame| {
                 let area = Rect::new(0, 0, 80, 24);
                 let search_bar = Rect::new(10, 2, 60, 3);
-                render_search_suggestions(
-                    frame,
-                    area,
-                    search_bar,
-                    &state,
-                    &theme,
-                    SearchViewState::Empty,
-                );
+                render_search_suggestions(frame, area, search_bar, &state, &theme);
             })
             .unwrap();
 
@@ -3092,6 +2740,8 @@ mod tests {
                     provides_stream: false,
                     types: vec![],
                     catalogs: Vec::new(),
+                    stream_types: Vec::new(),
+                    stream_id_prefixes: Vec::new(),
                 },
                 crate::providers::addons::models::InstalledAddon {
                     manifest_url: "https://x2".into(),
@@ -3104,6 +2754,8 @@ mod tests {
                     provides_stream: false,
                     types: vec![],
                     catalogs: Vec::new(),
+                    stream_types: Vec::new(),
+                    stream_id_prefixes: Vec::new(),
                 },
                 crate::providers::addons::models::InstalledAddon {
                     manifest_url: "https://x3".into(),
@@ -3116,6 +2768,8 @@ mod tests {
                     provides_stream: false,
                     types: vec![],
                     catalogs: Vec::new(),
+                    stream_types: Vec::new(),
+                    stream_id_prefixes: Vec::new(),
                 },
             ],
             addon_manager_selected: 2,
@@ -3558,7 +3212,10 @@ mod tests {
             rendered.push('\n');
         }
 
-        assert!(rendered.contains("[Enter] Search"));
+        assert!(
+            rendered.contains("[MovieBox · Enter]"),
+            "editing pill must keep the provider visible"
+        );
     }
 
     #[test]

@@ -67,7 +67,7 @@ impl App {
         if self.state.player_picker_popup {
             let items = self
                 .state
-                .available_players
+                .effective_picker_players()
                 .iter()
                 .map(|k| k.label().to_string())
                 .collect::<Vec<_>>();
@@ -102,6 +102,7 @@ impl App {
                 None => {
                     self.state.is_resolving_playback = false;
                     self.state.player_picker_popup = false;
+                    self.state.player_picker_players.clear();
                     self.state.settings_player_picker = false;
                 }
             }
@@ -330,18 +331,15 @@ impl App {
                     if col < layout.update_btn_end_x {
                         match env {
                             crate::updater::apply::InstallationEnvironment::Homebrew => {
-                                self.state.notify(
-                                    NotificationKind::Info,
-                                    "Homebrew Update",
-                                    "Installed via Homebrew.",
+                                self.state.set_status_long(
+                                    "Update via Homebrew: brew upgrade moviebox-tui",
                                 );
+                                return true;
                             }
                             crate::updater::apply::InstallationEnvironment::Scoop => {
-                                self.state.notify(
-                                    NotificationKind::Info,
-                                    "Scoop Update",
-                                    "Installed via Scoop.",
-                                );
+                                self.state
+                                    .set_status_long("Update via Scoop: scoop update moviebox-tui");
+                                return true;
                             }
                             crate::updater::apply::InstallationEnvironment::DirectReplace
                             | crate::updater::apply::InstallationEnvironment::WindowsHelper => {

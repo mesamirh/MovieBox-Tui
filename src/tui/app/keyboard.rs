@@ -6,8 +6,48 @@ use crate::tui::{
 use crossterm::event::KeyEvent;
 
 impl App {
+    pub(super) fn handle_paste(&mut self, text: String) {
+        let has_target = self.state.tv_input_active
+            || self.state.addon_input_active
+            || self.state.settings_download_dir_input.is_some()
+            || self.state.input_mode == InputMode::Editing;
+        if self.state.is_updating || !has_target {
+            return;
+        }
+        let cleaned: String = text
+            .chars()
+            .filter(|c| !c.is_control() || *c == ' ')
+            .take(512)
+            .collect();
+        if cleaned.is_empty() {
+            return;
+        }
+        if self.state.tv_input_active {
+            self.state.tv_input_buffer.insert_str(&cleaned);
+        } else if self.state.addon_input_active {
+            self.state.addon_input_buffer.insert_str(&cleaned);
+        } else if let Some(input) = self.state.settings_download_dir_input.as_mut() {
+            input.insert_str(&cleaned);
+        } else if self.state.input_mode == InputMode::Editing && !self.state.has_active_modal() {
+            self.state.search_query.insert_str(&cleaned);
+            self.state.suggest_index = None;
+            self.state.last_search_edit = std::time::Instant::now();
+        }
+        self.state.dirty = true;
+    }
+
     pub(super) async fn handle_key(&mut self, key: KeyEvent) -> Option<()> {
-        use crossterm::event::KeyCode;
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.action_sender.send(Action::Quit).ok();
+            return None;
+        }
+        #[cfg(unix)]
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('z') {
+            self.action_sender.send(Action::Suspend).ok();
+            return None;
+        }
 
         if self.state.is_updating {
             return None;
@@ -49,23 +89,15 @@ impl App {
                     KeyCode::Char('b') | KeyCode::Char('B')
                         if env == crate::updater::apply::InstallationEnvironment::Homebrew =>
                     {
-                        self.state.notify(
-                            crate::tui::overlay::NotificationKind::Info,
-                            "Homebrew Update",
-                            "Installed via Homebrew.",
-                        );
-                        self.state.update_available = None;
+                        self.state
+                            .set_status_long("Update via Homebrew: brew upgrade moviebox-tui");
                         return None;
                     }
                     KeyCode::Char('s') | KeyCode::Char('S')
                         if env == crate::updater::apply::InstallationEnvironment::Scoop =>
                     {
-                        self.state.notify(
-                            crate::tui::overlay::NotificationKind::Info,
-                            "Scoop Update",
-                            "Installed via Scoop.",
-                        );
-                        self.state.update_available = None;
+                        self.state
+                            .set_status_long("Update via Scoop: scoop update moviebox-tui");
                         return None;
                     }
                     KeyCode::Char('o') | KeyCode::Char('O') => {
@@ -85,7 +117,7 @@ impl App {
                         }
                         return None;
                     }
-                    KeyCode::Esc => {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
                         self.state.update_available = None;
                         return None;
                     }
@@ -136,10 +168,10 @@ impl App {
         use crossterm::event::KeyCode;
         if self.state.show_help {
             match key.code {
-                KeyCode::Up => {
+                KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('K') => {
                     self.state.help_scroll = self.state.help_scroll.saturating_sub(1);
                 }
-                KeyCode::Down => {
+                KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('J') => {
                     self.state.help_scroll = self.state.help_scroll.saturating_add(1);
                 }
                 KeyCode::PageUp => {
@@ -152,7 +184,7 @@ impl App {
                     let page_size = rows.saturating_sub(6).max(4) as usize;
                     self.state.help_scroll = self.state.help_scroll.saturating_add(page_size);
                 }
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Char('?') => {
                     self.state.show_help = false;
                     self.state.help_scroll = 0;
                 }
@@ -165,10 +197,6 @@ impl App {
     fn handle_control_key(&mut self, key: KeyEvent) -> bool {
         use crossterm::event::{KeyCode, KeyModifiers};
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            if let KeyCode::Char('c') = key.code {
-                self.action_sender.send(Action::Quit).ok();
-                return true;
-            }
             if !self.state.has_active_modal() {
                 if let KeyCode::Char('t') = key.code {
                     if !self.state.tv_enabled {
@@ -199,9 +227,25 @@ impl App {
                     return true;
                 }
                 if let KeyCode::Char('p') = key.code {
-                    if !self.state.is_tv_mode {
+                    if !self.state.is_tv_mode && self.state.active_screen == Screen::Home {
                         self.cycle_provider();
                     }
+                    return true;
+                }
+                if let KeyCode::Char('o') = key.code {
+                    if !self.state.is_tv_mode && self.state.active_screen == Screen::Home {
+                        let available = self.state.available_providers();
+                        if let Some(idx) = available
+                            .iter()
+                            .position(|p| *p == self.state.active_provider)
+                        {
+                            self.state.provider_list_state.select(Some(idx));
+                        }
+                        self.state.show_provider_popup = true;
+                    }
+                    return true;
+                }
+                if self.state.input_mode != InputMode::Editing {
                     return true;
                 }
             }
@@ -339,7 +383,7 @@ impl App {
                         5,
                     );
                 }
-                KeyCode::Enter => {
+                KeyCode::Enter | KeyCode::Char(' ') => {
                     let index = self.state.browse_list_state.selected().unwrap_or(0);
                     if is_addon {
                         let targets = crate::providers::addons::models::curated_catalog_presets(
@@ -376,18 +420,18 @@ impl App {
                     self.action_sender.send(Action::MoveDown).ok();
                 }
                 KeyCode::Home => {
-                    if !self.state.available_players.is_empty() {
+                    if !self.state.effective_picker_players().is_empty() {
                         self.state.player_picker_state.select(Some(0));
                     }
                 }
                 KeyCode::End => {
-                    if !self.state.available_players.is_empty() {
-                        let last = self.state.available_players.len().saturating_sub(1);
-                        self.state.player_picker_state.select(Some(last));
+                    let len = self.state.effective_picker_players().len();
+                    if len > 0 {
+                        self.state.player_picker_state.select(Some(len - 1));
                     }
                 }
                 KeyCode::PageUp => {
-                    let len = self.state.available_players.len();
+                    let len = self.state.effective_picker_players().len();
                     if len > 0 {
                         let current = self.state.player_picker_state.selected().unwrap_or(0);
                         let next = if current < 5 {
@@ -399,7 +443,7 @@ impl App {
                     }
                 }
                 KeyCode::PageDown => {
-                    let len = self.state.available_players.len();
+                    let len = self.state.effective_picker_players().len();
                     if len > 0 {
                         let current = self.state.player_picker_state.selected().unwrap_or(0);
                         let next = if current + 5 >= len { 0 } else { current + 5 };
@@ -434,6 +478,31 @@ impl App {
                         &mut self.state.sources_list_state,
                         crate::providers::models::ProviderKind::ENABLED.len(),
                         true,
+                    );
+                }
+                KeyCode::Home => {
+                    if !crate::providers::models::ProviderKind::ENABLED.is_empty() {
+                        self.state.sources_list_state.select(Some(0));
+                    }
+                }
+                KeyCode::End => {
+                    let total = crate::providers::models::ProviderKind::ENABLED.len();
+                    if total > 0 {
+                        self.state.sources_list_state.select(Some(total - 1));
+                    }
+                }
+                KeyCode::PageDown => {
+                    crate::tui::state::step_list_selection(
+                        &mut self.state.sources_list_state,
+                        crate::providers::models::ProviderKind::ENABLED.len(),
+                        5,
+                    );
+                }
+                KeyCode::PageUp => {
+                    crate::tui::state::step_list_selection(
+                        &mut self.state.sources_list_state,
+                        crate::providers::models::ProviderKind::ENABLED.len(),
+                        -5,
                     );
                 }
                 KeyCode::Enter | KeyCode::Char(' ') => {
@@ -508,7 +577,7 @@ impl App {
                     );
                     changed = true;
                 }
-                KeyCode::Enter => {
+                KeyCode::Enter | KeyCode::Char(' ') => {
                     self.state.show_theme_popup = false;
                     self.state.original_theme_kind = None;
                     self.persist_config();
@@ -573,6 +642,26 @@ impl App {
                         .send(Action::SettingsAdjustValue(true))
                         .ok();
                 }
+                KeyCode::Home => {
+                    self.state.settings_selected_row = 0;
+                }
+                KeyCode::End => {
+                    let count = self.state.settings_category.row_count();
+                    if count > 0 {
+                        self.state.settings_selected_row = count - 1;
+                    }
+                }
+                KeyCode::PageDown => {
+                    let count = self.state.settings_category.row_count();
+                    if count > 0 {
+                        self.state.settings_selected_row =
+                            (self.state.settings_selected_row + 5).min(count - 1);
+                    }
+                }
+                KeyCode::PageUp => {
+                    self.state.settings_selected_row =
+                        self.state.settings_selected_row.saturating_sub(5);
+                }
                 KeyCode::Char(' ') | KeyCode::Enter => {
                     self.action_sender.send(Action::SettingsActivateRow).ok();
                 }
@@ -594,22 +683,40 @@ impl App {
     fn handle_editing_key(&mut self, key: KeyEvent) -> Option<()> {
         use crossterm::event::{KeyCode, KeyModifiers};
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            if let KeyCode::Char('u') = key.code {
-                let had_search = !self.state.search_query.trim().is_empty()
-                    || !self.state.search_results.is_empty();
-                self.state.clear_search_state();
-                self.state.input_mode = InputMode::Normal;
-                if had_search {
-                    self.state.set_status_default("Search cleared.");
+            match key.code {
+                KeyCode::Char('u') => {
+                    let had_text = !self.state.search_query.trim().is_empty();
+                    self.state.search_query.clear();
+                    self.state.suggest_index = None;
+                    self.state.search_suggestions.clear();
+                    self.state.last_search_edit = std::time::Instant::now();
+                    if had_text {
+                        self.state.set_status_default("Search cleared.");
+                    }
+                    return None;
                 }
-                return None;
-            }
-            if let KeyCode::Char('w') = key.code {
-                self.state.search_query.delete_word_backwards();
-                self.state.suggest_index = None;
-                self.state.search_suggestions.clear();
-                self.state.last_search_edit = std::time::Instant::now();
-                return None;
+                KeyCode::Char('w') => {
+                    self.state.search_query.delete_word_backwards();
+                    self.state.suggest_index = None;
+                    self.state.search_suggestions.clear();
+                    self.state.last_search_edit = std::time::Instant::now();
+                    return None;
+                }
+                KeyCode::Char('a') => {
+                    self.state.search_query.move_home();
+                    return None;
+                }
+                KeyCode::Char('e') => {
+                    self.state.search_query.move_end();
+                    return None;
+                }
+                KeyCode::Char('k') => {
+                    self.state.search_query.delete_to_end();
+                    self.state.suggest_index = None;
+                    self.state.last_search_edit = std::time::Instant::now();
+                    return None;
+                }
+                _ => {}
             }
         }
         match key.code {
@@ -695,22 +802,18 @@ impl App {
             }
             KeyCode::Left => {
                 self.state.search_query.move_left();
-                self.state.suggest_index = None;
                 self.state.last_search_edit = std::time::Instant::now();
             }
             KeyCode::Right => {
                 self.state.search_query.move_right();
-                self.state.suggest_index = None;
                 self.state.last_search_edit = std::time::Instant::now();
             }
             KeyCode::Home => {
                 self.state.search_query.move_home();
-                self.state.suggest_index = None;
                 self.state.last_search_edit = std::time::Instant::now();
             }
             KeyCode::End => {
                 self.state.search_query.move_end();
-                self.state.suggest_index = None;
                 self.state.last_search_edit = std::time::Instant::now();
             }
             KeyCode::Backspace => {
@@ -754,6 +857,80 @@ impl App {
         }
         None
     }
+    fn details_pane_len(&self) -> usize {
+        match self.state.details_pane {
+            crate::tui::state::DetailsPane::Languages => self
+                .state
+                .selected_details
+                .as_ref()
+                .map_or(0, |d| d.dubs.len()),
+            crate::tui::state::DetailsPane::Seasons => self.state.available_seasons.len(),
+            crate::tui::state::DetailsPane::Episodes => self
+                .state
+                .available_episode_numbers
+                .get(self.state.season_list_state.selected().unwrap_or(0))
+                .map_or(0, Vec::len),
+            crate::tui::state::DetailsPane::Streams => self.state.selected_resources.len(),
+        }
+    }
+
+    fn jump_details_pane(&mut self, start: bool) {
+        let total = self.details_pane_len();
+        if total == 0 {
+            return;
+        }
+        let idx = if start { 0 } else { total - 1 };
+        match self.state.details_pane {
+            crate::tui::state::DetailsPane::Languages => {
+                self.state.language_list_state.select(Some(idx));
+            }
+            crate::tui::state::DetailsPane::Seasons => {
+                self.state.season_list_state.select(Some(idx));
+            }
+            crate::tui::state::DetailsPane::Episodes => {
+                self.state.episode_list_state.select(Some(idx));
+            }
+            crate::tui::state::DetailsPane::Streams => {
+                self.state.resource_list_state.select(Some(idx));
+            }
+        }
+    }
+
+    fn step_details_pane(&mut self, step: isize) {
+        let total = self.details_pane_len();
+        if total == 0 {
+            return;
+        }
+        match self.state.details_pane {
+            crate::tui::state::DetailsPane::Languages => {
+                crate::tui::state::step_list_selection(
+                    &mut self.state.language_list_state,
+                    total,
+                    step,
+                );
+            }
+            crate::tui::state::DetailsPane::Seasons => {
+                crate::tui::state::step_list_selection(
+                    &mut self.state.season_list_state,
+                    total,
+                    step,
+                );
+            }
+            crate::tui::state::DetailsPane::Episodes => {
+                crate::tui::state::step_list_selection(
+                    &mut self.state.episode_list_state,
+                    total,
+                    step,
+                );
+            }
+            crate::tui::state::DetailsPane::Streams => {
+                let cur = self.state.resource_list_state.selected().unwrap_or(0) as isize;
+                let next = (cur + step).clamp(0, total.saturating_sub(1) as isize) as usize;
+                self.state.resource_list_state.select(Some(next));
+            }
+        }
+    }
+
     fn handle_normal_key(&mut self, key: KeyEvent) -> Option<()> {
         use crossterm::event::{KeyCode, KeyModifiers};
         match self.state.active_screen {
@@ -907,6 +1084,26 @@ impl App {
                     KeyCode::Right => {
                         self.action_sender.send(Action::MoveRight).ok();
                     }
+                    KeyCode::Char('j') | KeyCode::Char('J')
+                        if !self.state.search_results.is_empty() || self.state.favorites_focus =>
+                    {
+                        self.action_sender.send(Action::MoveDown).ok();
+                    }
+                    KeyCode::Char('k') | KeyCode::Char('K')
+                        if !self.state.search_results.is_empty() || self.state.favorites_focus =>
+                    {
+                        self.action_sender.send(Action::MoveUp).ok();
+                    }
+                    KeyCode::Char('h') | KeyCode::Char('H')
+                        if !self.state.search_results.is_empty() || self.state.favorites_focus =>
+                    {
+                        self.action_sender.send(Action::MoveLeft).ok();
+                    }
+                    KeyCode::Char('l') | KeyCode::Char('L')
+                        if !self.state.search_results.is_empty() || self.state.favorites_focus =>
+                    {
+                        self.action_sender.send(Action::MoveRight).ok();
+                    }
                     KeyCode::Tab | KeyCode::BackTab => {
                         if self.state.landing_deck_visible() {
                             self.state.cycle_home_deck_tab();
@@ -1015,10 +1212,10 @@ impl App {
                             self.action_sender.send(Action::Submit).ok();
                         }
                     }
-                    KeyCode::Char('?') => {
+                    KeyCode::Char('?') | KeyCode::F(1) => {
                         self.action_sender.send(Action::ToggleHelp).ok();
                     }
-                    KeyCode::Char('q') => {
+                    KeyCode::Char('q') | KeyCode::Char('Q') => {
                         self.action_sender.send(Action::Quit).ok();
                     }
                     KeyCode::Char('r') => {
@@ -1057,6 +1254,52 @@ impl App {
                                 && self.state.effective_home_deck_tab()
                                     == crate::tui::state::HomeDeckTab::ContinueWatching) =>
                     {
+                        let armed_key = if self.state.favorites_focus {
+                            let cw_items = self.state.continue_watching_items();
+                            self.state
+                                .favorites_landing_state
+                                .selected()
+                                .and_then(|idx| cw_items.get(idx))
+                                .map(|i| {
+                                    format!(
+                                        "{}|{}|{}|{}",
+                                        i.provider, i.subject_id, i.season, i.episode
+                                    )
+                                })
+                        } else {
+                            self.state
+                                .search_list_state
+                                .selected()
+                                .and_then(|idx| self.state.search_results.get(idx))
+                                .map(|r| {
+                                    format!(
+                                        "{}|{}|{}|{}",
+                                        r.provider.cache_key(),
+                                        r.id,
+                                        r.season,
+                                        r.episode
+                                    )
+                                })
+                        };
+                        if armed_key.is_some() {
+                            let confirmed = self.state.pending_history_delete.as_ref().is_some_and(
+                                |(k, at)| {
+                                    armed_key.as_ref() == Some(k)
+                                        && at.elapsed() < std::time::Duration::from_secs(10)
+                                },
+                            );
+                            if !confirmed {
+                                self.state.pending_history_delete =
+                                    armed_key.map(|k| (k, std::time::Instant::now()));
+                                self.state.notify(
+                                    crate::tui::overlay::NotificationKind::Warning,
+                                    "Press d again",
+                                    "Press d again to remove this entry.",
+                                );
+                                return None;
+                            }
+                            self.state.pending_history_delete = None;
+                        }
                         if self.state.favorites_focus {
                             if let Some(idx) = self.state.favorites_landing_state.selected() {
                                 let target =
@@ -1150,6 +1393,11 @@ impl App {
                             self.resume_history_playback();
                         }
                     }
+                    KeyCode::Char(' ') => {}
+                    KeyCode::Char('p' | 'P' | 'd' | 'D' | 'f' | 'F')
+                        if !self.state.search_results.is_empty() || self.state.favorites_focus => {}
+                    KeyCode::Char('c') | KeyCode::Char('C')
+                        if self.state.download_progress.is_some() => {}
                     KeyCode::Char(c)
                         if (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT) =>
                     {
@@ -1221,7 +1469,13 @@ impl App {
                         self.action_sender.send(Action::GoBack).ok();
                     }
                     KeyCode::Char(' ') | KeyCode::Char('p') | KeyCode::Char('P') => {
-                        if !self.state.subtitle_popup
+                        if (self.state.subtitle_popup
+                            || self.state.player_picker_popup
+                            || self.state.is_download_subtitle_popup)
+                            && key.code == KeyCode::Char(' ')
+                        {
+                            self.action_sender.send(Action::Submit).ok();
+                        } else if !self.state.subtitle_popup
                             && !self.state.player_picker_popup
                             && !self.state.is_download_subtitle_popup
                         {
@@ -1276,8 +1530,13 @@ impl App {
                             self.action_sender.send(Action::Refresh).ok();
                         }
                     }
-                    KeyCode::Char('?') => {
-                        self.action_sender.send(Action::ToggleHelp).ok();
+                    KeyCode::Char('?') | KeyCode::F(1) => {
+                        if !self.state.subtitle_popup
+                            && !self.state.player_picker_popup
+                            && !self.state.is_download_subtitle_popup
+                        {
+                            self.action_sender.send(Action::ToggleHelp).ok();
+                        }
                     }
                     KeyCode::Char('f') | KeyCode::Char('F') => {
                         if !self.state.subtitle_popup
@@ -1309,6 +1568,38 @@ impl App {
                             && !self.state.is_download_subtitle_popup
                         {
                             self.action_sender.send(Action::TabPane).ok();
+                        }
+                    }
+                    KeyCode::Home | KeyCode::Char('g') => {
+                        if !self.state.subtitle_popup
+                            && !self.state.player_picker_popup
+                            && !self.state.is_download_subtitle_popup
+                        {
+                            self.jump_details_pane(true);
+                        }
+                    }
+                    KeyCode::End | KeyCode::Char('G') => {
+                        if !self.state.subtitle_popup
+                            && !self.state.player_picker_popup
+                            && !self.state.is_download_subtitle_popup
+                        {
+                            self.jump_details_pane(false);
+                        }
+                    }
+                    KeyCode::PageDown => {
+                        if !self.state.subtitle_popup
+                            && !self.state.player_picker_popup
+                            && !self.state.is_download_subtitle_popup
+                        {
+                            self.step_details_pane(5);
+                        }
+                    }
+                    KeyCode::PageUp => {
+                        if !self.state.subtitle_popup
+                            && !self.state.player_picker_popup
+                            && !self.state.is_download_subtitle_popup
+                        {
+                            self.step_details_pane(-5);
                         }
                     }
                     KeyCode::Enter => {
@@ -1432,6 +1723,17 @@ mod tests {
         app.state.search_list_state.select(Some(0));
         assert_eq!(app.state.search_results.len(), 1);
         assert_eq!(app.state.history.recent.len(), 1);
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::empty()))
+            .await;
+        assert_eq!(app.state.search_results.len(), 1);
+        assert_eq!(app.state.history.recent.len(), 1);
+        let armed = app
+            .state
+            .notifications
+            .back()
+            .expect("arm notification emitted");
+        assert_eq!(armed.title, "Press d again");
 
         app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::empty()))
             .await;
@@ -1614,6 +1916,49 @@ mod tests {
             .await;
         assert!(!app.state.show_provider_popup);
         assert_ne!(app.state.active_provider, before_provider);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_ctrl_c_quits_and_ctrl_z_suspends() {
+        let mut app = App::new();
+        app.state.active_screen = crate::tui::state::Screen::Home;
+        app.state.input_mode = InputMode::Normal;
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+            .await;
+        assert!(matches!(
+            app.action_receiver.try_recv(),
+            Ok(crate::tui::action::Action::Quit)
+        ));
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL))
+            .await;
+        assert!(matches!(
+            app.action_receiver.try_recv(),
+            Ok(crate::tui::action::Action::Suspend)
+        ));
+        let outcome = app.handle_action(crate::tui::action::Action::Suspend).await;
+        assert!(outcome.is_none());
+        assert!(app.state.suspend_requested);
+    }
+
+    #[tokio::test]
+    async fn test_paste_inserts_cleaned_text_only_when_editing() {
+        let mut app = App::new();
+        app.state.active_screen = crate::tui::state::Screen::Home;
+
+        app.state.input_mode = InputMode::Normal;
+        app.handle_paste("hello\r\nworld".to_string());
+        assert_eq!(app.state.search_query.as_str(), "");
+
+        app.state.input_mode = InputMode::Editing;
+        app.handle_paste("hello\r\nworld\u{1b}[31mred".to_string());
+        assert_eq!(app.state.search_query.as_str(), "helloworld[31mred");
+
+        app.state.show_theme_popup = true;
+        app.handle_paste("more".to_string());
+        assert_eq!(app.state.search_query.as_str(), "helloworld[31mred");
     }
 
     #[tokio::test]

@@ -312,14 +312,33 @@ impl App {
                         .ok();
                 }
                 Err(error) => {
-                    sender
-                        .send(Action::SearchFailure(
-                            context,
-                            request_id,
-                            page,
-                            error.user_message(context.provider),
-                        ))
-                        .ok();
+                    let q = query.clone();
+                    let stale = tokio::task::spawn_blocking(move || {
+                        crate::cache::get_provider_search_cache_stale(context.provider, &q, page)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some(cached) = stale {
+                        sender
+                            .send(Action::SearchSuccess {
+                                context,
+                                request_id,
+                                query,
+                                page,
+                                items: cached,
+                            })
+                            .ok();
+                    } else {
+                        sender
+                            .send(Action::SearchFailure(
+                                context,
+                                request_id,
+                                page,
+                                error.user_message(context.provider),
+                            ))
+                            .ok();
+                    }
                 }
             }
         }));
@@ -436,13 +455,34 @@ impl App {
                         .ok();
                 }
                 Err(error) => {
-                    sender
-                        .send(Action::DetailsFailure(
-                            context,
-                            request_id,
-                            error.user_message(context.provider),
-                        ))
-                        .ok();
+                    let id_for_stale = id.clone();
+                    let stale = tokio::task::spawn_blocking(move || {
+                        crate::cache::get_provider_details_cache_stale(
+                            context.provider,
+                            &id_for_stale,
+                        )
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some(cached) = stale {
+                        sender
+                            .send(Action::DetailsSuccess(
+                                context,
+                                request_id,
+                                id,
+                                Box::new(cached),
+                            ))
+                            .ok();
+                    } else {
+                        sender
+                            .send(Action::DetailsFailure(
+                                context,
+                                request_id,
+                                error.user_message(context.provider),
+                            ))
+                            .ok();
+                    }
                 }
             }
         }));
@@ -512,7 +552,26 @@ impl App {
                         .ok();
                 }
                 Err(error) => {
-                    sender.send(Action::HomepageFailure(request_id, error)).ok();
+                    let t_stale = tab_id.clone();
+                    let stale = tokio::task::spawn_blocking(move || {
+                        crate::cache::get_homepage_cache_stale(&t_stale, page)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some((items, metrics)) = stale {
+                        sender
+                            .send(Action::HomepageSuccess {
+                                request_id,
+                                tab_id,
+                                page,
+                                items,
+                                metrics,
+                            })
+                            .ok();
+                    } else {
+                        sender.send(Action::HomepageFailure(request_id, error)).ok();
+                    }
                 }
             }
         }));
@@ -673,7 +732,7 @@ impl App {
 
         tokio::spawn(async move {
             let sem = semaphore;
-            for (id, cover_url, provider, generation) in to_fetch {
+            for (id, cover_url, _provider, generation) in to_fetch {
                 let permit = sem.clone().acquire_owned().await.ok();
                 let tx = sender.clone();
                 let service = service.clone();
@@ -700,12 +759,7 @@ impl App {
                         }
                     }
 
-                    let mut resolved_url = cover_url;
-                    if resolved_url.is_none() {
-                        if let Ok(details) = service.details_typed(provider, &id).await {
-                            resolved_url = details.cover_url().map(|s| s.to_string());
-                        }
-                    }
+                    let resolved_url = cover_url;
 
                     if let Some(url) = resolved_url {
                         if !url.is_empty() {
@@ -752,6 +806,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{BrowseMetrics, BrowsePreset};
 
     #[tokio::test]
     async fn test_handle_search_command_config_in_streaming_mode_shows_guidance() {
@@ -779,6 +834,71 @@ mod tests {
         assert_eq!(handled, Some(true));
         assert!(!app.state.show_settings_popup);
         assert!(app.state.notifications.is_empty());
+    }
+
+    fn browse_result(id: &str, title: &str) -> SearchResult {
+        SearchResult {
+            id: id.to_string(),
+            title: title.to_string(),
+            stype: 1,
+            release_year: "2024".to_string(),
+            cover_url: None,
+            season: 0,
+            episode: 0,
+            provider: ProviderKind::MovieBox,
+        }
+    }
+
+    fn metric(rating: Option<f64>, trending: Option<f64>) -> BrowseMetrics {
+        BrowseMetrics {
+            rating,
+            trending,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_sort_browse_results_descending_missing_last_title_tiebreak() {
+        let mut app = App::new();
+        app.state.active_browse_preset = Some(BrowsePreset::TopRatedAllTime);
+        app.state.search_results = vec![
+            browse_result("low", "Low Rated"),
+            browse_result("none-b", "bravo"),
+            browse_result("high-b", "zulu"),
+            browse_result("high-a", "Alpha"),
+            browse_result("mid", "Mid Rated"),
+        ];
+        app.state
+            .browse_metrics
+            .insert("low".into(), metric(Some(5.0), Some(99.0)));
+        app.state
+            .browse_metrics
+            .insert("high-b".into(), metric(Some(9.0), None));
+        app.state
+            .browse_metrics
+            .insert("high-a".into(), metric(Some(9.0), None));
+        app.state
+            .browse_metrics
+            .insert("mid".into(), metric(Some(7.0), None));
+
+        app.sort_browse_results();
+
+        let ids: Vec<&str> = app
+            .state
+            .search_results
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["high-a", "high-b", "mid", "low", "none-b"]);
+    }
+
+    #[test]
+    fn test_sort_browse_results_no_preset_is_noop() {
+        let mut app = App::new();
+        app.state.active_browse_preset = None;
+        app.state.search_results = vec![browse_result("b", "Second"), browse_result("a", "First")];
+        app.sort_browse_results();
+        assert_eq!(app.state.search_results[0].id, "b");
     }
 
     #[tokio::test]

@@ -4,7 +4,6 @@ pub mod commands;
 pub use crate::config;
 pub mod event;
 pub mod overlay;
-pub use crate::player;
 pub mod state;
 pub mod terminal;
 pub mod text;
@@ -20,4 +19,5 @@ pub mod screens {
     pub mod details;
     pub mod help;
     pub mod home;
+    pub mod home_popups;
 }

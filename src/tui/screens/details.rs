@@ -461,31 +461,24 @@ fn draw_details_placeholder(
         ])
         .split(area);
 
-    let loading_spans = if modal_active {
-        vec![Span::styled(
-            if state.basic_terminal {
-                format!("Loading details {spinner}")
-            } else {
-                format!("{spinner}   Loading details...")
-            },
-            theme.muted,
-        )]
-    } else if state.basic_terminal {
+    let (spin_style, text_style) = if modal_active {
+        (theme.muted, theme.muted)
+    } else {
+        (
+            theme.accent.add_modifier(Modifier::BOLD),
+            theme.subtext1.add_modifier(Modifier::BOLD),
+        )
+    };
+    let loading_spans = if state.basic_terminal {
         vec![Span::styled(
             format!("Loading details {spinner}"),
-            theme.lavender,
+            text_style,
         )]
     } else {
         vec![
-            Span::styled(
-                format!("{spinner} "),
-                theme.accent.add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(format!("{spinner} "), spin_style),
             Span::raw(" "),
-            Span::styled(
-                "Loading details...",
-                theme.subtext1.add_modifier(Modifier::BOLD),
-            ),
+            Span::styled("Loading details...", text_style),
         ]
     };
     let loading_p =
@@ -739,7 +732,7 @@ fn draw_details_header(
         if state.basic_terminal {
             badge_spans.push(Span::styled("IMDb ", b_rating_s));
         } else {
-            badge_spans.push(Span::styled("★ ", b_rating_s));
+            badge_spans.push(Span::styled(crate::tui::text::star(false), b_rating_s));
         }
         badge_spans.push(Span::styled(imdb_rating, b_rating_s));
     }
@@ -908,7 +901,8 @@ fn draw_details_header(
                 } else {
                     let truncated =
                         crate::tui::text::truncate_width(last, text_width.saturating_sub(hint_w));
-                    *last = format!("{truncated}{hint}");
+                    let base = truncated.trim_end_matches('.');
+                    *last = format!("{base}{hint}");
                 }
             }
         }
@@ -1311,7 +1305,7 @@ fn draw_details_lower(
             .unwrap_or(0)
             .min(visible_count.saturating_sub(1));
         let marker = if streams_focused && !modal_active {
-            focus_title_marker(state.basic_terminal)
+            crate::tui::text::selection_marker(state.basic_terminal)
         } else {
             ""
         };
@@ -1336,7 +1330,10 @@ fn draw_details_lower(
             title_full
         }
     } else if streams_focused && !modal_active {
-        format!(" {}Streams ", focus_title_marker(state.basic_terminal))
+        format!(
+            " {}Streams ",
+            crate::tui::text::selection_marker(state.basic_terminal)
+        )
     } else {
         " Streams ".to_string()
     };
@@ -1612,11 +1609,22 @@ fn draw_details_lower(
             || state.pending_episode_fetch.is_some()
             || !state.has_streams_settled;
 
+        let loading_streams_text = {
+            let spinner = stream_loading_spinner(state.tick_count, state.basic_terminal);
+            if state.basic_terminal {
+                format!("Loading streams {spinner}")
+            } else {
+                format!("{spinner}  Loading streams...")
+            }
+        };
+
         let msg = if waiting_for_language {
             "Choose an audio track to load streams.".to_string()
         } else if let Some(error) = &state.stream_error {
             if error.contains("No stream sources") || error.contains("No streams available") {
-                format!("No streams available on {provider_label}.")
+                format!(
+                    "No streams available on {provider_label}.  [r] Retry · [Tab] Change audio/season"
+                )
             } else if let Some(stripped) =
                 error.strip_prefix("Provider is temporarily unavailable: ")
             {
@@ -1625,21 +1633,13 @@ fn draw_details_lower(
                 error.trim_end_matches('.').to_string()
             }
         } else if is_loading_streams {
-            let spinner = stream_loading_spinner(state.tick_count, state.basic_terminal);
-            if state.basic_terminal {
-                format!("Loading streams {spinner}")
-            } else {
-                format!("{spinner}  Loading streams...")
-            }
+            loading_streams_text.clone()
         } else if state.has_streams_settled && state.selected_resources.is_empty() {
-            format!("No stream sources found on {provider_label}.")
+            format!(
+                "No stream sources found on {provider_label}.  [r] Retry · [Tab] Change audio/season"
+            )
         } else {
-            let spinner = stream_loading_spinner(state.tick_count, state.basic_terminal);
-            if state.basic_terminal {
-                format!("Loading streams {spinner}")
-            } else {
-                format!("{spinner}  Loading streams...")
-            }
+            loading_streams_text.clone()
         };
 
         let style = if modal_active {
@@ -1736,7 +1736,7 @@ fn pane_title(
     modal_active: bool,
 ) -> Line<'static> {
     let marker = if focused && !modal_active {
-        focus_title_marker(state.basic_terminal)
+        crate::tui::text::selection_marker(state.basic_terminal)
     } else {
         ""
     };
@@ -1819,10 +1819,6 @@ fn selection_style(focused: bool, basic_terminal: bool, theme: &Theme) -> Style 
     }
 }
 
-fn focus_title_marker(basic_terminal: bool) -> &'static str {
-    if basic_terminal { "> " } else { "› " }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_workflow(
     frame: &mut Frame,
@@ -1892,7 +1888,7 @@ fn render_workflow(
         }
         if *pane == state.details_pane && !modal_active {
             spans.push(Span::styled(
-                focus_title_marker(state.basic_terminal),
+                crate::tui::text::selection_marker(state.basic_terminal),
                 theme.lavender.add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(label.clone(), focused_title_style(theme)));
@@ -2056,10 +2052,20 @@ fn details_footer(
         "Favorite"
     };
 
-    let (enter_label, d_label) = if is_streams {
-        ("Play", Some(if compact { "Save" } else { "Download" }))
+    let streams_empty = is_streams
+        && state.selected_resources.is_empty()
+        && (state.has_streams_settled || state.stream_error.is_some());
+    let (enter_key, enter_label, d_label) = if streams_empty {
+        ("r", "Retry", None)
+    } else if is_streams {
+        (
+            "Enter",
+            "Play",
+            Some(if compact { "Save" } else { "Download" }),
+        )
     } else if is_seasons {
         (
+            "Enter",
             "Select",
             Some(if compact {
                 "Download"
@@ -2069,6 +2075,7 @@ fn details_footer(
         )
     } else if is_episodes {
         (
+            "Enter",
             "Select",
             Some(if compact {
                 "Download"
@@ -2077,10 +2084,10 @@ fn details_footer(
             }),
         )
     } else {
-        ("Select", None)
+        ("Enter", "Select", None)
     };
 
-    let mut primary = footer_group("Enter", enter_label, true, theme, modal_active);
+    let mut primary = footer_group(enter_key, enter_label, true, theme, modal_active);
     if let Some(d) = d_label {
         primary.extend(footer_group("d", d, false, theme, modal_active));
     }
@@ -2088,6 +2095,14 @@ fn details_footer(
     let mut secondary = Vec::new();
     if !is_streams {
         secondary.extend(footer_group("Tab", "Streams", false, theme, modal_active));
+    } else if streams_empty {
+        secondary.extend(footer_group(
+            "Tab",
+            "Switch Pane",
+            false,
+            theme,
+            modal_active,
+        ));
     }
     secondary.extend(footer_group("f", fav_label, false, theme, modal_active));
     secondary.extend(footer_group("i", "Info", false, theme, modal_active));

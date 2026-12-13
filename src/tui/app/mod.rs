@@ -9,6 +9,7 @@ mod addons;
 mod download;
 mod favorites;
 mod keyboard;
+mod mode;
 mod mouse;
 mod navigation;
 mod playback;
@@ -16,7 +17,6 @@ mod requests;
 mod run;
 mod search;
 mod system;
-mod tv;
 
 #[derive(Default)]
 pub struct RequestTaskHandles {
@@ -71,6 +71,17 @@ impl RequestTaskHandles {
         ),
         (preview, cancel_preview, spawn_preview),
     );
+
+    pub fn cancel_all_but_download(&mut self) {
+        self.cancel_search();
+        self.cancel_details();
+        self.cancel_streams();
+        self.cancel_suggest();
+        self.cancel_homepage();
+        self.cancel_episode_prefetch();
+        self.cancel_playback_resolve();
+        self.cancel_preview();
+    }
 
     pub fn cancel_all(&mut self) {
         self.cancel_search();
@@ -206,7 +217,6 @@ impl App {
             app.load_tv_playlists_from_config();
             app.reload_tv_playlists();
         }
-        app.load_installed_addons_from_config();
         if provider_was_sanitized {
             app.persist_config();
         }
@@ -231,6 +241,18 @@ impl App {
     fn context_is_current(&self, context: RequestContext) -> bool {
         context.provider == self.state.active_provider
             && context.generation == self.state.provider_generation
+    }
+
+    fn subject_is_current_or_sibling(&self, subject_id: &str) -> bool {
+        if self.state.active_subject_id.as_deref() == Some(subject_id) {
+            return true;
+        }
+        self.state.is_waiting_for_download_stream
+            && self
+                .state
+                .selected_details
+                .as_ref()
+                .is_some_and(|d| d.sibling_ids().iter().any(|s| s == subject_id))
     }
 
     fn details_context_is_current(&self, context: RequestContext, subject_id: &str) -> bool {
@@ -310,60 +332,11 @@ impl App {
     }
 
     fn save_tv_playlists(&self) {
-        let Some(path) = crate::config::tv_path() else {
-            return;
-        };
-        let Ok(json) = serde_json::to_string_pretty(&self.state.tv_playlists) else {
-            return;
-        };
-        if let Some(app_dir) = path.parent()
-            && std::fs::create_dir_all(app_dir).is_err()
-        {
-            return;
-        }
-        if let Err(error) = crate::cache::atomic_write_file(&path, json.as_bytes()) {
-            log::warn!("failed to save tv playlists: {error}");
-        }
+        crate::config::save_tv_playlists(&self.state.tv_playlists);
     }
 
     fn load_tv_playlists_from_config(&mut self) {
-        self.state.tv_playlists.clear();
-        let Some(path) = crate::config::tv_path() else {
-            return;
-        };
-        if path.exists() {
-            match std::fs::read_to_string(&path) {
-                Ok(content) => match serde_json::from_str::<Vec<String>>(&content) {
-                    Ok(list) => {
-                        let mut seen = std::collections::HashSet::new();
-                        self.state.tv_playlists = list
-                            .into_iter()
-                            .map(|item| item.trim().to_string())
-                            .filter(|item| !item.is_empty() && seen.insert(item.clone()))
-                            .collect();
-                    }
-                    Err(e) => {
-                        let stamp = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs();
-                        let corrupt_path = path.with_extension(format!("corrupt.{stamp}"));
-                        log::error!(
-                            "failed to parse tv playlists from {} ({e}), rotating to {}",
-                            crate::logging::sanitize_path(&path),
-                            crate::logging::sanitize_path(&corrupt_path)
-                        );
-                        let _ = std::fs::rename(&path, corrupt_path);
-                    }
-                },
-                Err(e) => {
-                    log::warn!(
-                        "failed to read tv playlists from {}: {e}",
-                        crate::logging::sanitize_path(&path)
-                    );
-                }
-            }
-        }
+        self.state.tv_playlists = crate::config::load_tv_playlists();
     }
 
     fn reload_tv_playlists(&mut self) {
@@ -398,6 +371,11 @@ impl App {
                         log::warn!("tv playlist failed ({safe_source}): {error}");
                     }
                 }
+            }
+            const MAX_TOTAL_CHANNELS: usize = 100_000;
+            if all_channels.len() > MAX_TOTAL_CHANNELS {
+                log::warn!("tv playlists exceeded {MAX_TOTAL_CHANNELS} total channels; truncating");
+                all_channels.truncate(MAX_TOTAL_CHANNELS);
             }
             sender
                 .send(Action::TvChannelsLoaded(all_channels, failed, generation))

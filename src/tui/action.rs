@@ -5,6 +5,8 @@ pub enum Action {
     Key(crossterm::event::KeyEvent),
     MouseClick(u16, u16),
     Quit,
+    Suspend,
+    InsertText(String),
     GoBack,
     SelectLanguage(usize),
     Resize(u16, u16),
@@ -63,6 +65,7 @@ pub enum Action {
     TabPane,
     BackTabPane,
     FetchPreview(String),
+    FetchPreviewNow(String),
     PreviewSuccess(u64, String, Box<crate::providers::models::MediaDetails>),
     PreviewFailure(u64, String),
     PlayStream,
@@ -73,9 +76,8 @@ pub enum Action {
     ),
     ShowDownloadSubtitlePopup(
         Vec<crate::providers::models::SubtitleOption>,
-        Box<(u64, String)>,
+        Box<(u64, String, usize, usize)>,
     ),
-    ToggleThemePopup,
     SelectTheme(String),
     ToggleSettingsPopup,
     SelectSettingsCategory(crate::tui::state::SettingsCategory),
@@ -85,7 +87,7 @@ pub enum Action {
     ShowBrowseMenu,
     SelectBrowse(crate::tui::state::BrowsePreset),
     SelectAddonCatalog(crate::providers::addons::models::AddonCatalogTarget),
-    DownloadStream(Option<String>),
+    DownloadStream(Option<String>, Option<Box<(u64, String, usize, usize)>>),
     StartDownload(
         Option<String>,
         Option<String>,
@@ -178,6 +180,7 @@ pub enum Action {
     BdixProbeResult {
         circleftp: bool,
         dhakaflix: bool,
+        epoch: u64,
     },
 }
 

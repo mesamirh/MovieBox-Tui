@@ -58,9 +58,18 @@ impl<'a> ModalFrame<'a> {
                 .title_style(self.title_style.unwrap_or(self.theme.title));
         }
         if let Some(bottom) = self.title_bottom.clone() {
-            block = block
-                .title_bottom(bottom)
-                .title_alignment(Alignment::Center);
+            let budget = (area.width as usize).saturating_sub(4);
+            let fits = bottom.width() <= budget;
+            let bottom = if fits {
+                bottom
+            } else {
+                crate::tui::text::truncate_line(bottom, budget)
+            };
+            block = block.title_bottom(bottom).title_alignment(if fits {
+                Alignment::Center
+            } else {
+                Alignment::Left
+            });
         }
         let inner = block.inner(area);
         frame.render_widget(block, area);

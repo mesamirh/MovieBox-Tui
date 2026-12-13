@@ -1,7 +1,54 @@
 use crate::providers::models::ProviderKind;
 use ratatui::widgets::{ListState, TableState};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 pub use crate::player::PlayerKind;
+
+pub static PLAYBACK_PIDS: LazyLock<Mutex<Vec<u32>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+pub static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn register_playback_pid(pid: u32) {
+    if let Ok(mut pids) = PLAYBACK_PIDS.lock()
+        && !pids.contains(&pid)
+    {
+        pids.push(pid);
+    }
+}
+
+pub fn unregister_playback_pid(pid: u32) {
+    if let Ok(mut pids) = PLAYBACK_PIDS.lock() {
+        pids.retain(|p| *p != pid);
+    }
+}
+
+pub fn kill_all_playback_processes() {
+    QUIT_REQUESTED.store(true, Ordering::SeqCst);
+    let pids: Vec<u32> = PLAYBACK_PIDS
+        .lock()
+        .map(|mut v| std::mem::take(&mut *v))
+        .unwrap_or_default();
+    for pid in pids {
+        kill_pid_tree(pid);
+    }
+}
+
+fn kill_pid_tree(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGTERM);
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = pid;
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -252,6 +299,10 @@ pub struct AppState {
     pub last_resize_time: Option<(std::time::Instant, u16, u16)>,
     pub player_picker_popup: bool,
     pub player_picker_state: ListState,
+    pub player_picker_players: Vec<crate::tui::state::PlayerKind>,
+    pub pending_history_delete: Option<(String, std::time::Instant)>,
+    pub pending_preview: Option<(String, std::time::Instant)>,
+    pub suspend_requested: bool,
     pub settings_player_picker: bool,
     pub available_players: Vec<PlayerKind>,
     pub default_player: Option<String>,
@@ -306,6 +357,7 @@ pub struct AppState {
     pub bdix_circleftp_enabled: bool,
     pub bdix_dhakaflix_enabled: bool,
     pub bdix_probed: bool,
+    pub bdix_probe_epoch: u64,
     pub streaming_enabled: bool,
 
     pub is_tv_mode: bool,
@@ -428,6 +480,10 @@ impl Default for AppState {
             last_resize_time: None,
             player_picker_popup: false,
             player_picker_state: ListState::default(),
+            player_picker_players: Vec::new(),
+            pending_history_delete: None,
+            pending_preview: None,
+            suspend_requested: false,
             settings_player_picker: false,
             available_players: Vec::new(),
             default_player: None,
@@ -481,6 +537,7 @@ impl Default for AppState {
             bdix_circleftp_enabled: false,
             bdix_dhakaflix_enabled: false,
             bdix_probed: false,
+            bdix_probe_epoch: 0,
             streaming_enabled: true,
             is_tv_mode: false,
             tv_enabled: true,
@@ -498,7 +555,7 @@ impl Default for AppState {
             addon_manager_selected: 0,
             addon_input_active: false,
             addon_input_buffer: crate::tui::text::TextInputBuffer::new(),
-            history: crate::history::HistoryManager::new(),
+            history: crate::history::HistoryManager::new_deferred(),
             favorites: crate::favorites::FavoritesManager::new(),
             favorites_focus: false,
             home_deck_tab: HomeDeckTab::default(),
@@ -534,6 +591,8 @@ impl AppState {
         self.subtitle_popup = false;
         self.is_download_subtitle_popup = false;
         self.player_picker_popup = false;
+        self.player_picker_players.clear();
+        self.pending_preview = None;
         self.is_resolving_playback = false;
         self.is_waiting_for_download_stream = false;
         self.pending_play_link = None;
@@ -584,6 +643,14 @@ impl AppState {
             .as_deref()
             .map(|id| self.provider_for_subject(id))
             .unwrap_or(self.active_provider)
+    }
+
+    pub fn effective_picker_players(&self) -> &[PlayerKind] {
+        if self.player_picker_players.is_empty() {
+            &self.available_players
+        } else {
+            &self.player_picker_players
+        }
     }
 
     pub fn is_selected_details_favorited(&self) -> bool {
@@ -734,8 +801,13 @@ impl AppState {
 
     pub fn result_metrics(&self, results_height: u16, results_width: u16) -> ResultMetrics {
         let max_rows = results_height.saturating_sub(1).max(3);
-        let poster_rows_eff = self.poster_rows.max(3).min(max_rows);
-        let row_height = poster_rows_eff.saturating_add(1).max(4);
+        let narrow = results_width < 70;
+        let poster_rows_eff = if narrow {
+            self.poster_rows.max(2).min(max_rows.min(2))
+        } else {
+            self.poster_rows.max(3).min(max_rows)
+        };
+        let row_height = poster_rows_eff.saturating_add(1);
         let columns = crate::tui::state::result_columns_for(results_width);
         let total_gutters = columns.saturating_sub(1);
         let usable_width = results_width.saturating_sub(total_gutters);
@@ -837,6 +909,7 @@ impl AppState {
         self.suggest_cache.clear();
         self.suggest_index = None;
         self.search_preview = None;
+        self.pending_preview = None;
         self.preview_loading = false;
         self.active_browse_preset = None;
         self.active_addon_catalog = None;

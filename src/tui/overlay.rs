@@ -162,7 +162,7 @@ pub fn settings_modal_layout(area: Rect, category: crate::tui::state::SettingsCa
     let min_width = 44u16.min(area.width.saturating_sub(2));
     let popup_width = 58u16.min(area.width.saturating_sub(2)).max(min_width);
     let content_height = category.row_count() as u16;
-    let popup_height = (content_height + 4).min(area.height.saturating_sub(2));
+    let popup_height = (content_height + 5).min(area.height.saturating_sub(2));
     let available_width = area.width.saturating_sub(2).max(1);
     let width = popup_width.min(available_width);
     let x = area.x + area.width.saturating_sub(width) / 2;
@@ -361,8 +361,17 @@ pub fn picker_with_lines_at<'a>(
     } else {
         spec.title.to_string()
     };
-    let inner = crate::tui::widgets::ModalFrame::new(&title, theme, basic_terminal)
-        .render(frame, popup, area);
+    let mut modal = crate::tui::widgets::ModalFrame::new(&title, theme, basic_terminal);
+    if !spec.confirm_label.is_empty() {
+        modal = modal.title_bottom(Line::from(vec![
+            Span::styled("[Enter] ", theme.shortcut),
+            Span::styled(spec.confirm_label.to_string(), theme.text),
+            Span::raw("  "),
+            Span::styled("[Esc] ", theme.shortcut),
+            Span::styled("Cancel", theme.text),
+        ]));
+    }
+    let inner = modal.render(frame, popup, area);
     let list_items = lines
         .iter()
         .map(|line| ListItem::new(line.clone()).style(theme.text))
@@ -437,6 +446,7 @@ struct NotificationCard<'a> {
     rect: Rect,
     inner_width: usize,
     msg_lines: Vec<String>,
+    hidden_after: usize,
 }
 
 fn notification_badge(kind: NotificationKind, basic_terminal: bool) -> &'static str {
@@ -519,10 +529,26 @@ fn compute_notification_cards<'a>(
         let inner_width = (target_card_width.saturating_sub(4) as usize).max(1);
 
         let msg_lines: Vec<String> = if has_message {
-            crate::tui::text::wrap_text(&notification.message, inner_width)
-                .into_iter()
-                .take(max_msg_lines)
-                .collect()
+            let wrapped = crate::tui::text::wrap_text(&notification.message, inner_width);
+            let overflow = wrapped.len() > max_msg_lines;
+            let mut shown: Vec<String> = wrapped.into_iter().take(max_msg_lines).collect();
+            if overflow && let Some(last) = shown.last_mut() {
+                let ellipsis = if basic_terminal { "..." } else { "…" };
+                let ellipsis_w = ellipsis.chars().count();
+                let mut trimmed = String::new();
+                let mut width = 0;
+                for ch in last.chars() {
+                    let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                    if width + w + ellipsis_w > inner_width {
+                        break;
+                    }
+                    trimmed.push(ch);
+                    width += w;
+                }
+                trimmed.push_str(ellipsis);
+                *last = trimmed;
+            }
+            shown
         } else {
             Vec::new()
         };
@@ -550,9 +576,16 @@ fn compute_notification_cards<'a>(
             rect,
             inner_width,
             msg_lines,
+            hidden_after: 0,
         });
 
         y = y.saturating_sub(1);
+    }
+    let hidden = notifications.len().saturating_sub(cards.len());
+    if hidden > 0
+        && let Some(last) = cards.last_mut()
+    {
+        last.hidden_after = hidden;
     }
     cards
 }
@@ -572,10 +605,23 @@ pub fn notifications(
         crate::tui::clear_area(frame, card.rect, theme);
 
         let mut lines = Vec::new();
-        lines.push(Line::from(vec![Span::styled(
-            crate::tui::text::truncate_width(&card.notification.title, card.inner_width),
+        let suffix = if card.hidden_after > 0 {
+            Some(format!(" (+{} more)", card.hidden_after))
+        } else {
+            None
+        };
+        let title_budget = match &suffix {
+            Some(s) => card.inner_width.saturating_sub(s.len()),
+            None => card.inner_width,
+        };
+        let mut title_spans = vec![Span::styled(
+            crate::tui::text::truncate_width(&card.notification.title, title_budget),
             badge_style.add_modifier(Modifier::BOLD),
-        )]));
+        )];
+        if let Some(s) = suffix {
+            title_spans.push(Span::styled(s, theme.muted));
+        }
+        lines.push(Line::from(title_spans));
 
         for line in &card.msg_lines {
             lines.push(Line::from(vec![Span::styled(

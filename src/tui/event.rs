@@ -8,7 +8,7 @@ pub struct EventHandler {
 }
 
 impl EventHandler {
-    pub fn new(tick_rate: Duration) -> Self {
+    pub fn new(tick_ms: std::sync::Arc<std::sync::atomic::AtomicU64>) -> Self {
         let (sender, receiver) = mpsc::channel(128);
         let event_sender = sender.clone();
 
@@ -44,13 +44,15 @@ impl EventHandler {
         });
 
         tokio::spawn(async move {
-            let mut tick_interval = tokio::time::interval(tick_rate);
             let mut reader = crossterm::event::EventStream::new();
             use futures::StreamExt;
 
             loop {
+                let tick_dur = Duration::from_millis(
+                    tick_ms.load(std::sync::atomic::Ordering::Relaxed).max(10),
+                );
                 tokio::select! {
-                    _ = tick_interval.tick() => {
+                    _ = tokio::time::sleep(tick_dur) => {
                         if event_sender.is_closed() {
                             break;
                         }
@@ -88,6 +90,9 @@ impl EventHandler {
                             Ok(CrosstermEvent::FocusGained) | Ok(CrosstermEvent::FocusLost) => {
                                 let _ = event_sender.send(Action::FocusChange).await;
                             }
+                            Ok(CrosstermEvent::Paste(text)) => {
+                                let _ = event_sender.send(Action::InsertText(text)).await;
+                            }
                             Ok(CrosstermEvent::Resize(w, h)) => {
                                 let _ = event_sender.send(Action::Resize(w, h)).await;
                             }
@@ -98,7 +103,6 @@ impl EventHandler {
                                 log::warn!("terminal input error: {error}");
                                 tokio::time::sleep(Duration::from_millis(50)).await;
                             }
-                            _ => {}
                         }
                     }
                 }

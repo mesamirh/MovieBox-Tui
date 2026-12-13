@@ -512,11 +512,35 @@ impl App {
 }
 
 impl App {
+    pub(super) async fn stop_download_gracefully(&mut self) {
+        self.state
+            .cancel_download
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(handle) = self.request_tasks.download.as_mut() {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+        }
+        self.request_tasks.cancel_download();
+    }
+
     pub(super) async fn handle_download(&mut self, action: Action) -> Option<()> {
         match action {
-            Action::DownloadStream(subtitle_url) => {
+            Action::DownloadStream(subtitle_url, token) => {
                 if self.state.is_resolving_playback {
                     return None;
+                }
+                if let Some(tok) = &token {
+                    let &(token_gen, ref token_subj, token_season, token_episode) = tok.as_ref();
+                    if !self.playback_token_current(token_gen, token_subj)
+                        || token_season != self.state.selected_season
+                        || token_episode != self.state.selected_episode
+                    {
+                        self.state.is_resolving_playback = false;
+                        if self.state.is_waiting_for_download_stream {
+                            self.state.reset_download_queue();
+                            self.state.is_fetching_streams = false;
+                        }
+                        return None;
+                    }
                 }
                 self.state.is_resolving_playback = true;
                 if self.current_subject_provider() == ProviderKind::FourKHdHub
@@ -591,15 +615,36 @@ impl App {
                             sender
                                 .send(Action::ShowDownloadSubtitlePopup(
                                     res,
-                                    Box::new((token_gen, subject_id.clone())),
+                                    Box::new((token_gen, subject_id.clone(), season, episode)),
                                 ))
                                 .ok();
                         } else {
-                            sender.send(Action::DownloadStream(None)).ok();
+                            sender
+                                .send(Action::DownloadStream(
+                                    None,
+                                    Some(Box::new((
+                                        token_gen,
+                                        subject_id.clone(),
+                                        season,
+                                        episode,
+                                    ))),
+                                ))
+                                .ok();
                         }
                     });
                 } else {
-                    self.action_sender.send(Action::DownloadStream(None)).ok();
+                    let (token_gen, token_subj) = self.current_playback_token();
+                    self.action_sender
+                        .send(Action::DownloadStream(
+                            None,
+                            Some(Box::new((
+                                token_gen,
+                                token_subj,
+                                self.state.selected_season,
+                                self.state.selected_episode,
+                            ))),
+                        ))
+                        .ok();
                 }
             }
             Action::DownloadSeason => {
@@ -689,7 +734,7 @@ impl App {
                         format!("S{season:02}E{episode:02} · {num}/{total}"),
                     );
 
-                    let subject_id = self.state.active_subject_id.clone().unwrap_or_default();
+                    let subject_id = queued_subject.clone();
 
                     self.state.selected_resources.clear();
                     self.state.is_fetching_streams = true;
@@ -1124,7 +1169,8 @@ mod tests {
         }];
         app.state.resource_list_state.select(Some(0));
 
-        app.handle_download(Action::DownloadStream(None)).await;
+        app.handle_download(Action::DownloadStream(None, None))
+            .await;
 
         let notif = app.state.notifications.back().expect("notification posted");
         assert_eq!(notif.kind, NotificationKind::Error);
@@ -1210,7 +1256,8 @@ mod tests {
         }];
         app.state.resource_list_state.select(Some(0));
 
-        app.handle_download(Action::DownloadStream(None)).await;
+        app.handle_download(Action::DownloadStream(None, None))
+            .await;
 
         let dispatched = app.action_receiver.try_recv().expect("action dispatched");
         match dispatched {
@@ -1294,7 +1341,8 @@ mod tests {
             Some("480p")
         );
 
-        app.handle_download(Action::DownloadStream(None)).await;
+        app.handle_download(Action::DownloadStream(None, None))
+            .await;
 
         let dispatched = app.action_receiver.try_recv().expect("action dispatched");
         match dispatched {
@@ -1319,7 +1367,8 @@ mod tests {
             Some("720p")
         );
 
-        app.handle_download(Action::DownloadStream(None)).await;
+        app.handle_download(Action::DownloadStream(None, None))
+            .await;
 
         let dispatched = app.action_receiver.try_recv().expect("action dispatched");
         match dispatched {
@@ -1426,7 +1475,7 @@ mod tests {
                     assert_eq!(episode, 1);
                     fetched = true;
                 }
-                Action::DownloadStream(_) => {
+                Action::DownloadStream(..) => {
                     downloaded = true;
                 }
                 _ => {}

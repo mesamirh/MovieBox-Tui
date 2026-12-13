@@ -2,6 +2,22 @@ use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+pub fn star(basic_terminal: bool) -> &'static str {
+    if basic_terminal { "* " } else { "★ " }
+}
+
+pub fn selection_marker(basic_terminal: bool) -> &'static str {
+    if basic_terminal { "> " } else { "› " }
+}
+
+pub fn check_glyph(basic_terminal: bool) -> &'static str {
+    if basic_terminal { "* " } else { "✓ " }
+}
+
+pub fn compass_glyph(basic_terminal: bool) -> &'static str {
+    if basic_terminal { "*" } else { "✦" }
+}
+
 pub fn width(value: &str) -> usize {
     if value.is_ascii() {
         value.len()
@@ -188,6 +204,20 @@ impl TextInputBuffer {
         true
     }
 
+    pub fn delete_to_end(&mut self) -> bool {
+        if self.cursor >= self.len_graphemes() {
+            return false;
+        }
+        let start_byte = self
+            .content
+            .grapheme_indices(true)
+            .nth(self.cursor)
+            .map(|(idx, _)| idx)
+            .unwrap_or(self.content.len());
+        self.content.truncate(start_byte);
+        true
+    }
+
     pub fn clear(&mut self) {
         self.content.clear();
         self.cursor = 0;
@@ -247,7 +277,28 @@ impl TextInputBuffer {
                 self.delete_word_backwards();
                 true
             }
-            KeyCode::Char(c) if !c.is_control() => {
+            KeyCode::Char('a') | KeyCode::Char('A')
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                self.move_home();
+                true
+            }
+            KeyCode::Char('e') | KeyCode::Char('E')
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                self.move_end();
+                true
+            }
+            KeyCode::Char('k') | KeyCode::Char('K')
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                self.delete_to_end()
+            }
+            KeyCode::Char(c)
+                if !c.is_control()
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
                 self.insert(c);
                 true
             }
@@ -325,6 +376,43 @@ impl PartialEq<TextInputBuffer> for String {
     fn eq(&self, other: &TextInputBuffer) -> bool {
         *self == other.content
     }
+}
+
+pub fn truncate_line(
+    line: ratatui::text::Line<'_>,
+    max_width: usize,
+) -> ratatui::text::Line<'static> {
+    if line.width() <= max_width {
+        let spans: Vec<_> = line
+            .spans
+            .iter()
+            .map(|sp| ratatui::text::Span::styled(sp.content.clone().into_owned(), sp.style))
+            .collect();
+        let mut out = ratatui::text::Line::from(spans);
+        out.style = line.style;
+        out.alignment = line.alignment;
+        return out;
+    }
+    let mut budget = max_width;
+    let mut spans = Vec::new();
+    for span in line.spans {
+        if budget == 0 {
+            break;
+        }
+        let w = width(&span.content);
+        if w <= budget {
+            budget -= w;
+            spans.push(ratatui::text::Span::styled(
+                span.content.into_owned(),
+                span.style,
+            ));
+        } else {
+            let cut = truncate_width(&span.content, budget);
+            spans.push(ratatui::text::Span::styled(cut.into_owned(), span.style));
+            budget = 0;
+        }
+    }
+    ratatui::text::Line::from(spans)
 }
 
 pub fn truncate_width<'a>(value: &'a str, max_width: usize) -> Cow<'a, str> {

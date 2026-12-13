@@ -217,7 +217,7 @@ impl App {
 
         if let Some(chosen) = preferred {
             if self.state.available_players.contains(&chosen) {
-                if crate::tui::player::supports_headers(chosen, &source.headers) {
+                if crate::player::supports_headers(chosen, &source.headers) {
                     return PlaybackResolution::Available(chosen);
                 }
                 let compatible_alternatives = self
@@ -225,9 +225,7 @@ impl App {
                     .available_players
                     .iter()
                     .copied()
-                    .filter(|&k| {
-                        k != chosen && crate::tui::player::supports_headers(k, &source.headers)
-                    })
+                    .filter(|&k| k != chosen && crate::player::supports_headers(k, &source.headers))
                     .collect::<Vec<_>>();
                 return PlaybackResolution::ExplicitPlayerIncompatible {
                     chosen,
@@ -241,7 +239,7 @@ impl App {
             .available_players
             .iter()
             .copied()
-            .find(|kind| crate::tui::player::supports_headers(*kind, &source.headers))
+            .find(|kind| crate::player::supports_headers(*kind, &source.headers))
         {
             PlaybackResolution::Available(player)
         } else {
@@ -276,21 +274,29 @@ impl App {
                 compatible_alternatives,
             } => {
                 self.state.is_resolving_playback = false;
-                self.state.pending_playback_source = None;
                 let chosen_name = chosen.label();
-                let body = if let Some(first) = compatible_alternatives.first() {
-                    format!(
-                        "{chosen_name} lacks header support. Switch to {} in /settings.",
-                        first.label()
-                    )
+                if let Some(first) = compatible_alternatives.first().copied() {
+                    self.state.pending_playback_source = Some(source.clone());
+                    self.state.player_picker_players = compatible_alternatives.clone();
+                    self.state.player_picker_state.select(Some(0));
+                    self.state.player_picker_popup = true;
+                    self.state.settings_player_picker = false;
+                    self.state.notify(
+                        NotificationKind::Warning,
+                        format!("{chosen_name} Incompatible"),
+                        format!(
+                            "{chosen_name} lacks header support. Choose {} to play now.",
+                            first.label()
+                        ),
+                    );
                 } else {
-                    format!("{chosen_name} lacks custom header support.")
-                };
-                self.state.notify(
-                    NotificationKind::Warning,
-                    format!("{chosen_name} Incompatible"),
-                    body,
-                );
+                    self.state.pending_playback_source = None;
+                    self.state.notify(
+                        NotificationKind::Warning,
+                        format!("{chosen_name} Incompatible"),
+                        format!("{chosen_name} lacks custom header support."),
+                    );
+                }
             }
             PlaybackResolution::NoCompatiblePlayer { available: _ } => {
                 self.state.is_resolving_playback = false;
@@ -593,6 +599,7 @@ impl App {
                 };
                 match sidecar_outcome {
                     Ok((local_url, sc_child)) => {
+                        crate::tui::state::register_playback_pid(sc_child.id());
                         sidecar_child = Some(sc_child);
                         let sub_url = if is_android {
                             if local_subtitle.is_some() && !android_sub_is_private {
@@ -680,7 +687,7 @@ impl App {
                     crate::player::configure_detached_process(&mut cmd);
                     cmd.spawn()
                 };
-            let command = crate::tui::player::command(
+            let command = crate::player::command(
                 kind,
                 &effective_link,
                 effective_subtitle.as_deref(),
@@ -728,6 +735,16 @@ impl App {
                 }
             }
 
+            if crate::tui::state::QUIT_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Some(mut sc) = sidecar_child {
+                    let pid = sc.id();
+                    let _ = sc.kill();
+                    let _ = sc.wait();
+                    crate::tui::state::unregister_playback_pid(pid);
+                }
+                return;
+            }
+
             let spawn_result = if is_android {
                 let candidates = crate::player::android_intent_commands(
                     &effective_link,
@@ -765,6 +782,8 @@ impl App {
 
             match spawn_result {
                 Ok(mut child) => {
+                    let player_pid = child.id();
+                    crate::tui::state::register_playback_pid(player_pid);
                     let start_time = std::time::Instant::now();
                     if let Some(item) = &history_item {
                         sender
@@ -779,6 +798,7 @@ impl App {
                     let fallback_headers = headers.clone();
                     tokio::task::spawn_blocking(move || {
                         let result = child.wait();
+                        crate::tui::state::unregister_playback_pid(player_pid);
                         let error_output = std::fs::read_to_string(&log_path).unwrap_or_default();
                         let _ = std::fs::remove_file(&log_path);
 
@@ -900,13 +920,15 @@ impl App {
                             }
                         }
                         if !is_android
-                            && (matches!(kind, crate::tui::state::PlayerKind::Mpv)
-                                || start_time.elapsed() >= std::time::Duration::from_secs(3)
-                                || result.as_ref().is_ok_and(|s| !s.success()))
+                            && start_time.elapsed() >= std::time::Duration::from_secs(3)
+                            && !(kind == crate::tui::state::PlayerKind::Iina
+                                && crate::player::iina_is_app_fallback())
                             && let Some(mut sc) = sidecar_child
                         {
+                            let pid = sc.id();
                             let _ = sc.kill();
                             let _ = sc.wait();
+                            crate::tui::state::unregister_playback_pid(pid);
                         }
                         if start_time.elapsed() >= std::time::Duration::from_secs(3)
                             && let Some(path) = temporary_subtitle
@@ -924,8 +946,10 @@ impl App {
                     );
                     let _ = tokio::fs::remove_file(&log_path).await;
                     if let Some(mut sc) = sidecar_child {
+                        let pid = sc.id();
                         let _ = sc.kill();
                         let _ = sc.wait();
+                        crate::tui::state::unregister_playback_pid(pid);
                     }
                     if let Some(path) = temporary_subtitle {
                         let _ = tokio::fs::remove_file(path).await;
@@ -1195,8 +1219,16 @@ impl App {
                 }
             }
             Action::ShowDownloadSubtitlePopup(subtitles, token) => {
-                let (token_gen, token_subj) = *token;
-                if !self.playback_token_current(token_gen, &token_subj) {
+                let (token_gen, token_subj, token_season, token_episode) = *token;
+                if !self.playback_token_current(token_gen, &token_subj)
+                    || token_season != self.state.selected_season
+                    || token_episode != self.state.selected_episode
+                {
+                    self.state.is_resolving_playback = false;
+                    if self.state.is_waiting_for_download_stream {
+                        self.state.reset_download_queue();
+                        self.state.is_fetching_streams = false;
+                    }
                     return None;
                 }
                 self.state.is_resolving_playback = false;
@@ -1211,7 +1243,17 @@ impl App {
                     self.state.subtitle_list = options;
                     self.state.subtitle_list_state.select(Some(0));
                 } else {
-                    self.action_sender.send(Action::DownloadStream(None)).ok();
+                    self.action_sender
+                        .send(Action::DownloadStream(
+                            None,
+                            Some(Box::new((
+                                token_gen,
+                                token_subj,
+                                token_season,
+                                token_episode,
+                            ))),
+                        ))
+                        .ok();
                 }
             }
 
@@ -1227,7 +1269,7 @@ impl App {
                     );
                     return None;
                 }
-                if !crate::tui::player::supports_headers(kind, &source.headers) {
+                if !crate::player::supports_headers(kind, &source.headers) {
                     self.state.notify(
                         NotificationKind::Error,
                         format!("{} Incompatible", kind.label()),

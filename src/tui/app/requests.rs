@@ -286,9 +286,43 @@ impl App {
                 let manifest_url = target.manifest_url.clone();
                 let r_type = target.r#type.clone();
                 let cat_id = target.catalog_id.clone();
+                let extra = self
+                    .state
+                    .installed_addons
+                    .iter()
+                    .find(|a| a.manifest_url == manifest_url)
+                    .and_then(|a| {
+                        a.catalogs
+                            .iter()
+                            .find(|c| c.r#type == r_type && c.id == cat_id)
+                    })
+                    .and_then(|catalog| {
+                        let required: Vec<(&str, &str)> = catalog
+                            .extra
+                            .iter()
+                            .filter(|e| e.is_required)
+                            .filter_map(|e| {
+                                e.options
+                                    .as_ref()
+                                    .and_then(|opts| opts.first())
+                                    .map(|first| (e.name.as_str(), first.as_str()))
+                            })
+                            .collect();
+                        if required.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                required
+                                    .into_iter()
+                                    .map(|(k, v)| format!("{k}={v}"))
+                                    .collect::<Vec<_>>()
+                                    .join("&"),
+                            )
+                        }
+                    });
                 self.request_tasks.spawn_search(async move {
                     let result = service
-                        .fetch_addon_catalog(&manifest_url, &r_type, &cat_id)
+                        .fetch_addon_catalog(&manifest_url, &r_type, &cat_id, extra.as_deref())
                         .await;
                     match result {
                         Ok(items) => {
@@ -648,6 +682,11 @@ impl App {
             }
 
             Action::FetchPreview(id) => {
+                self.state.pending_preview = Some((id, std::time::Instant::now()));
+                return None;
+            }
+
+            Action::FetchPreviewNow(id) => {
                 self.state.active_preview_request =
                     self.state.active_preview_request.wrapping_add(1);
                 let request_id = self.state.active_preview_request;
@@ -879,9 +918,7 @@ impl App {
                         || details
                             .dubs
                             .iter()
-                            .any(|d| d.subject_id == existing.id.value)
-                        || crate::providers::moviebox::clean_moviebox_title(&existing.title)
-                            == crate::providers::moviebox::clean_moviebox_title(&details.title);
+                            .any(|d| d.subject_id == existing.id.value);
 
                     if is_same_subject && existing.id.provider == details.id.provider {
                         if details.title.trim().is_empty()
@@ -1561,7 +1598,7 @@ impl App {
                     return None;
                 }
                 if !self.details_context_is_current(context, &subject_id)
-                    || Some(&subject_id) != self.state.active_subject_id.as_ref()
+                    || !self.subject_is_current_or_sibling(&subject_id)
                 {
                     return None;
                 }
@@ -1769,7 +1806,12 @@ impl App {
                                         sender
                                             .send(Action::ShowDownloadSubtitlePopup(
                                                 res,
-                                                Box::new((token_gen, subject_id.clone())),
+                                                Box::new((
+                                                    token_gen,
+                                                    subject_id.clone(),
+                                                    season,
+                                                    episode,
+                                                )),
                                             ))
                                             .ok();
                                     } else if let Some(pref_lang) = pref.flatten() {
@@ -1777,19 +1819,59 @@ impl App {
                                             .into_iter()
                                             .find(|s| s.name == pref_lang)
                                             .map(|s| s.url);
-                                        sender.send(Action::DownloadStream(sub_url)).ok();
+                                        sender
+                                            .send(Action::DownloadStream(
+                                                sub_url,
+                                                Some(Box::new((
+                                                    token_gen,
+                                                    subject_id.clone(),
+                                                    season,
+                                                    episode,
+                                                ))),
+                                            ))
+                                            .ok();
                                     } else {
-                                        sender.send(Action::DownloadStream(None)).ok();
+                                        sender
+                                            .send(Action::DownloadStream(
+                                                None,
+                                                Some(Box::new((
+                                                    token_gen,
+                                                    subject_id.clone(),
+                                                    season,
+                                                    episode,
+                                                ))),
+                                            ))
+                                            .ok();
                                     }
                                 } else {
-                                    sender.send(Action::DownloadStream(None)).ok();
+                                    sender
+                                        .send(Action::DownloadStream(
+                                            None,
+                                            Some(Box::new((
+                                                token_gen,
+                                                subject_id.clone(),
+                                                season,
+                                                episode,
+                                            ))),
+                                        ))
+                                        .ok();
                                 }
                             });
                             return None;
                         }
                     }
 
-                    self.action_sender.send(Action::DownloadStream(None)).ok();
+                    self.action_sender
+                        .send(Action::DownloadStream(
+                            None,
+                            Some(Box::new((
+                                self.state.provider_generation,
+                                subject_id.clone(),
+                                target_se,
+                                target_ep,
+                            ))),
+                        ))
+                        .ok();
                 }
                 if self.state.auto_play_on_ready {
                     self.state.auto_play_on_ready = false;
@@ -1809,7 +1891,7 @@ impl App {
                     return None;
                 }
                 if !self.details_context_is_current(context, &subject_id)
-                    || Some(&subject_id) != self.state.active_subject_id.as_ref()
+                    || !self.subject_is_current_or_sibling(&subject_id)
                 {
                     return None;
                 }

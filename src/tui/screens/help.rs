@@ -32,7 +32,9 @@ pub fn build_help_columns(
     let mut right = Vec::new();
 
     left.push(help_section_header("Navigation", theme));
-    left.push(help_row("↑ / ↓", "Navigate rows & lists", theme));
+    left.push(help_row("↑ / ↓ / j / k", "Navigate rows & lists", theme));
+    left.push(help_row("g / G", "Jump to start / end of list", theme));
+    left.push(help_row("x", "Cancel active download", theme));
     left.push(help_row("← / →", "Step search card columns", theme));
     left.push(help_row("Tab / S-Tab", "Switch tabs & detail panes", theme));
     left.push(help_row(
@@ -47,6 +49,7 @@ pub fn build_help_columns(
     ));
     left.push(help_row("Esc", "Go back or dismiss popups", theme));
     left.push(help_row("c", "Clear search query (Home)", theme));
+    left.push(help_row("Ctrl+O", "Open provider list (Home)", theme));
     left.push(help_row("Ctrl+U", "Clear entire search input", theme));
     left.push(Line::from(""));
 
@@ -57,7 +60,7 @@ pub fn build_help_columns(
         left.push(help_row("r", "Reload M3U playlists", theme));
     } else {
         left.push(help_section_header("Streaming Actions", theme));
-        left.push(help_row("Enter", "Play selected release", theme));
+        left.push(help_row("Enter", "Open / play selected item", theme));
         left.push(help_row("Space / P", "Resume (deck / history)", theme));
         left.push(help_row("d", "Download episode / season", theme));
         left.push(help_row("Del", "Remove from history", theme));
@@ -98,9 +101,17 @@ pub fn build_help_columns(
     }
     right.push(help_row("/clear", "Clear search query & results", theme));
     right.push(help_row("/exit", "Exit app (q / Ctrl+C)", theme));
-    right.push(help_row("?", "Toggle this help menu", theme));
+    right.push(help_row("? / F1", "Toggle this help menu", theme));
 
     (left, right)
+}
+
+fn truncate_lines(lines: &[Line<'static>], max_width: u16) -> Vec<Line<'static>> {
+    lines
+        .iter()
+        .cloned()
+        .map(|l| crate::tui::text::truncate_line(l, max_width as usize))
+        .collect()
 }
 
 pub fn draw(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
@@ -141,6 +152,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
         let popup_chunk = overlay::help_modal_layout(area, desired_w, desired_h);
         let inner =
             ModalFrame::new(&title, theme, state.basic_terminal).render(frame, popup_chunk, area);
+        let window = truncate_lines(&window, inner.width);
         let p = Paragraph::new(window).alignment(Alignment::Left);
         frame.render_widget(p, inner);
         return;
@@ -168,15 +180,15 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
             .split(inner);
 
         frame.render_widget(
-            Paragraph::new(left_col).alignment(Alignment::Left),
+            Paragraph::new(truncate_lines(&left_col, chunks[0].width)).alignment(Alignment::Left),
             chunks[0],
         );
         frame.render_widget(
-            Paragraph::new(right_col).alignment(Alignment::Left),
+            Paragraph::new(truncate_lines(&right_col, chunks[1].width)).alignment(Alignment::Left),
             chunks[1],
         );
     } else {
-        let p = Paragraph::new(all_lines).alignment(Alignment::Left);
+        let p = Paragraph::new(truncate_lines(&all_lines, inner.width)).alignment(Alignment::Left);
         frame.render_widget(p, inner);
     }
 }
@@ -203,7 +215,7 @@ mod tests {
 
         assert!(left_text.contains("Navigation"));
         assert!(left_text.contains("Streaming Actions"));
-        assert!(left_text.contains("Play selected release"));
+        assert!(left_text.contains("Open / play selected item"));
         assert!(left_text.contains("Download episode / season"));
         assert!(left_text.contains("Remove from history"));
 
