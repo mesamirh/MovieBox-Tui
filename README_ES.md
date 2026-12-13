@@ -35,100 +35,17 @@
 - Reproducción DASH (IINA) y descargas: `yt-dlp` y `ffmpeg` (requeridos para descargas DASH de MovieBox, y `yt-dlp` es requerido para reproducir DASH en IINA en macOS).
 
 ## Instalación
-
-### macOS y Linux
-
-Si tienes [Homebrew](https://brew.sh/) en macOS:
+macOS / Linux / Termux:
 ```bash
-brew tap mesamirh/moviebox-tui https://github.com/mesamirh/MovieBox-Tui
-brew install moviebox-tui
+curl -fsSL https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.sh | bash
 ```
 
-> **Nota:** Si Homebrew solicita verificación de tap en la instalación inicial, ejecuta `brew trust mesamirh/moviebox-tui`.
-
-Instalación directa mediante Terminal (macOS y Linux, sin necesidad de gestor de paquetes):
-```bash
-curl -fsSL https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.sh | bash
-```
-
-### Windows
-
-Si tienes [Scoop](https://scoop.sh/) (recomendado):
+Windows (PowerShell):
 ```powershell
-scoop bucket add moviebox https://github.com/mesamirh/MovieBox-Tui
-scoop install moviebox-tui
+irm https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.ps1 | iex
 ```
 
-Instalación directa mediante PowerShell (sin necesidad de gestor de paquetes):
-```powershell
-irm https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.ps1 | iex
-```
-
-> **Aviso de SmartScreen:** Si Windows muestra *"Windows protegió su PC"*, haz clic en **Más información** → **Ejecutar de todas formas**.
-
-### Android (Termux)
-
-Abre Termux y ejecuta:
-```bash
-pkg update && pkg install -y curl tar termux-tools termux-am
-curl -fsSL https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.sh | bash
-termux-setup-storage
-```
-> [!IMPORTANT]
-> La reproducción de video en Android se abre mediante tu reproductor externo instalado (como VLC, Just Player, o MX Player).
-
-<details>
-<summary><b>Instalación con Cargo o compilación desde el código fuente</b></summary>
-
-Desde crates.io:
-```bash
-cargo install moviebox-tui --locked
-```
-
-Compilar desde el código fuente:
-```bash
-git clone https://github.com/mesamirh/MovieBox-Tui.git
-cd MovieBox-Tui
-cargo build --release --locked
-```
-
-</details>
-
-<details>
-<summary><b>Verificación de integridad de la versión</b></summary>
-
-```bash
-# 1. Checksum (catches corruption)
-sha256sum -c SHA256SUMS --ignore-missing
-
-# 2. Release signature over SHA256SUMS (Ed25519, release signing key)
-cat > pubkey.pem <<'EOF'
------BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAlkMco1qVCU7q0MvdwoyourWFww2SSh2pFo6+IktBtfw=
------END PUBLIC KEY-----
-EOF
-openssl enc -base64 -d -A -in SHA256SUMS.sig -out sig.raw
-openssl pkeyutl -verify -rawin -pubin -inkey pubkey.pem -in SHA256SUMS -sigfile sig.raw
-
-# 3. Build attestation
-gh attestation verify <archive-file> -R mesamirh/MovieBox-Tui
-```
-
-</details>
-
-<details>
-<summary><b>Desinstalar</b></summary>
-
-Vuelve a ejecutar el comando de instalación (`curl ... | bash` o `irm ... | iex`) y selecciona `2) Uninstall`.
-
-O mediante gestor de paquetes:
-```bash
-brew uninstall moviebox-tui     # Homebrew
-scoop uninstall moviebox-tui    # Scoop
-cargo uninstall moviebox-tui    # Cargo
-```
-
-</details>
+Homebrew, Scoop, Cargo, verificación y desinstalación: ver [docs/installation.md](docs/installation.md).
 
 ## Inicio rápido
 

@@ -1,6 +1,9 @@
 # Installation
 
-MovieBox-TUI is available across macOS, Linux, Windows, and Android (Termux).
+MovieBox-TUI is available across macOS (arm64 + x86_64 archives, plus a Universal archive for the in-app updater), Linux (x86_64, arm64, armv7, such as Raspberry Pi OS), Windows (x64 + arm64), and Android (Termux, arm64).
+
+> [!IMPORTANT]
+> The direct installers require `openssl` (OpenSSL 3) to verify the release signature and refuse to install without it: `brew install openssl@3` (macOS), `sudo apt install openssl` (Debian/Ubuntu), `pkg install openssl` (Termux), or Git for Windows / `winget install ShiningLight.OpenSSL.Light` on Windows (`PATH`).
 
 ---
 
@@ -23,7 +26,7 @@ brew install moviebox-tui
 No package manager required. Open Terminal and run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.sh | bash
+curl -fsSL https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.sh | bash
 ```
 
 ---
@@ -44,7 +47,7 @@ scoop install moviebox-tui
 No package manager required. Open PowerShell and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.ps1 | iex
+irm https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.ps1 | iex
 ```
 
 > SmartScreen prompt: If Windows displays *"Windows protected your PC"*, click More info -> Run anyway.
@@ -55,8 +58,8 @@ irm https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.ps1 | i
 Open Termux and run:
 
 ```bash
-pkg update && pkg install -y curl tar termux-tools termux-am
-curl -fsSL https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.sh | bash
+pkg update && pkg install -y curl tar openssl termux-tools termux-am
+curl -fsSL https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.sh | bash
 termux-setup-storage
 ```
 
@@ -98,21 +101,37 @@ gh attestation verify <archive-file> -R mesamirh/MovieBox-Tui
 ```
 ---
 
-## Uninstallation
+## Updating
 
-### Automated Installer (macOS, Linux, Windows, Android)
+From the app itself (direct installs only):
 
-Re-run your original install command (`curl ... | bash` or `irm ... | iex`). When MovieBox-TUI is already installed, the installer detects it and shows an interactive menu:
-
-```text
-MovieBox-TUI is already installed.
-What would you like to do?
-  1) Reinstall / Update to latest version
-  2) Uninstall
-  3) Cancel
+```bash
+moviebox-tui update
 ```
 
-Enter `2` to completely remove MovieBox-TUI from your system.
+Or re-run the installer (`curl ... | bash` / `irm ... | iex`); when the
+latest version is already installed it offers reinstall / uninstall / exit
+(default: exit). Automation: pass `bash -s -- --yes` (or `.\install.ps1 -Yes`
+in PowerShell) to skip prompts, and `MOVIEBOX_INSTALL_DIR` to choose the
+install directory without flags. `--install-dir <path>` (`--dir` alias) does
+the same in shell.
+
+Homebrew, Scoop, and Cargo installs update through their package manager;
+the app prints that command instead of updating itself.
+
+## Uninstallation
+
+From the binary itself (direct installs):
+
+```bash
+moviebox-tui uninstall            # asks for confirmation, removes Unix PATH entries
+moviebox-tui uninstall --purge    # also delete config, data and cache
+moviebox-tui uninstall --yes      # non-interactive (scripts)
+```
+
+Or re-run your original install command (`curl ... | bash` or `irm ... | iex`)
+and choose Uninstall when prompted. On Windows, use `.\install.ps1 -Uninstall`
+to also remove the User PATH entry (add `-Purge` to remove config/data).
 
 ### Package Managers
 

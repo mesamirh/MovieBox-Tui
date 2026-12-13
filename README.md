@@ -46,7 +46,7 @@ brew install moviebox-tui
 
 Direct install via Terminal (macOS & Linux, no package manager needed):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.sh | bash
+curl -fsSL https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.sh | bash
 ```
 
 ### Windows
@@ -59,15 +59,15 @@ scoop install moviebox-tui
 
 Direct install via PowerShell (no package manager needed):
 ```powershell
-irm https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.ps1 | iex
+irm https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.ps1 | iex
 ```
 
 > **SmartScreen prompt:** If Windows displays *"Windows protected your PC"*, click **More info** → **Run anyway**.
 
 ### Android (Termux)
 ```bash
-pkg update && pkg install -y curl tar termux-tools termux-am
-curl -fsSL https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.sh | bash
+pkg update && pkg install -y curl tar openssl termux-tools termux-am
+curl -fsSL https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.sh | bash
 termux-setup-storage
 ```
 
@@ -112,7 +112,11 @@ gh attestation verify <archive-file> -R mesamirh/MovieBox-Tui
 <details>
 <summary><b>Uninstall</b></summary>
 
-Re-run install command (`curl ... | bash` or `irm ... | iex`) and select `2) Uninstall`.
+```bash
+moviebox-tui uninstall            # direct installs; add --purge to also delete config/data/cache
+```
+
+Or re-run install command (`curl ... | bash` or `irm ... | iex`) and select Uninstall when prompted. Update any time with `moviebox-tui update`.
 
 Or via package manager:
 ```bash

@@ -3,12 +3,17 @@
 ## [Unreleased]
 
 ### Added
+- Add `moviebox-tui update` and `uninstall [--purge] [--yes]` CLI subcommands, `install_env` diagnostics in `--doctor`, and cooperative `Esc` cancellation for in-app updates.
+- Add Linux `armv7` and per-architecture macOS (`arm64`/`x64`) release targets via `dist/targets.toml` and `scripts/dist.py`, plus `tests/installer_test.sh`.
 - Add `--doctor` CLI diagnostics, single-instance file locking, `.part.lock` download locking with RAII cleanup, and 30-day stale partial sweeping.
 - Add offline stale-cache fallback for homepage, search, and details, plus `0700`/`0600` cache permissions and poster cache size/file caps.
 - Add bracketed paste, `Ctrl+Z` suspend (Unix), `Ctrl+O` provider popup, `Ctrl+A`/`E`/`K` editing shortcuts, `Home`/`End`/`PageUp`/`PageDown`/`g`/`G` navigation, `HighContrast` theme, and two-press `d` history delete confirmation.
 - Add `SECURITY.md`, `CODEOWNERS`, `deny.toml`, and offline tests (`addons_local_server`, `fourk_fixtures`, and `properties`).
 
 ### Fixed
+- Pass `mpv`/`IINA` custom headers with `--http-header-fields-append`, remove `--keep-running` from `iina-cli`, format Android intent `--esa headers` with eager proxy routing, and guard `mpv` tracker resume positions against buffering-time zeroing.
+- Restore Kitty keyboard enhancement flags and cursor style across `Ctrl+Z` suspend, allow Windows `AltGr` input, fix `NO_COLOR=1` legibility on light terminals with `Color::Reset`, and check `TERM` before inherited host variables.
+- Fix dotted Windows reserved filenames (`CON.2024`), Windows `ping.exe` delays and quoting in updater/uninstaller helpers, slow-link updater timeouts, and `is_termux_environment()` detection on non-Termux Android.
 - Rewrite foreign, scheme-relative, and absolute-path URLs in DASH manifests without corrupting self-closing XML tags or namespaces, scope auth forwarding to the primary host, preserve `</dash:Period>` when injecting subtitles, and skip caching dynamic MPDs.
 - Format Stremio addon catalog `extra` as `key=value&...`, include `extra` in the addon catalog cache key, and parse `videoSize` as `u64` with non-finite float guards.
 - Fix MovieBox HTTP 403 session refresh and remove double `HostsExhausted` retries; capture `#EXTVLCOPT:` headers in M3U playlists and skip quoted URLs and title commas when parsing attributes.
@@ -25,6 +30,7 @@
 - Verify Ed25519 signatures on `SHA256SUMS` (`SHA256SUMS.sig`) in the self-updater, stage and smoke-test binaries in `install.sh`/`install.ps1`, add per-session bearer tokens to the loopback proxy, require validators on download resume, and salvage valid `config.json` fields on partial schema mismatches.
 
 ### Changed
+- Require OpenSSL 3 Ed25519 verification in `install.sh` and `install.ps1` (with `MOVIEBOX_INSTALL_DIR`, `--yes`, `--quiet`, and tag binding), switch `check_release` to redirect-first checks with streamed SHA-256 and 1 KB/s stall aborts, and collapse translated README install sections to link `docs/installation.md`.
 - Replace `flexi_logger` (and transitive `chrono`) with an in-house rotating `FileLogger`, upgrade `hickory-resolver` to `0.26`, enable `overflow-checks = true` in release builds, and deduplicate four provider adapters with `delegate_provider!`.
 - Pin GitHub Actions to commit SHAs, sign `SHA256SUMS` with Ed25519 in releases and verify signatures/rollback in `install.sh` and `install.ps1`, and trim noisy bot/cron workflows.
 - Collapse repeated `RequestTaskHandles` methods into `task_slot_methods!`.

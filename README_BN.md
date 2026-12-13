@@ -35,100 +35,17 @@
 - DASH প্লেব্যাক (IINA) ও ডাউনলোড: `yt-dlp` এবং `ffmpeg` (MovieBox DASH ডাউনলোডের জন্য প্রয়োজনীয়, এবং macOS-এ IINA-তে DASH প্লেব্যাকের জন্য `yt-dlp` প্রয়োজনীয়)।
 
 ## ইনস্টলেশন
-
-### macOS ও Linux
-
-আপনার সিস্টেমে [Homebrew](https://brew.sh/) থাকলে (macOS):
+macOS / Linux / Termux:
 ```bash
-brew tap mesamirh/moviebox-tui https://github.com/mesamirh/MovieBox-Tui
-brew install moviebox-tui
+curl -fsSL https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.sh | bash
 ```
 
-> **নোট:** প্রথমবার ইনস্টলের সময় Homebrew যদি ট্যাপ ভেরিফিকেশন চায়, তবে `brew trust mesamirh/moviebox-tui` রান করুন।
-
-সরাসরি টার্মিনাল দিয়ে ইনস্টল (macOS ও Linux, কোনো প্যাকেজ ম্যানেজার লাগবে না):
-```bash
-curl -fsSL https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.sh | bash
-```
-
-### Windows
-
-আপনার সিস্টেমে [Scoop](https://scoop.sh/) থাকলে (সুপারিশকৃত):
+Windows (PowerShell):
 ```powershell
-scoop bucket add moviebox https://github.com/mesamirh/MovieBox-Tui
-scoop install moviebox-tui
+irm https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.ps1 | iex
 ```
 
-PowerShell স্ক্রিপ্ট দিয়ে সরাসরি ইনস্টল (কোনো প্যাকেজ ম্যানেজার লাগবে না):
-```powershell
-irm https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.ps1 | iex
-```
-
-> **SmartScreen প্রম্পট:** Windows যদি *"Windows protected your PC"* দেখায়, তবে **More info** → **Run anyway** এ ক্লিক করুন।
-
-### Android (Termux)
-
-Termux ওপেন করে রান করুন:
-```bash
-pkg update && pkg install -y curl tar termux-tools termux-am
-curl -fsSL https://raw.githubusercontent.com/mesamirh/MovieBox-Tui/main/install.sh | bash
-termux-setup-storage
-```
-> [!IMPORTANT]
-> অ্যান্ড্রয়েডে ভিডিও প্লেব্যাক আপনার ইনস্টল করা এক্সটার্নাল প্লেয়ারের (যেমন VLC, Just Player, বা MX Player) মাধ্যমে চালু হয়।
-
-<details>
-<summary><b>Cargo ও সোর্স কোড থেকে বিল্ড</b></summary>
-
-crates.io থেকে ইনস্টল:
-```bash
-cargo install moviebox-tui --locked
-```
-
-সোর্স কোড থেকে কম্পাইল:
-```bash
-git clone https://github.com/mesamirh/MovieBox-Tui.git
-cd MovieBox-Tui
-cargo build --release --locked
-```
-
-</details>
-
-<details>
-<summary><b>রিলিজের সত্যতা যাচাই (Verification)</b></summary>
-
-```bash
-# 1. Checksum (catches corruption)
-sha256sum -c SHA256SUMS --ignore-missing
-
-# 2. Release signature over SHA256SUMS (Ed25519, release signing key)
-cat > pubkey.pem <<'EOF'
------BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAlkMco1qVCU7q0MvdwoyourWFww2SSh2pFo6+IktBtfw=
------END PUBLIC KEY-----
-EOF
-openssl enc -base64 -d -A -in SHA256SUMS.sig -out sig.raw
-openssl pkeyutl -verify -rawin -pubin -inkey pubkey.pem -in SHA256SUMS -sigfile sig.raw
-
-# 3. Build attestation
-gh attestation verify <archive-file> -R mesamirh/MovieBox-Tui
-```
-
-</details>
-
-<details>
-<summary><b>আনইনস্টল (Uninstall)</b></summary>
-
-ইনস্টল কমান্ডটি (`curl ... | bash` অথবা `irm ... | iex`) পুনরায় রান করে `2) Uninstall` নির্বাচন করুন।
-
-অথবা প্যাকেজ ম্যানেজারের মাধ্যমে:
-```bash
-brew uninstall moviebox-tui     # Homebrew
-scoop uninstall moviebox-tui    # Scoop
-cargo uninstall moviebox-tui    # Cargo
-```
-
-</details>
+Homebrew, Scoop, Cargo, যাচাইকরণ ও আনইনস্টলসহ সব বিবরণ: [docs/installation.md](docs/installation.md) দেখুন।
 
 ## কুইক স্টার্ট
 

@@ -40,7 +40,7 @@ vlc --width=W --height=H --no-one-instance --network-caching=3000 --file-caching
 
 ### IINA (macOS)
 ```bash
-iina-cli --keep-running --no-stdin --mpv-autofit=WxH [OPTIONS] <url>
+iina-cli --no-stdin --mpv-autofit=WxH [OPTIONS] <url>
 ```
 - Forwards `--mpv-*` arguments (including `--mpv-sub-files=<path>`) to the internal mpv core.
 - Passes `--mpv-ytdl=yes` for DASH `.mpd` streams (`yt-dlp` must be in `PATH` because IINA's bundled FFmpeg cannot parse DASH XML manifests).

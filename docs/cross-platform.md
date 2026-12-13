@@ -34,7 +34,7 @@ MovieBox-TUI adapts to your terminal emulator:
 
 ## Platform notes
 
-- **No 32-bit ARM (armv7) builds.** Prebuilt releases ship for x86_64 and aarch64 only (Linux musl, macOS universal, Windows x86_64/ARM64, and Android arm64). On armv7, use Termux on an arm64 device or build from source.
+- **Prebuilt targets.** Releases ship for Linux (`x86_64`, `aarch64`, `armv7` musl), macOS (`arm64`, `x86_64`, and Universal), Windows (`x64`, `arm64`), and Android (`arm64`). Other architectures and BSDs build from source.
 - **Windows long paths.** Deeply nested download or cache paths can hit the 260-character limit. Either keep your download folder shallow or enable long paths via Group Policy ("Enable Win32 long paths") or the `LongPathsEnabled` registry value under `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`.
 - **Custom player paths on Windows.** Include the `.exe` extension (`mpv.exe`, not `mpv`). Auto-detection checks WinGet, Scoop, Program Files, and the Windows registry for `mpv.exe` and `vlc.exe` instead of relying on `PATHEXT`.
 - **SmartScreen and antivirus warnings.** Release binaries are not signed with an OV/EV code-signing certificate, so SmartScreen or Windows Defender may flag a new download. Check the file's SHA-256 against `SHA256SUMS` (whose signature the installer verifies) before restoring it, and do not disable antivirus globally.
