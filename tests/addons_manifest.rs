@@ -290,6 +290,8 @@ fn test_installed_addon_cinemeta_protection() {
         provides_stream: true,
         types: vec!["movie".to_string(), "series".to_string()],
         catalogs: Vec::new(),
+        stream_types: Vec::new(),
+        stream_id_prefixes: Vec::new(),
     };
     assert!(!community_addon.is_core());
     let mut spoofed = community_addon.clone();
@@ -429,4 +431,24 @@ async fn test_addon_enable_disable_and_removal_lifecycle() {
     app.handle_action(moviebox_tui::tui::action::Action::AddonRemove(idx))
         .await;
     assert_eq!(app.state().installed_addons.len(), initial_count);
+}
+
+#[test]
+fn minimal_meta_json_deserializes_with_defaults() {
+    let item: moviebox_tui::providers::addons::models::MetaItem =
+        serde_json::from_str(r#"{"id":"tt9999999"}"#).expect("minimal MetaItem parses");
+    assert_eq!(item.id, "tt9999999");
+    assert!(item.genres.is_empty());
+    assert_eq!(item.year, None);
+
+    let detail: MetaDetail = serde_json::from_str(r#"{"id":"tt9999999","title":"Only Title"}"#)
+        .expect("minimal MetaDetail parses");
+    assert_eq!(detail.title.as_deref(), Some("Only Title"));
+
+    let video: moviebox_tui::providers::addons::models::MetaVideo =
+        serde_json::from_str(r#"{"id":"v1","season":"2","episode":3,"number":"04"}"#)
+            .expect("MetaVideo with string numbers parses");
+    assert_eq!(video.season, Some(2));
+    assert_eq!(video.episode, Some(3));
+    assert_eq!(video.number, Some(4));
 }

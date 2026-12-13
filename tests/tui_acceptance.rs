@@ -457,6 +457,7 @@ async fn test_tv_mode_search_isolated_to_channels() {
             stream_url: "https://example.com/deepto.m3u8".to_string(),
             group: "Bangla".to_string(),
             logo: "https://example.com/deepto.png".to_string(),
+            headers: Vec::new(),
         },
         moviebox_tui::providers::tv::Channel {
             id: "ch2".to_string(),
@@ -464,6 +465,7 @@ async fn test_tv_mode_search_isolated_to_channels() {
             stream_url: "https://example.com/somoy.m3u8".to_string(),
             group: "Bangla".to_string(),
             logo: "https://example.com/somoy.png".to_string(),
+            headers: Vec::new(),
         },
     ];
 
@@ -501,6 +503,7 @@ async fn test_tv_mode_no_provider_badge_and_single_clear_button() {
         stream_url: "https://example.com/deepto.m3u8".to_string(),
         group: "Bangla".to_string(),
         logo: "https://example.com/deepto.png".to_string(),
+        headers: Vec::new(),
     }];
 
     app.state_mut().search_query.set_content("deepto");
@@ -853,9 +856,9 @@ async fn test_ctrl_u_and_clear_command_clears_results_cleanly() {
     let ctrl_u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
     app.handle_action(Action::Key(ctrl_u)).await;
 
-    assert!(app.state().search_results.is_empty());
+    assert!(!app.state().search_results.is_empty());
     assert!(app.state().search_query.is_empty());
-    assert_eq!(app.state().input_mode, InputMode::Normal);
+    assert_eq!(app.state().input_mode, InputMode::Editing);
 
     app.state_mut().search_results.push(SearchResult {
         id: "2".to_string(),

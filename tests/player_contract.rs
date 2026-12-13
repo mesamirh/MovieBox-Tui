@@ -1,4 +1,4 @@
-use moviebox_tui::tui::player::{PlayerKind, command, supports_headers};
+use moviebox_tui::player::{PlayerKind, command, supports_headers};
 use std::process::Command;
 
 fn get_cmd_args(cmd: &Command) -> Vec<String> {
@@ -178,7 +178,7 @@ fn test_iina_command_applies_max_height_filter() {
 
 #[test]
 fn test_mpv_contract_uses_sub_file_and_sanitizes_script_opts() {
-    let script_opts = moviebox_tui::tui::player::format_mpv_script_opts(
+    let script_opts = moviebox_tui::player::format_mpv_script_opts(
         "addons,malicious",
         "subj,evil=1",
         2,
