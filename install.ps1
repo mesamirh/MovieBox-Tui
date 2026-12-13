@@ -405,7 +405,7 @@ try {
     foreach ($Candidate in $OpensslCandidates) {
         if ($Candidate -and (Test-Path $Candidate)) {
             $Ver = & $Candidate version 2>$null
-            if ($Ver -match '^OpenSSL [13]\.') {
+            if ($Ver -match '^OpenSSL ') {
                 $Openssl = $Candidate
                 break
             }
