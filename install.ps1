@@ -316,7 +316,7 @@ if (-not $TargetVersion) {
     return
 }
 
-Write-Success "[1/4] $PlatformName - $TargetVersion"
+Write-Success "[1/4] $PlatformName ($TargetVersion)"
 
 $EffectiveInstallDir = if ($InstallDir) { $InstallDir } else { $DefaultInstallDir }
 $ExePath = Join-Path $EffectiveInstallDir $BinName
