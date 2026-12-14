@@ -223,11 +223,7 @@ fn render_search_state(
     );
 
     let ctrl_p = crate::tui::text::CTRL_P_STR;
-    let bullet = if state.basic_terminal {
-        " - "
-    } else {
-        "  •  "
-    };
+    let bullet = "   ";
 
     let modal_active = state.has_active_modal();
     let mut lines: Vec<Line> = Vec::new();
@@ -492,22 +488,24 @@ pub(crate) fn no_results_button_hitboxes(
     next_provider_label: &str,
     ctrl_p: &str,
     is_tv_mode: bool,
+    tv_empty_playlist: bool,
 ) -> (Rect, Rect) {
     let is_compact_btn = area.width < 56;
     if is_tv_mode {
         let btn_w = if is_compact_btn { 13 } else { 20 };
         let start_x = area.x + area.width.saturating_sub(btn_w) / 2;
-        let card_y = area.y + area.height.saturating_sub(3) / 3;
+        let card_height: u16 = if tv_empty_playlist { 4 } else { 3 };
+        let card_y = area.y + area.height.saturating_sub(card_height) / 3;
         let btn = Rect {
             x: start_x,
-            y: card_y + 2,
+            y: card_y + card_height - 1,
             width: btn_w,
             height: 1,
         };
         (Rect::default(), btn)
     } else {
         let (btn1_w, btn2_w, sep_w) = if is_compact_btn {
-            (18 + ctrl_p.len() as u16, 13, 2)
+            (19 + ctrl_p.len() as u16, 13, 2)
         } else {
             (
                 (14 + next_provider_label.len() + ctrl_p.len()) as u16,
@@ -703,9 +701,9 @@ pub(crate) fn render_landing_deck(frame: &mut Frame, area: Rect, state: &AppStat
                 };
 
                 let right_tag = if !episode_tag.is_empty() {
-                    format!("{episode_tag} · {progress_str}")
+                    format!("{episode_tag}  {progress_str}")
                 } else if !item.release_year.is_empty() {
-                    format!("{} · {progress_str}", item.release_year)
+                    format!("{}  {progress_str}", item.release_year)
                 } else {
                     progress_str
                 };
@@ -798,12 +796,11 @@ pub(crate) fn render_landing_deck(frame: &mut Frame, area: Rect, state: &AppStat
     frame.render_stateful_widget(list, list_area, &mut list_state);
     let curr_y = list_area.bottom();
     if overflow > 0 && curr_y < inner_area.bottom() {
-        let sep = if state.basic_terminal { "-" } else { "·" };
         let cmd = match tab {
             crate::tui::state::HomeDeckTab::ContinueWatching => "/history",
             crate::tui::state::HomeDeckTab::Favorites => "/favorites",
         };
-        let pill_text = format!("+{overflow} more {sep} {cmd}");
+        let pill_text = format!("+{overflow} more  {cmd}");
         let pill_style = if modal_active {
             theme.muted
         } else if state.basic_terminal {
@@ -1031,8 +1028,7 @@ fn render_search_bar(
             let text = if is_ultra_compact {
                 format!("[{label}]")
             } else {
-                let sep = if state.basic_terminal { "-" } else { "·" };
-                format!("[{label} {sep} {ctrl_p}]")
+                format!("[{label} | {ctrl_p}]")
             };
             let style = theme.muted;
             (text, style)
@@ -1052,8 +1048,7 @@ fn render_search_bar(
                 if is_ultra_compact {
                     format!("[{label}]")
                 } else {
-                    let sep = if state.basic_terminal { "-" } else { "·" };
-                    format!("[{label} {sep} {ctrl_p}]")
+                    format!("[{label} | {ctrl_p}]")
                 }
             };
             (text, theme.muted)
@@ -1066,7 +1061,7 @@ fn render_search_bar(
                 ("[Enter] Search".to_string(), theme.accent)
             } else {
                 (
-                    format!("[{} · Enter] Search", state.active_provider.label()),
+                    format!("[{} | Enter] Search", state.active_provider.label()),
                     theme.accent,
                 )
             }
@@ -1085,8 +1080,7 @@ fn render_search_bar(
             let text = if is_ultra_compact {
                 format!("[{label}]")
             } else {
-                let sep = if state.basic_terminal { "-" } else { "·" };
-                format!("[{label} {sep} {ctrl_p}]")
+                format!("[{label} | {ctrl_p}]")
             };
             let style = if state.basic_terminal {
                 theme.sapphire
@@ -1215,12 +1209,12 @@ fn render_search_bar(
             if total_pages > 1 {
                 if area.width < 58 {
                     Some(format!(
-                        "{}/{} • p{}/{}",
+                        "{}/{}  p{}/{}",
                         selected_num, total, page, total_pages
                     ))
                 } else {
                     Some(format!(
-                        "Item {} of {} • Page {}/{} • {}",
+                        "Item {} of {}  |  Page {}/{}  |  {}",
                         selected_num,
                         total,
                         page,
@@ -1234,7 +1228,7 @@ fn render_search_bar(
                 Some(format!("{}/{}", selected_num, total))
             } else {
                 Some(format!(
-                    "Item {} of {} • {}",
+                    "Item {} of {}  |  {}",
                     selected_num,
                     total,
                     state.active_provider.label()
@@ -1382,13 +1376,7 @@ fn home_bottom_bar_spans(
         theme.text_dim
     };
 
-    let sep = if state.basic_terminal {
-        " - "
-    } else if compact_tabs {
-        " · "
-    } else {
-        "  ·  "
-    };
+    let sep = if compact_tabs { "   " } else { "     " };
 
     if state.streaming_enabled && current_mode != crate::tui::state::AppMode::Streaming {
         bar_spans.push(Span::styled("[", bracket_style));
@@ -2937,7 +2925,7 @@ mod tests {
         assert!(rendered.contains("Favorite Movie 1"));
         assert!(!rendered.contains("▌"));
         assert!(rendered.contains("2024 Movie"));
-        assert!(rendered.contains("+5 more · /favorites"));
+        assert!(rendered.contains("+5 more  /favorites"));
     }
     #[test]
     fn test_favorites_landing_rendering_basic_terminal() {
@@ -2985,7 +2973,7 @@ mod tests {
         assert!(rendered.contains("Favorite Movie 0"));
         assert!(rendered.contains("Favorite Movie 1"));
         assert!(rendered.contains("2024 Movie"));
-        assert!(rendered.contains("+5 more - /favorites"));
+        assert!(rendered.contains("+5 more  /favorites"));
     }
     #[test]
     fn test_landing_deck_continue_watching_rendering() {
@@ -3181,7 +3169,7 @@ mod tests {
         assert!(rendered.contains("Favorites"));
         assert!(rendered.contains("Interstellar"));
         assert!(rendered.contains("2014 Movie") || rendered.contains("2014 Series"));
-        assert!(rendered.contains("more · /favorites"));
+        assert!(rendered.contains("more  /favorites"));
     }
 
     #[test]
@@ -3213,7 +3201,7 @@ mod tests {
         }
 
         assert!(
-            rendered.contains("[MovieBox · Enter]"),
+            rendered.contains("[MovieBox | Enter]"),
             "editing pill must keep the provider visible"
         );
     }

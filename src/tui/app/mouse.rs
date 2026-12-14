@@ -34,7 +34,16 @@ impl App {
             return true;
         }
 
-        if !self.state.notifications.is_empty() {
+        let main_area = if self.state.download_progress.is_some() {
+            crate::tui::app::App::split_main_and_download(area)[0]
+        } else {
+            area
+        };
+
+        if !self.state.notifications.is_empty()
+            && !self.state.show_help
+            && !self.state.show_overview_modal
+        {
             let rects = crate::tui::overlay::notification_rects(
                 area,
                 &self.state.notifications,
@@ -81,10 +90,10 @@ impl App {
                     area,
                     self.state.settings_category,
                     &items,
-                    10,
+                    34,
                 )
             } else {
-                crate::tui::overlay::picker_layout(area, &items, confirm_label, 10)
+                crate::tui::overlay::picker_padded_layout(area, &items, confirm_label, 34)
             };
             match click_in_picker(
                 layout,
@@ -117,7 +126,7 @@ impl App {
                 area,
                 self.state.settings_category,
                 &items,
-                20,
+                34,
             );
             match click_in_picker(
                 layout,
@@ -167,10 +176,10 @@ impl App {
                     area,
                     self.state.settings_category,
                     &items,
-                    16,
+                    33,
                 )
             } else {
-                crate::tui::overlay::picker_layout(area, &items, "Apply", 16)
+                crate::tui::overlay::picker_layout(area, &items, "Apply", 33)
             };
             match click_in_picker(
                 layout,
@@ -274,14 +283,14 @@ impl App {
                     format!("  {badge_str}{label}  ")
                 })
                 .collect();
-            let layout = crate::tui::overlay::browse_picker_layout(area, &browse_items, 36);
+            let layout = crate::tui::overlay::browse_picker_layout(main_area, &browse_items, 36);
             match click_in_picker(
                 layout,
                 col,
                 row,
                 &self.state.browse_list_state,
                 browse_items.len(),
-                area,
+                main_area,
             ) {
                 Some(Some(clicked_idx)) => {
                     self.state.browse_list_state.select(Some(clicked_idx));
@@ -380,7 +389,7 @@ impl App {
                 "Use"
             };
             match click_in_picker(
-                crate::tui::overlay::picker_layout(area, &items, confirm_label, 20),
+                crate::tui::overlay::picker_padded_layout(area, &items, confirm_label, 36),
                 col,
                 row,
                 &self.state.subtitle_list_state,
@@ -438,7 +447,7 @@ impl App {
                 .max()
                 .unwrap_or(28);
             let popup = crate::tui::overlay::tv_config_layout(
-                area,
+                main_area,
                 longest_source_width,
                 total_rows,
                 self.state.tv_input_active,
@@ -469,7 +478,7 @@ impl App {
         if self.state.addon_manager_popup {
             let addons_count = self.state.installed_addons.len();
             let popup = crate::tui::overlay::addon_manager_layout(
-                area,
+                main_area,
                 addons_count,
                 self.state.max_addon_name_width(),
                 self.state.addon_input_active,
@@ -502,7 +511,10 @@ impl App {
         }
 
         let is_landing = self.state.search_results.is_empty()
-            && (self.state.search_query.trim().is_empty()
+            && ((self.state.search_query.trim().is_empty()
+                && self.state.active_browse_preset.is_none()
+                && self.state.active_addon_catalog.is_none()
+                && self.state.search_error.is_none())
                 || self.state.input_mode == InputMode::Editing);
 
         let landing_layout = if is_landing {
@@ -712,12 +724,12 @@ impl App {
                     }
                     return None;
                 }
-            } else if !self.state.is_tv_mode && area.height >= 26 {
+            } else if !self.state.is_tv_mode && area.height >= 20 {
                 let suggestions_open = self.state.input_mode == InputMode::Editing
                     && !self.state.search_suggestions.is_empty();
                 if !suggestions_open {
                     let discover_y = rows.rects[rows.favorites].y;
-                    let discover_height = 6;
+                    let discover_height = 6.min(rows.rects[rows.favorites].height);
                     let discover_card_area = Rect {
                         x: card_x,
                         y: discover_y,
@@ -833,6 +845,7 @@ impl App {
                     next_label,
                     ctrl_p,
                     self.state.is_tv_mode,
+                    self.state.is_tv_mode && self.state.tv_channels.is_empty(),
                 );
                 let pos = ratatui::layout::Position::new(col, row);
                 if !self.state.is_tv_mode && btn1.contains(pos) {
@@ -850,9 +863,16 @@ impl App {
             if col < results_chunk.x || col >= results_chunk.right() {
                 return None;
             }
-            let metrics = self
+            let initial_metrics = self
                 .state
-                .result_metrics(results_chunk.height.saturating_sub(1), results_chunk.width);
+                .result_metrics(results_chunk.height, results_chunk.width);
+            let has_scrollbar = self.state.search_results.len() > initial_metrics.visible_items;
+            let metrics = if has_scrollbar {
+                self.state
+                    .result_metrics(results_chunk.height, results_chunk.width.saturating_sub(1))
+            } else {
+                initial_metrics
+            };
             let row_height = metrics.row_height;
             let clicked_relative_row = row.saturating_sub(results_chunk.y);
             let visual_row = (clicked_relative_row / row_height) as usize;
@@ -884,6 +904,7 @@ impl App {
     fn handle_home_bottom_bar_click(&mut self, col: u16, width: u16) {
         let compact = width < 76;
         let ultra_compact = width < 58;
+        let show_labels = width >= 44;
         let ctrl_s = if ultra_compact || compact {
             "S"
         } else {
@@ -904,11 +925,11 @@ impl App {
         let mut buttons: Vec<(BottomBtn, u16)> = Vec::new();
 
         if self.state.streaming_enabled && current_mode != crate::tui::state::AppMode::Streaming {
-            let len = (3 + ctrl_s.len() + if compact { 0 } else { 7 }) as u16;
+            let len = (3 + ctrl_s.len() + if show_labels { 7 } else { 0 }) as u16;
             buttons.push((BottomBtn::Stream, len));
         }
         if self.state.tv_enabled && current_mode != crate::tui::state::AppMode::Tv {
-            let len = (3 + ctrl_t.len() + if compact { 0 } else { 3 }) as u16;
+            let len = (3 + ctrl_t.len() + if show_labels { 3 } else { 0 }) as u16;
             buttons.push((BottomBtn::Tv, len));
         }
 
@@ -926,12 +947,14 @@ impl App {
         } else {
             0
         };
-        let help_w = if compact { 3 } else { 8 };
-        let quit_w = if compact { 3 } else { 8 };
-        let util_sep = if compact {
-            u16::from(!ultra_compact)
-        } else {
+        let help_w = 3 + if show_labels { 5 } else { 0 };
+        let quit_w = 3 + if show_labels { 5 } else { 0 };
+        let util_sep = if show_labels {
             2
+        } else if !ultra_compact {
+            1
+        } else {
+            0
         };
 
         let total_w = modes_total_w + util_gap + help_w + util_sep + quit_w;
@@ -1014,7 +1037,7 @@ impl App {
             }
         }
 
-        if workflow_area.height > 0 && row == workflow_area.y {
+        if workflow_area.height > 0 && row == workflow_area.y && area.width >= 60 {
             let details = self.state.selected_details.as_ref()?;
             let (_, ranges) = crate::tui::screens::details::workflow_step_ranges(
                 area.width,
@@ -1061,8 +1084,16 @@ impl App {
             max_visible_items.min((bottom_area.height / 3).clamp(4, 10) as usize) as u16 + 2
         };
 
+        let streams_height_cap = if self.state.has_streams_settled && streams_count > 0 {
+            let capped =
+                (streams_count as u16 + 3).min(bottom_area.height.saturating_sub(selector_height));
+            Constraint::Length(capped)
+        } else {
+            Constraint::Min(3)
+        };
+
         let lower_chunks =
-            Layout::vertical([Constraint::Length(selector_height), Constraint::Min(3)])
+            Layout::vertical([Constraint::Length(selector_height), streams_height_cap])
                 .split(bottom_area);
 
         let selector_area = lower_chunks[0];
@@ -1133,12 +1164,8 @@ impl App {
             self.state.details_pane = DetailsPane::Streams;
             let streams_count = self.state.selected_resources.len();
 
-            if streams_count > 0 {
-                let list_start_y = if streams_area.height >= 4 {
-                    streams_area.y.saturating_add(2)
-                } else {
-                    streams_area.y.saturating_add(1)
-                };
+            if streams_count > 0 && streams_area.height >= 4 {
+                let list_start_y = streams_area.y.saturating_add(2);
                 let list_end_y = streams_area.bottom().saturating_sub(1);
                 if row >= list_start_y && row < list_end_y {
                     let relative_row = (row - list_start_y) as usize;
@@ -1181,25 +1208,37 @@ impl App {
         let is_favorited = self.state.is_selected_details_favorited();
         let fav_label_len = if is_favorited { 10 } else { 8 };
 
+        let streams_empty = is_streams
+            && self.state.selected_resources.is_empty()
+            && (self.state.has_streams_settled || self.state.stream_error.is_some());
+
         enum FooterAction {
             PlaySelect,
+            Retry,
             Download,
             StreamsTab,
             Favorite,
             Info,
         }
 
-        let (enter_len, d_label_len) = if is_streams {
-            (4, Some(if compact { 4 } else { 8 }))
+        let (enter_key_len, enter_label_len, d_label_len) = if streams_empty {
+            (3, 5, None)
+        } else if is_streams {
+            (7, 4, Some(if compact { 4 } else { 8 }))
         } else if is_seasons {
-            (6, Some(if compact { 8 } else { 15 }))
+            (7, 6, Some(if compact { 8 } else { 15 }))
         } else if is_episodes {
-            (6, Some(if compact { 8 } else { 16 }))
+            (7, 6, Some(if compact { 8 } else { 16 }))
         } else {
-            (6, None)
+            (7, 6, None)
         };
 
-        let mut primary = vec![(FooterAction::PlaySelect, 7 + 1 + enter_len)];
+        let primary_action = if streams_empty {
+            FooterAction::Retry
+        } else {
+            FooterAction::PlaySelect
+        };
+        let mut primary = vec![(primary_action, enter_key_len + 1 + enter_label_len)];
         if let Some(d_len) = d_label_len {
             primary.push((FooterAction::Download, 3 + 1 + d_len));
         }
@@ -1207,6 +1246,8 @@ impl App {
         let mut secondary = Vec::new();
         if !is_streams {
             secondary.push((FooterAction::StreamsTab, 5 + 1 + 7));
+        } else if streams_empty {
+            secondary.push((FooterAction::StreamsTab, 5 + 1 + 11));
         }
         secondary.push((FooterAction::Favorite, 3 + 1 + fav_label_len));
         secondary.push((FooterAction::Info, 3 + 1 + 4));
@@ -1246,6 +1287,9 @@ impl App {
                             self.action_sender.send(Action::SelectLanguage(idx)).ok();
                         }
                     },
+                    FooterAction::Retry => {
+                        self.action_sender.send(Action::Refresh).ok();
+                    }
                     FooterAction::Download => {
                         if is_seasons {
                             self.action_sender.send(Action::DownloadSeason).ok();
@@ -1416,6 +1460,7 @@ mod tests {
             next_label,
             ctrl_p,
             app.state.is_tv_mode,
+            false,
         );
 
         app.handle_home_mouse(btn2.x + 1, btn2.y, area);

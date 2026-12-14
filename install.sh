@@ -466,7 +466,7 @@ if [ -z "$TARGET_VERSION" ]; then
     exit 1
 fi
 
-log_success "[1/4] $PLATFORM_NAME • $TARGET_VERSION"
+log_success "[1/4] $PLATFORM_NAME ($TARGET_VERSION)"
 
 if [ -n "$CUSTOM_DIR" ]; then
     INSTALL_DIR="$CUSTOM_DIR"
