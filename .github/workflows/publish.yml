@@ -1,14 +1,12 @@
 name: Publish to Crates.io
 
 on:
-  workflow_run:
-    workflows: ["Release"]
-    types:
-      - completed
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (e.g. v0.1.13)"
+        description: "Release tag to publish (e.g. v0.1.31)"
         required: true
 
 permissions:
@@ -22,7 +20,7 @@ concurrency:
 jobs:
   publish:
     name: Publish
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (!github.event.release.draft && !github.event.release.prerelease) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -31,6 +29,7 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if ! echo "$INPUT_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$'; then
@@ -39,7 +38,7 @@ jobs:
             fi
             REF="$INPUT_TAG"
           else
-            REF="${{ github.event.workflow_run.head_sha }}"
+            REF="$RELEASE_TAG"
           fi
           echo "target_ref=$REF" >> $GITHUB_OUTPUT
 
@@ -51,17 +50,12 @@ jobs:
       - uses: ./.github/actions/get-version
         id: ver
 
-      - name: Skip when no release was published or version already exists
+      - name: Skip when version already exists
         id: release_gate
-        if: ${{ github.event_name == 'workflow_run' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: ${{ github.event_name == 'release' }}
         run: |
           VERSION="${{ steps.ver.outputs.version }}"
-          if ! gh release view "v$VERSION" --repo "${{ github.repository }}" --json id > /dev/null 2>&1; then
-            echo "Release run finished without publishing v$VERSION (no new GitHub release). Nothing to do."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          elif curl -s -f -o /dev/null -H "User-Agent: github-actions" "https://crates.io/api/v1/crates/moviebox-tui/$VERSION"; then
+          if curl -s -f -o /dev/null -H "User-Agent: github-actions" "https://crates.io/api/v1/crates/moviebox-tui/$VERSION"; then
             echo "Crate moviebox-tui@$VERSION is already published on crates.io. Nothing to do."
             echo "publish=false" >> "$GITHUB_OUTPUT"
           else
