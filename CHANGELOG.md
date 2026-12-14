@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.31] - 2026-12-14
 
 ### Added
 - Add `moviebox-tui update` and `uninstall [--purge] [--yes]` CLI subcommands, `install_env` diagnostics in `--doctor`, single-instance file locking, and `Esc` cancellation for in-app updates.
@@ -18,7 +18,7 @@
 - Fix Windows reserved filenames (`CON.2024`), Windows updater quoting and staged swap, and Termux vs non-Termux Android detection.
 
 ### Changed
-- Require OpenSSL 3+ Ed25519 signature verification in `install.sh` and `install.ps1` (with `MOVIEBOX_INSTALL_DIR`, `--yes`, `--quiet`, and tag binding), and switch release checks to redirect-first with streamed SHA-256.
+- Require OpenSSL 3+ Ed25519 signature verification in `install.sh` and `install.ps1` (with auto-install prompts when missing, quiet progress/helper output, `MOVIEBOX_INSTALL_DIR`, `--yes`, `--quiet`, and tag binding), and switch release checks to redirect-first with streamed SHA-256.
 - Replace `flexi_logger` with an in-house rotating `FileLogger`, upgrade `hickory-resolver` to `0.26`, enable `overflow-checks = true` in release builds, and pin GitHub Actions to commit SHAs.
 - Reorganize `README.md`, translated READMEs, and `docs/` (merged `docs/logging.md` into `docs/debugging.md`, removed stale/duplicate sections).
 
