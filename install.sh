@@ -604,6 +604,35 @@ verify_signature() {
     local openssl_bin
     openssl_bin=$(resolve_openssl_rawin || true)
     if [ -z "$openssl_bin" ]; then
+        local install_cmd=""
+        if [ "$OS" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
+            install_cmd="HOMEBREW_NO_ENV_HINTS=1 brew install -q openssl@3"
+        elif [ "$IS_TERMUX" -eq 1 ] && command -v pkg >/dev/null 2>&1; then
+            install_cmd="pkg install -y openssl"
+        elif command -v apt-get >/dev/null 2>&1; then
+            install_cmd="sudo apt-get update -qq && sudo apt-get install -y -qq openssl"
+        fi
+        if [ -n "$install_cmd" ] && { [ "$YES" -eq 1 ] || { [ "$QUIET" -eq 0 ] && [ -e /dev/tty ]; }; }; then
+            local do_install=0
+            if [ "$YES" -eq 1 ]; then
+                do_install=1
+            else
+                printf "\n  %bℹ%b OpenSSL 3+ is required to verify the release signature.\n" "$C_SAPPHIRE" "$C_RESET" >&2
+                printf "  Install via '%s'? [Y/n]: " "$install_cmd" >&2
+                local ans=""
+                read -t 30 -r ans </dev/tty 2>/dev/null || ans="n"
+                case "$ans" in
+                    ""|y|Y|yes|YES) do_install=1 ;;
+                esac
+            fi
+            if [ "$do_install" -eq 1 ]; then
+                log_step "Installing OpenSSL..."
+                sh -c "$install_cmd" >/dev/null 2>&1 || true
+                openssl_bin=$(resolve_openssl_rawin || true)
+            fi
+        fi
+    fi
+    if [ -z "$openssl_bin" ]; then
         log_error "openssl (OpenSSL 3) is required to verify the release signature; refusing to install unverified."
         printf "  %bℹ%b Install openssl and re-run, e.g.:\n" "$C_SAPPHIRE" "$C_RESET" >&2
         if [ "$OS" = "Darwin" ]; then

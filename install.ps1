@@ -61,13 +61,13 @@ Running a downloaded copy of this file needs:
 }
 
 function Invoke-WithRetry {
-    param([string]$Uri, [string]$OutFile)
+    param([string]$Uri, [string]$OutFile, [switch]$Silent)
     $CurlExe = Get-Command "curl.exe" -ErrorAction SilentlyContinue
     $Attempt = 1
     while ($true) {
         try {
             if ($CurlExe) {
-                if ($Quiet) {
+                if ($Quiet -or $Silent) {
                     & curl.exe -fsSL --retry 3 --connect-timeout 10 --speed-limit 1024 --speed-time 20 -o $OutFile $Uri
                 } else {
                     & curl.exe -fSL --progress-bar --retry 3 --connect-timeout 10 --speed-limit 1024 --speed-time 20 -o $OutFile $Uri
@@ -379,9 +379,9 @@ $BackupVerified = $false
 try {
     Write-Step "[2/4] Downloading $ArchiveName..."
     Invoke-WithRetry -Uri $Url -OutFile $ZipFile
-    Invoke-WithRetry -Uri "$BaseUrl/SHA256SUMS" -OutFile $ChecksumFile
+    Invoke-WithRetry -Uri "$BaseUrl/SHA256SUMS" -OutFile $ChecksumFile -Silent
     $ChecksumSigFile = Join-Path $TempDir "SHA256SUMS.sig"
-    Invoke-WithRetry -Uri "$BaseUrl/SHA256SUMS.sig" -OutFile $ChecksumSigFile
+    Invoke-WithRetry -Uri "$BaseUrl/SHA256SUMS.sig" -OutFile $ChecksumSigFile -Silent
     try { Unblock-File -Path $ZipFile -ErrorAction SilentlyContinue } catch {}
     Write-Success "[2/4] Downloaded $ArchiveName"
 
@@ -401,20 +401,53 @@ try {
         }
     }
 
-    $OpensslCandidates = @()
-    $OpensslCmd = Get-Command openssl -ErrorAction SilentlyContinue
-    if ($OpensslCmd) { $OpensslCandidates += $OpensslCmd.Source }
-    $OpensslCandidates += @(
-        (Join-Path $env:ProgramFiles "Git\usr\bin\openssl.exe"),
-        (Join-Path $env:ProgramFiles "OpenSSL-Win64\bin\openssl.exe")
-    )
-    $Openssl = $null
-    foreach ($Candidate in $OpensslCandidates) {
-        if ($Candidate -and (Test-Path $Candidate)) {
-            $Ver = & $Candidate version 2>$null
-            if ($Ver -match '^OpenSSL ') {
-                $Openssl = $Candidate
-                break
+    function Find-UsableOpenSsl {
+        $Candidates = @()
+        $Cmd = Get-Command openssl -ErrorAction SilentlyContinue
+        if ($Cmd) { $Candidates += $Cmd.Source }
+        foreach ($Root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+            if (-not $Root) { continue }
+            $Candidates += @(
+                (Join-Path $Root "Git\usr\bin\openssl.exe"),
+                (Join-Path $Root "OpenSSL-Win64\bin\openssl.exe"),
+                (Join-Path $Root "OpenSSL-Win64-ARM\bin\openssl.exe"),
+                (Join-Path $Root "OpenSSL\bin\openssl.exe"),
+                (Join-Path $Root "Programs\OpenSSL-Win64\bin\openssl.exe"),
+                (Join-Path $Root "Programs\OpenSSL-Win64-ARM\bin\openssl.exe")
+            )
+        }
+        foreach ($Candidate in $Candidates) {
+            if ($Candidate -and (Test-Path $Candidate)) {
+                $Ver = & $Candidate version 2>$null
+                if ($Ver -match '^OpenSSL ') { return $Candidate }
+            }
+        }
+        return $null
+    }
+
+    $Openssl = Find-UsableOpenSsl
+    if (-not $Openssl) {
+        $Winget = Get-Command winget -ErrorAction SilentlyContinue
+        if ($Winget -and ($Yes -or -not $Quiet)) {
+            $DoInstall = $Yes
+            if (-not $DoInstall) {
+                Write-Host "  OpenSSL 3+ is required to verify the release signature." -ForegroundColor Yellow
+                $Ans = Read-Host "  Install ShiningLight.OpenSSL.Light via winget now? [Y/n]"
+                $DoInstall = [string]::IsNullOrWhiteSpace($Ans) -or $Ans -match '^[Yy]'
+            }
+            if ($DoInstall) {
+                Write-Step "Installing OpenSSL via winget..."
+                & winget install -e --id ShiningLight.OpenSSL.Light --source winget --silent --accept-package-agreements --accept-source-agreements *> $null
+                $WingetExit = $LASTEXITCODE
+                $MachinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+                $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+                $env:PATH = @($MachinePath, $UserPath, $env:PATH) -join ";"
+                $Openssl = Find-UsableOpenSsl
+                if ($Openssl) {
+                    Write-Success "Installed OpenSSL"
+                } elseif ($WingetExit -ne 0) {
+                    Write-Warn "OpenSSL installation did not finish (winget exit $WingetExit)."
+                }
             }
         }
     }
