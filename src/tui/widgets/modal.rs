@@ -65,11 +65,11 @@ impl<'a> ModalFrame<'a> {
             } else {
                 crate::tui::text::truncate_line(bottom, budget)
             };
-            block = block.title_bottom(bottom).title_alignment(if fits {
+            block = block.title_bottom(bottom.alignment(if fits {
                 Alignment::Center
             } else {
                 Alignment::Left
-            });
+            }));
         }
         let inner = block.inner(area);
         frame.render_widget(block, area);

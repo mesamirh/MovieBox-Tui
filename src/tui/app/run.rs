@@ -24,6 +24,7 @@ impl App {
         let should_probe = self.state.image_supported;
         if self.state.image_picker.is_none() && should_probe {
             self.probe_terminal().await;
+            Self::drain_probe_replies().await;
         }
 
         let tick_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(100));
@@ -350,6 +351,21 @@ impl App {
         })
         .await
         .unwrap_or_default()
+    }
+
+    async fn drain_probe_replies() {
+        let _ = tokio::task::spawn_blocking(|| {
+            let deadline = std::time::Instant::now() + Duration::from_millis(150);
+            while std::time::Instant::now() < deadline {
+                match crossterm::event::poll(Duration::from_millis(30)) {
+                    Ok(true) => {
+                        let _ = crossterm::event::read();
+                    }
+                    _ => break,
+                }
+            }
+        })
+        .await;
     }
 
     fn forced_protocol() -> Option<ForcedProtocol> {
@@ -747,6 +763,7 @@ impl App {
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
+                        .border_type(crate::tui::overlay::border_type(self.state.basic_terminal))
                         .border_style(self.theme.border),
                 )
                 .alignment(Alignment::Center);
@@ -1097,10 +1114,10 @@ impl App {
                     area,
                     self.state.settings_category,
                     &raw_items,
-                    16,
+                    33,
                 )
             } else {
-                crate::tui::overlay::picker_layout(area, &raw_items, "Apply", 16)
+                crate::tui::overlay::picker_layout(area, &raw_items, "Apply", 33)
             };
 
             crate::tui::overlay::picker_with_lines_at(
@@ -1113,7 +1130,7 @@ impl App {
                 crate::tui::overlay::PickerSpec {
                     title: " Theme ",
                     confirm_label: "Apply",
-                    minimum_width: 16,
+                    minimum_width: 33,
                     show_counter: false,
                 },
                 &self.theme,
@@ -1174,7 +1191,7 @@ impl App {
                 area,
                 self.state.settings_category,
                 &raw_items,
-                20,
+                34,
             );
             crate::tui::overlay::picker_with_lines_at(
                 frame,
@@ -1186,7 +1203,7 @@ impl App {
                 crate::tui::overlay::PickerSpec {
                     title: " Streaming Sources ",
                     confirm_label: "Toggle",
-                    minimum_width: 20,
+                    minimum_width: 34,
                     show_counter: false,
                 },
                 &self.theme,
@@ -1212,10 +1229,10 @@ impl App {
                     area,
                     self.state.settings_category,
                     &raw_items,
-                    10,
+                    34,
                 )
             } else {
-                crate::tui::overlay::picker_layout(area, &raw_items, confirm_label, 10)
+                crate::tui::overlay::picker_padded_layout(area, &raw_items, confirm_label, 34)
             };
             crate::tui::overlay::picker_at(
                 frame,
@@ -1226,7 +1243,7 @@ impl App {
                 crate::tui::overlay::PickerSpec {
                     title: " Player ",
                     confirm_label,
-                    minimum_width: 10,
+                    minimum_width: 34,
                     show_counter: false,
                 },
                 &self.theme,
@@ -1255,7 +1272,7 @@ impl App {
                 crate::tui::overlay::PickerSpec {
                     title: "Subtitles",
                     confirm_label,
-                    minimum_width: 20,
+                    minimum_width: 36,
                     show_counter: true,
                 },
                 &self.theme,
@@ -1361,12 +1378,16 @@ impl App {
                 }
             };
 
+            let mut bottom_spans = vec![Span::raw(" ")];
+            bottom_spans.extend(buttons);
+            bottom_spans.push(Span::raw(" "));
+
             let inner_area = crate::tui::widgets::ModalFrame::new(
                 &title_str,
                 &self.theme,
                 self.state.basic_terminal,
             )
-            .title_bottom(Line::from(buttons))
+            .title_bottom(Line::from(bottom_spans))
             .render(frame, popup_area, area);
 
             let mut text = vec![Line::from("")];
@@ -1374,7 +1395,7 @@ impl App {
                 crate::updater::apply::InstallationEnvironment::Homebrew => {
                     text.push(Line::from(vec![
                         Span::raw("  "),
-                        Span::styled("Homebrew Managed • Run: ", self.theme.text_dim),
+                        Span::styled("Homebrew Managed — Run: ", self.theme.text_dim),
                         Span::styled(
                             "brew upgrade moviebox-tui",
                             self.theme
@@ -1387,7 +1408,7 @@ impl App {
                 crate::updater::apply::InstallationEnvironment::Scoop => {
                     text.push(Line::from(vec![
                         Span::raw("  "),
-                        Span::styled("Scoop Managed • Run: ", self.theme.text_dim),
+                        Span::styled("Scoop Managed — Run: ", self.theme.text_dim),
                         Span::styled(
                             "scoop update moviebox-tui",
                             self.theme
@@ -1401,7 +1422,7 @@ impl App {
                     text.push(Line::from(vec![
                         Span::raw("  "),
                         Span::styled(
-                            "Termux / Android • Re-run installer script to update",
+                            "Termux / Android: Re-run installer script to update",
                             self.theme.accent,
                         ),
                     ]));
@@ -1411,7 +1432,7 @@ impl App {
                     text.push(Line::from(vec![
                         Span::raw("  "),
                         Span::styled(
-                            "Binary is read-only • Update via package manager",
+                            "Binary is read-only: Update via package manager",
                             self.theme.accent,
                         ),
                     ]));

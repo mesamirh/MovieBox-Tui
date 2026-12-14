@@ -407,7 +407,13 @@ fn draw_details_placeholder(
                 theme.error
             })
             .title(Line::from(vec![Span::styled(
-                " Error Loading Details ",
+                format!(
+                    " {} ",
+                    crate::tui::text::truncate_width(
+                        "Error Loading Details",
+                        (box_width as usize).saturating_sub(4),
+                    )
+                ),
                 if modal_active {
                     theme.muted
                 } else {
@@ -416,18 +422,19 @@ fn draw_details_placeholder(
             )]));
 
         let err_msg = crate::tui::text::truncate_width(err, (box_width.saturating_sub(4)) as usize);
-        let mut text = vec![
-            Line::from(""),
-            Line::from(Span::styled(
-                err_msg,
-                if modal_active {
-                    theme.muted
-                } else {
-                    theme.text
-                },
-            )),
-            Line::from(""),
-        ];
+        let mut text = Vec::new();
+        if box_height > 5 {
+            text.push(Line::from(""));
+        }
+        text.push(Line::from(Span::styled(
+            err_msg,
+            if modal_active {
+                theme.muted
+            } else {
+                theme.text
+            },
+        )));
+        text.push(Line::from(""));
         let hint_spans = if modal_active {
             vec![
                 Span::styled("[r] Retry", theme.muted),
@@ -1623,7 +1630,7 @@ fn draw_details_lower(
         } else if let Some(error) = &state.stream_error {
             if error.contains("No stream sources") || error.contains("No streams available") {
                 format!(
-                    "No streams available on {provider_label}.  [r] Retry · [Tab] Change audio/season"
+                    "No streams available on {provider_label}.  [r] Retry   [Tab] Change audio/season"
                 )
             } else if let Some(stripped) =
                 error.strip_prefix("Provider is temporarily unavailable: ")
@@ -1636,7 +1643,7 @@ fn draw_details_lower(
             loading_streams_text.clone()
         } else if state.has_streams_settled && state.selected_resources.is_empty() {
             format!(
-                "No stream sources found on {provider_label}.  [r] Retry · [Tab] Change audio/season"
+                "No stream sources found on {provider_label}.  [r] Retry   [Tab] Change audio/season"
             )
         } else {
             loading_streams_text.clone()

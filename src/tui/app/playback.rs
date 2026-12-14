@@ -1660,7 +1660,7 @@ mod tests {
             20,
         );
         assert_eq!(popup_layout.height, 4);
-        assert_eq!(popup_layout.width, 20);
+        assert_eq!(popup_layout.width, 31);
     }
 
     #[tokio::test]

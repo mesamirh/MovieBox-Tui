@@ -85,12 +85,8 @@ pub fn settings_row_rects(popup_area: Rect, category: SettingsCategory) -> Vec<R
         height: popup_area.height.saturating_sub(2),
     };
     let rows_height = category.row_count() as u16;
-    let sections = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Length(rows_height),
-        Constraint::Min(0),
-    ])
-    .split(inner);
+    let sections =
+        Layout::vertical([Constraint::Length(2), Constraint::Length(rows_height)]).split(inner);
     let rows_area = sections[1];
     let card_x = popup_area.x + 2;
     let card_width = popup_area.width.saturating_sub(4);
@@ -149,43 +145,11 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) 
     }
 
     let rows_height = state.settings_category.row_count() as u16;
-    let sections = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Length(rows_height),
-        Constraint::Min(0),
-    ])
-    .split(inner);
+    let sections =
+        Layout::vertical([Constraint::Length(2), Constraint::Length(rows_height)]).split(inner);
 
     render_tabs(frame, sections[0], popup_area, state, theme);
     render_category_rows(frame, sections[1], popup_area, state, theme);
-    render_settings_hint(frame, sections[2], state, theme);
-}
-
-fn render_settings_hint(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
-    if area.height == 0 || area.width == 0 {
-        return;
-    }
-    let hint: Vec<Span<'static>> = {
-        let mut spans = vec![
-            Span::styled("Tab", theme.shortcut),
-            Span::styled(" Category  ", theme.text),
-            Span::styled("←/→", theme.shortcut),
-            Span::styled(" Adjust  ", theme.text),
-            Span::styled("Enter", theme.shortcut),
-            Span::styled(" Open/Run  ", theme.text),
-        ];
-        if state.settings_category == crate::tui::state::SettingsCategory::General
-            && state.settings_selected_row == 2
-        {
-            spans.push(Span::styled("d", theme.shortcut));
-            spans.push(Span::styled(" Reset download folder", theme.text));
-        }
-        spans
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(hint)).alignment(ratatui::layout::Alignment::Center),
-        area,
-    );
 }
 
 fn render_tabs(frame: &mut Frame, area: Rect, popup_area: Rect, state: &AppState, theme: &Theme) {
