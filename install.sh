@@ -627,7 +627,7 @@ verify_signature() {
             fi
             if [ "$do_install" -eq 1 ]; then
                 log_step "Installing OpenSSL..."
-                sh -c "$install_cmd" >/dev/null 2>&1 || true
+                sh -c "$install_cmd" >/dev/null || true
                 openssl_bin=$(resolve_openssl_rawin || true)
             fi
         fi
