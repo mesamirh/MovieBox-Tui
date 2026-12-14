@@ -75,7 +75,7 @@ jobs:
             echo "Cargo.toml version $VERSION does not match requested tag $INPUT_TAG"
             exit 1
           fi
-          CURRENT="$(grep -o 'VERSION = "[^"]*"' Formula/moviebox-tui.rb | head -1 | sed 's/.*"/v/; s/"//')"
+          CURRENT="v$(sed -n 's/.*VERSION = "\([^"]*\)".*/\1/p' Formula/moviebox-tui.rb | head -1)"
           if [ "$VERSION" = "$CURRENT" ]; then
             echo "Manifests already at $VERSION; nothing to do."
             echo "skip=true" >> $GITHUB_OUTPUT
