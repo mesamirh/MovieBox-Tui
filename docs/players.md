@@ -27,7 +27,7 @@ mpv --autofit=WxH --geometry=50%:50% --hwdec=auto-safe --stream-buffer-size=4M -
 - Injects `moviebox_tracker.lua` to record playback progress, total duration, and chosen stream filename, then restores that stream mirror when re-opening multi-stream titles.
 - Passes `--hwdec=auto-safe` for hardware-accelerated 4K 10-bit HEVC HDR decoding, and passes `--ytdl=no` on non-DASH direct streams (`.mkv`, `.mp4`, `.m3u8`) for direct `ffmpeg` demuxer startup.
 - Passes custom stream headers (`User-Agent`, `Referer`) via `--http-header-fields`.
-- Routes DASH `.mpd` streams through the local `StreamRelay` proxy (`127.0.0.1:<port>`), which caches rewritten manifests in RAM, warm-prefetches initialization and opening fragments on sidecar startup, fetches `.m4s` segments via parallel `95 KB` HTTP `Range` sub-requests, and prefetches the next 3 video segments (`N+1..N+3`) and matching audio segments (`chunk-stream3-N..N+1`).
+- Routes DASH `.mpd` streams through the local `StreamRelay` proxy (`127.0.0.1:<port>`), which caches rewritten manifests, prefetches init and opening segments, fetches `.m4s` chunks via parallel `95 KB` `Range` requests, and prefetches upcoming segments (`N+1..N+3`).
 - Pre-downloads remote subtitles to temporary storage in parallel with sidecar startup and passes `--sub-file=<path>`, falling back to the remote URL if local download fails.
 
 ### VLC
@@ -35,7 +35,7 @@ mpv --autofit=WxH --geometry=50%:50% --hwdec=auto-safe --stream-buffer-size=4M -
 vlc --width=W --height=H --no-one-instance --network-caching=3000 --file-caching=3000 --http-reconnect --adaptive-logic=predictive [OPTIONS] <url>
 ```
 - Maps headers to `--http-user-agent` and `--http-referrer`.
-- Routes cookie-authenticated and DASH `.mpd` streams through the local `StreamRelay` proxy sidecar (`127.0.0.1:<port>`) with HTTP/1.1 persistent connections (`Keep-Alive`), parallel `95 KB` `Range`-chunked `.m4s` segment fetching, lookahead segment prefetching (`N+1..N+3`), and resolution representation capping.
+- Routes cookie-authenticated and DASH `.mpd` streams through the local `StreamRelay` proxy (`127.0.0.1:<port>`) with persistent HTTP/1.1 connections and resolution representation capping.
 - Pre-downloads remote subtitles to temporary storage and passes `--sub-file=<path>` using native Windows backslash separators (`C:\...`) on Windows and `--no-one-instance` on Windows/Linux so existing VLC instances do not strip CLI flags over IPC.
 
 ### IINA (macOS)

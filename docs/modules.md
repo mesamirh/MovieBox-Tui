@@ -58,9 +58,11 @@ src/
                      Release, PlaybackSource, RequestContext, SourceMirror) and
                      canonical JSON domain adapters.
     moviebox/        Primary provider.
+      adapt.rs       JSON payload adapters for MovieBox responses.
       client.rs      Async reqwest client with signed requests (anti-bot).
       crypto.rs      Request signing: HMAC-MD5 signature, client token,
                      spoofed device identity (by design of the scraper).
+      session.rs     Session/cookie and handshake state for MovieBox requests.
       title.rs       clean_moviebox_title: strip quality/site suffix noise.
     fourkhdhub/      Secondary provider.
       client.rs      Search/details/stream resolution + preflight validation.
@@ -99,6 +101,7 @@ src/
     overlay.rs       Popups: notifications, pickers, confirmation, modal centering.
     screens/
       home.rs        Home/startup + search list rendering (streaming and TV).
+      home_popups.rs Home screen suggestion and command popups.
       details.rs     Details screen rendering.
       help.rs        Keybinding help (mode-aware).
     terminal.rs      Terminal capability probes (basic UI, image querying).
@@ -114,6 +117,7 @@ src/
 
   tui/app/           The application object (App) and all behavior.
     mod.rs           App struct, App::new, and small helpers.
+    mode.rs          App mode switching (Streaming / TV / Addons) and mode state.
     run.rs           App::run (event loop), App::draw (rendering), and
                      handle_action dispatcher (thin routing table over action groups).
     search.rs        Search-mode command routing, search state setup, provider

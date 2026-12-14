@@ -40,15 +40,7 @@ code and how data flows through it.
 
 ## Module Layout
 
-See [Module Breakdown](modules.md) for the full `src/` file-by-file map. The codebase splits into:
-
-- `src/main.rs` and `src/lib.rs`: entrypoint, CLI flags, and crate root.
-- `src/models.rs`, `src/service.rs`, `src/net.rs`, `src/proxy.rs`, `src/logging.rs`: domain types, provider facade, DNS/HTTP clients, loopback proxy, and sanitized file logging.
-- `src/cache.rs`, `src/config.rs`, `src/favorites.rs`, `src/history.rs`, `src/download.rs`: MessagePack disk cache, JSON settings/library persistence, and multi-segment downloader.
-- `src/providers/`: scrapers (`moviebox`, `fourkhdhub`, `dramachi`, `bdix`), Stremio `addons`, and M3U `tv`.
-- `src/player.rs` and `src/player/tracker.rs`: external player detection, CLI builders, and the `mpv` Lua progress tracker.
-- `src/updater/`: GitHub release checker, downloader, SHA-256 verifier, archive extractor, and binary swapper.
-- `src/tui/`: `ratatui` screens, widgets, slash commands, themes, and the `App` event loop (`app/run.rs` + `handle_*` modules).
+See [Module Breakdown](modules.md) for the full `src/` file-by-file map.
 
 ## The event loop
 
@@ -96,16 +88,4 @@ interval, forwarding them into the action channel (capacity 128).
    `DETACHED_PROCESS`) with null stdin/stdout and file-backed stderr logging; a
    blocking task waits and reports crashes while the TUI remains open.
 
-## Configuration and persistence
-
-- `config.json`: settings (mode persistence, mode toggles, theme, provider, auto-update, `default_player`, download directory, BDIX) in the config dir.
-- `addons_config.json`: installed HTTP community addons in the config dir.
-- `tv_config.json`: user M3U playlist sources (URLs or file paths) in the config dir.
-- `history.json`: watch history in the system data dir.
-- `favorites.json`: starred titles in the system data dir, independent of `history.json`.
-- `playback/`: temporary playback states for session crash/kill reconciliation in the system data dir.
-- `scripts/`: bundled player scripts (`moviebox_tracker.lua`) in the system data dir.
-- Cache lives under the system cache dir, keyed per provider.
-- Logs live under the system data dir with rotation.
-
-See `config.md` and `logging.md` for exact locations and formats.
+See [Configuration](config.md), [Caching Strategy](cache.md), and [Debugging & Logging](debugging.md) for file locations, formats, and log rotation.

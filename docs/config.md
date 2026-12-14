@@ -8,7 +8,7 @@ Enter `/settings` in the search bar or click `[ ⚙ Settings ]` on the Home scre
 
 - General: Toggle automatic update checks, select default media player (`mpv`, `VLC`, `IINA`, `Android`), and customize the download directory.
 - Content Modes: Toggle Streaming Mode, enable or disable individual streaming providers (MovieBox, 4KHDHub, Dramachi, CircleFTP, DhakaFlix), and toggle Live TV Mode.
-- Appearance: Pick from 9 color themes (Mocha, Latte, Macchiato, Frappe, Nord, TokyoNight, Dracula, Gruvbox, RosePine) with live preview.
+- Appearance: Pick from 10 color themes (Mocha, Latte, Macchiato, Frappe, Nord, TokyoNight, Dracula, Gruvbox, RosePine, HighContrast) with live preview.
 - Maintenance: Check for updates, re-test local BDIX network connectivity, clear disk cache, clear watch history, and open the GitHub repository.
 
 ## Configuration File Paths

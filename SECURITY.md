@@ -4,7 +4,7 @@
 
 Report security issues privately using GitHub's "Report a vulnerability" button in the repository's **Security** tab. Do not open a public issue.
 
-Include the affected version, your platform, reproduction steps, and what happened. Logs are helpful and safe to share because URLs are stripped to `scheme://host`, home paths are shortened to `~`, and headers, queries, and history are omitted (see `docs/logging.md`).
+Include the affected version, your platform, reproduction steps, and what happened. Logs are helpful and safe to share because URLs are stripped to `scheme://host`, home paths are shortened to `~`, and headers, queries, and history are omitted (see `docs/debugging.md`).
 
 ## Supported versions
 

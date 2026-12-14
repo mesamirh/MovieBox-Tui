@@ -1,8 +1,8 @@
 # Release Checklist
 
-Use this before calling a new build production-ready. Static gates are necessary but not
-sufficient for this project because player launch, terminal rendering, and Termux
-chooser behavior depend on the real runtime environment.
+Run through this list before tagging a release. Static gates alone are not
+enough because player launch, terminal rendering, and Termux chooser behavior
+depend on the real runtime environment.
 
 ## 1. Static gates
 
@@ -84,7 +84,7 @@ Confirm:
 
 ## 5. Termux / Android checks
 
-Verify on a real Termux device before calling the desktop release production-ready:
+Verify on a real Termux device before shipping:
 
 - app starts normally
 - app does not reproduce the historical `rustls-platform-verifier` initialization panic
@@ -126,7 +126,7 @@ archives.
 
 ## Exit criteria
 
-Only call the release production-ready when:
+A release is ready to ship when:
 
 - all static gates pass
 - the relevant GitHub Actions workflows pass

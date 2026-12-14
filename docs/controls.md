@@ -89,6 +89,7 @@ All popups (Themes, Providers, Players, Resolution, Subtitles, TV Manager, Addon
 - **`s`**: Show the Scoop update command (Scoop installs).
 - **`o`**: Open GitHub release notes in default browser.
 - **`Esc` / `q`**: Dismiss update prompt.
+
 ## Slash Commands
 
 Type `/` in the search bar on the Home screen to trigger slash commands:

@@ -38,7 +38,7 @@ pub trait Provider: Send + Sync {
 }
 ```
 
-New providers implement `Provider` (and optionally `ReleaseProvider` for multi-mirror streams), then register in `src/service.rs`. Responses are automatically cached as MessagePack envelopes.
+New providers implement `Provider` (including `episode_streams` for multi-mirror releases), then register in `src/service.rs`. Responses are cached as MessagePack envelopes.
 
 ### MovieBox CDN Manifest & Failover Resolution
 

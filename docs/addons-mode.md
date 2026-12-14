@@ -11,8 +11,6 @@ MovieBox-TUI supports Stremio HTTP addons. You can install standard addon manife
 
 ## Addon Manager
 
-The Addon Manager lets you add, enable, or remove addon manifests:
-
 - Press `Enter` or `Space` on an addon to enable (`✓`) or disable it.
 - Select `+ Add manifest URL`, paste the addon manifest URL, and press `Enter` to add an addon.
 - Press `d` or `Delete` to remove an addon.

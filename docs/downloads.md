@@ -7,6 +7,7 @@ MovieBox-TUI includes a multi-segment HTTP chunked downloader supporting pause, 
 - Defaults to `~/Downloads/MovieBox-TUI/`. You can change it via `/settings` (General -> Download Folder).
 - Files are split into concurrent byte ranges using HTTP RFC 7233 `Range: bytes=X-Y` requests.
 - If an upstream server or CDN does not support range requests (returns HTTP `200 OK` instead of `206 Partial Content`) or rejects concurrent connections with HTTP 403 or 429, the downloader falls back to a single sequential stream.
+
 ## File Lifecycle & State Files
 
 During download, files are saved with temporary extensions:
@@ -17,13 +18,11 @@ destination.mp4.part.json  # Download state (ETag, Last-Modified, total size, pe
 destination.mp4            # Final verified output (atomic rename on completion)
 ```
 
-Upon completion, temporary sidecars are verified and renamed atomically to the target filename.
-
 ## Download Controls
 
-- Press **`d`** on any stream in the Details screen to start downloading immediately.
-- Press **`x`** or **`X`** during an active download to cancel or pause the transfer. Partial `.part` data is preserved on disk for resumption.
-- Downloads run cooperatively in the background so you can browse or search while transfers finish.
+- Press `d` on any stream in the Details screen to start downloading immediately.
+- Press `x` or `X` during an active download to cancel or pause. Partial `.part` data stays on disk for resume.
+- Downloads run in the background so you can keep browsing or searching.
 
 ## Header Forwarding
 

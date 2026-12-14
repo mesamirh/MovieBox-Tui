@@ -1,6 +1,6 @@
 # Cross-Platform Support
 
-MovieBox-TUI runs on **macOS**, **Linux**, **Windows**, and **Android (Termux)**.
+MovieBox-TUI runs on macOS, Linux, Windows, and Android (Termux).
 
 ## Supported Operating Systems
 
@@ -23,6 +23,7 @@ MovieBox-TUI runs on **macOS**, **Linux**, **Windows**, and **Android (Termux)**
 - Prerequisites: run `pkg install -y termux-tools` in Termux.
 - Subtitles: saved to shared storage (`~/storage/downloads/moviebox_subs`) or served over the local `StreamRelay` loopback HTTP proxy when Termux shared storage is not mounted.
 - DNS: built-in DNS resolver queries public resolvers (Cloudflare, Google, Quad9) without requiring root or Android JNI.
+
 ## Terminal Compatibility
 
 MovieBox-TUI adapts to your terminal emulator:

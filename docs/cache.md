@@ -1,6 +1,6 @@
 # Binary Cache & Storage
 
-MovieBox-TUI uses a disk-backed binary MessagePack caching engine to minimize network requests while maintaining fast startup times.
+MovieBox-TUI caches responses and posters on disk using MessagePack.
 
 ## Cache Directory
 
@@ -25,9 +25,9 @@ The envelope stores the expiration timestamp (`expires_at: u64`) alongside the s
 | :--- | :--- | :--- |
 | `homepage` | 1 Hour | Trending, popular, and curated `/browse` feeds |
 | `search` | 24 Hours | Search query results per provider |
-| `details` | Dynamic (CloudFront TTL) | Subject details, cast, and signed streaming cookies (auto-adapts to upstream cookie expiration, min 1h, max 24h) |
-| `streams` | Dynamic (Cookie Expiration) | Direct streaming and DASH manifest URLs (auto-adapts to `CloudFront-Policy` and `Edge-Cache-Cookie` expiration timestamp `:t=`, min 1m, max 2h) |
-| `captions` | 24 Hours | Aggregated MovieBox external subtitle lists (primary + sibling dubs, background-prefetched on Details load) |
+| `details` | Dynamic (CloudFront TTL) | Subject details, cast, and signed cookies (matches upstream cookie expiry, 1h–24h) |
+| `streams` | Dynamic (Cookie Expiration) | Stream and DASH manifest URLs (matches `CloudFront-Policy` / `Edge-Cache-Cookie` `:t=`, 1m–2h) |
+| `captions` | 24 Hours | External subtitle lists (primary + sibling dubs, prefetched on Details load) |
 | `posters` | 30 Days | Downloaded poster image buffers |
 | `tv` | 24 Hours | Remote M3U playlist text snapshots |
 

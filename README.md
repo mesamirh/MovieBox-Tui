@@ -4,39 +4,29 @@
 
 **Terminal interface to find, download, and stream movies, TV shows, and live TV using local media players.**
 
-[ English ](README.md) • [ বাংলা ](README_BN.md) • [ हिन्दी ](README_HI.md) • [ Español ](README_ES.md)
+[English](README.md) | [বাংলা](README_BN.md) | [हिन्दी](README_HI.md) | [Español](README_ES.md)
 
 [![CI](https://img.shields.io/github/actions/workflow/status/mesamirh/MovieBox-Tui/ci.yml?branch=main&label=CI&logo=github&style=flat)](https://github.com/mesamirh/MovieBox-Tui/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/moviebox-tui.svg?logo=rust&style=flat)](https://crates.io/crates/moviebox-tui)
-[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg?style=flat)](#license)
+[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg?style=flat)](#license--privacy)
 [![Telegram](https://img.shields.io/badge/Telegram-Channel-2CA5E0?style=flat&logo=telegram&logoColor=white)](https://t.me/getfromme)
+[![Sponsor](https://img.shields.io/badge/Sponsor-Support-EA4AAA?style=flat&logo=githubsponsors&logoColor=white)](docs/sponsors.md)
 </div>
 
 [moviebox-tui-walkthrough.webm](https://github.com/user-attachments/assets/7554a7e5-6ff5-49ec-9d87-f821ea99950e)
 
 ## Features
 
-- Stream movies, TV series, anime, Asian dramas, and community Stremio addons across multiple native providers.
-- Import M3U playlists for Live TV with channel categories and search.
-- Pick stream resolution (`4K`, `1080p`, `720p`, `480p`, `Auto`) before playback.
-- Launch directly in `mpv`, `VLC`, or `IINA` with custom auth header and cookie forwarding.
-- Download episodes and full seasons in parallel with HTTP range pause and resume.
-- Pick from multi-language subtitle tracks before playback or download.
-- Navigate with Vim keys, mouse clicks, slash commands (`/help`, `/settings`), and 10 built-in themes.
-- Render cover art in Kitty, Sixel, and iTerm2 terminals, with automatic text fallback.
-- Track continue-watching timestamps, watch history, and favorites locally on disk, with zero telemetry.
-
-## Prerequisites
-
-- Media player: `mpv`, `VLC`, or `IINA` (macOS) / any external video player (Android).
-- Posters: terminal with Sixel, Kitty, or iTerm2 support (Ghostty, Kitty, WezTerm, iTerm2, foot, Windows Terminal v1.22+).
-- DASH playback (IINA) and downloads: `yt-dlp` and `ffmpeg` (required for MovieBox DASH downloads, and `yt-dlp` is required for DASH playback in IINA on macOS).
+- Search and stream movies, TV series, anime, Asian dramas, Stremio addons, and M3U live TV playlists from one interface.
+- Choose resolution (`4K`, `1080p`, `720p`, `480p`, `Auto`) and multi-language subtitles, then launch `mpv`, `VLC`, or `IINA` with auth headers and cookies forwarded.
+- Download episodes or full seasons in parallel with HTTP range pause and resume.
+- Navigate with Vim keys, mouse clicks, slash commands (`/help`, `/settings`), 10 built-in themes, and cover art in Kitty, Sixel, or iTerm2 terminals (with text fallback).
 
 ## Installation
 
 ### macOS & Linux
 
-If you have [Homebrew](https://brew.sh/) on macOS:
+Homebrew (macOS):
 ```bash
 brew tap mesamirh/moviebox-tui https://github.com/mesamirh/MovieBox-Tui
 brew install moviebox-tui
@@ -44,20 +34,20 @@ brew install moviebox-tui
 
 > **Note:** If Homebrew prompts for tap verification on initial install, run `brew trust mesamirh/moviebox-tui`.
 
-Direct install via Terminal (macOS & Linux, no package manager needed):
+Install script (macOS & Linux):
 ```bash
 curl -fsSL https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.sh | bash
 ```
 
 ### Windows
 
-If you have [Scoop](https://scoop.sh/) (recommended):
+Scoop:
 ```powershell
 scoop bucket add moviebox https://github.com/mesamirh/MovieBox-Tui
 scoop install moviebox-tui
 ```
 
-Direct install via PowerShell (no package manager needed):
+PowerShell script:
 ```powershell
 irm https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.ps1 | iex
 ```
@@ -116,9 +106,9 @@ gh attestation verify <archive-file> -R mesamirh/MovieBox-Tui
 moviebox-tui uninstall            # direct installs; add --purge to also delete config/data/cache
 ```
 
-Or re-run install command (`curl ... | bash` or `irm ... | iex`) and select Uninstall when prompted. Update any time with `moviebox-tui update`.
+Or re-run the install command (`curl ... | bash` or `irm ... | iex`) and select Uninstall when prompted.
 
-Or via package manager:
+Package managers:
 ```bash
 brew uninstall moviebox-tui     # Homebrew
 scoop uninstall moviebox-tui    # Scoop
@@ -127,6 +117,12 @@ cargo uninstall moviebox-tui    # Cargo
 
 </details>
 
+### Requirements
+
+- **Media player:** `mpv`, `VLC`, or `IINA` (macOS), or any external video player on Android.
+- **DASH & downloads:** `yt-dlp` and `ffmpeg` for MovieBox DASH downloads (`yt-dlp` is also needed for DASH playback in IINA on macOS).
+- **Posters (optional):** Sixel, Kitty, or iTerm2 support (Ghostty, Kitty, WezTerm, iTerm2, foot, Windows Terminal v1.22+).
+
 ## Quick Start
 
 ```bash
@@ -134,7 +130,7 @@ moviebox-tui
 ```
 
 - Type to search, press `Enter` to open, then `Enter` again to play.
-- Press `?` for shortcuts, or type `/settings` for preferences.
+- Press `?` for shortcuts, type `/settings` for preferences, or run `moviebox-tui update` to update direct installs.
 
 ## Documentation
 
@@ -146,26 +142,19 @@ Full documentation at [**mesamirh.github.io/MovieBox-Tui**](https://mesamirh.git
 | [Configuration](docs/config.md) | Settings, themes, and environment variables |
 | [Content Providers](docs/providers.md) | Native scrapers (MovieBox, 4KHDHub, Dramachi, BDIX) |
 | [Stremio Addons](docs/addons-mode.md) | Community addon configuration and streaming |
-| [Hardware Players](docs/players.md) | Player detection, launch options, and flags |
+| [Media Players](docs/players.md) | Player detection, launch options, and flags |
 | [Live TV & IPTV](docs/tv-mode.md) | M3U playlist import and channel streaming |
-| [Batch Downloads](docs/downloads.md) | HTTP range engine, pause, and resume |
+| [Downloads](docs/downloads.md) | HTTP range engine, pause, and resume |
 
-## Sponsors
+## Sponsors & Contributing
 
-Interested in sponsoring MovieBox-TUI? See [sponsorship options and terms](https://github.com/mesamirh/MovieBox-Tui/blob/main/docs/sponsors.md).
+- Interested in sponsoring MovieBox-TUI? See [sponsorship options and terms](docs/sponsors.md).
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, or report bugs via [GitHub Issues](https://github.com/mesamirh/MovieBox-Tui/issues).
 
-## Contributing
+## License & Privacy
 
-Review [CONTRIBUTING.md](CONTRIBUTING.md) before submitting pull requests. Report bugs via [GitHub Issues](https://github.com/mesamirh/MovieBox-Tui/issues).
-
-## Privacy
-
-Zero telemetry, analytics, or user tracking. History, favorites, and config remain local.
-
-## License
-
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). MovieBox-TUI collects zero telemetry or analytics; history, favorites, and config stay local on disk.
 
 ## Disclaimer
 
-MovieBox-TUI does not host or store media. It plays publicly available streams. Users must comply with local laws.
+MovieBox-TUI does not host or store media. It plays publicly available streams; users are responsible for complying with local laws.

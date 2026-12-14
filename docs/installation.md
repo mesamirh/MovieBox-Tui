@@ -3,7 +3,7 @@
 MovieBox-TUI is available across macOS (arm64 + x86_64 archives, plus a Universal archive for the in-app updater), Linux (x86_64, arm64, armv7, such as Raspberry Pi OS), Windows (x64 + arm64), and Android (Termux, arm64).
 
 > [!IMPORTANT]
-> The direct installers require `openssl` (OpenSSL 3) to verify the release signature and refuse to install without it: `brew install openssl@3` (macOS), `sudo apt install openssl` (Debian/Ubuntu), `pkg install openssl` (Termux), or Git for Windows / `winget install ShiningLight.OpenSSL.Light` on Windows (`PATH`).
+> The direct installers require `openssl` (OpenSSL 3+) to verify the release signature and refuse to install without it: `brew install openssl@3` (macOS), `sudo apt install openssl` (Debian/Ubuntu), `pkg install openssl` (Termux), or Git for Windows / `winget install ShiningLight.OpenSSL.Light` on Windows (`PATH`).
 
 ---
 
@@ -51,6 +51,7 @@ irm https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.ps
 ```
 
 > SmartScreen prompt: If Windows displays *"Windows protected your PC"*, click More info -> Run anyway.
+
 ---
 
 ## Android (Termux)
@@ -65,6 +66,7 @@ termux-setup-storage
 
 > [!IMPORTANT]
 > Video playback on Android launches through your installed external media player (such as VLC, Just Player, or MX Player).
+
 ---
 
 ## Cargo (Crates.io)
@@ -99,6 +101,7 @@ All release assets include cryptographically signed SHA-256 checksums and GitHub
 sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify <archive-file> -R mesamirh/MovieBox-Tui
 ```
+
 ---
 
 ## Updating
