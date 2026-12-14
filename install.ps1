@@ -23,10 +23,11 @@ try {
 } catch {}
 Set-StrictMode -Version Latest
 
-$AppName = "MovieBox-Tui"
+$AppName = "MovieBox-TUI"
 $BinName = "moviebox-tui.exe"
 $Repo = "mesamirh/MovieBox-Tui"
 $DefaultInstallDir = Join-Path $env:LOCALAPPDATA "Programs\MovieBox-Tui\bin"
+$script:HeaderPrinted = $false
 
 if ($Help) {
     Write-Host @"
@@ -175,12 +176,13 @@ function Remove-FromUserPath {
 }
 
 function Print-Header {
-    if ($Quiet) { return }
+    if ($Quiet -or $script:HeaderPrinted) { return }
+    $script:HeaderPrinted = $true
     if ($NoColor) {
-        Write-Host "  MovieBox-TUI Installer"
+        Write-Host "`n  MovieBox-TUI Installer"
         Write-Host "  ----------------------`n"
     } else {
-        Write-Host "  MovieBox-TUI Installer" -ForegroundColor Cyan
+        Write-Host "`n  MovieBox-TUI Installer" -ForegroundColor Cyan
         Write-Host "  ----------------------`n" -ForegroundColor DarkGray
     }
 }
@@ -218,7 +220,7 @@ function Do-Uninstall {
             if ($RunningProcesses) {
                 $IsInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
                 if ($IsInteractive -and -not $Yes) {
-                    $Answer = Read-Host "moviebox-tui is running. Kill it and uninstall? [y/N]"
+                    $Answer = Read-Host "  moviebox-tui is running. Kill it and uninstall? [y/N]"
                     if ($Answer -notmatch "^[Yy]") {
                         Write-Warn "Aborting uninstall; close moviebox-tui and retry."
                         return
@@ -324,14 +326,10 @@ $ExePath = Join-Path $EffectiveInstallDir $BinName
 if (Test-Path $ExePath) {
     if (-not $Force) {
         $IsInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
-        if ($IsInteractive -and -not $Yes) {
+        if ($IsInteractive -and -not $Yes -and -not $DryRun -and -not $Quiet) {
             Write-Host ""
             Write-Warn "$AppName is already installed at $ExePath"
-            Write-Host "  What would you like to do?"
-            Write-Host "    1) Reinstall / Update to latest version"
-            Write-Host "    2) Uninstall"
-            Write-Host "    3) Cancel"
-            Write-Host ""
+            Write-Host "  Choose an action: [1] Reinstall  [2] Uninstall  [3] Exit"
             $Choice = Read-Host "  Enter choice [1-3] (default 3)"
             if ($Choice -eq "2") {
                 Do-Uninstall
@@ -357,7 +355,7 @@ if (Test-Path $ExePath) {
 
 if ($DryRun) {
     Write-Success "[Dry Run] Target package: $ArchiveName"
-    Write-Success "[Dry Run] Target install directory: $ExePath"
+    Write-Success "[Dry Run] Target install path: $ExePath"
     Write-Success "[Dry Run] All preflight checks passed."
     return
 }
@@ -385,7 +383,7 @@ try {
     try { Unblock-File -Path $ZipFile -ErrorAction SilentlyContinue } catch {}
     Write-Success "[2/4] Downloaded $ArchiveName"
 
-    Write-Step "[3/4] Verifying SHA256 checksum..."
+    Write-Step "[3/4] Verifying checksum and release signature..."
     $ChecksumLine = Get-Content $ChecksumFile | Where-Object { $_ -match "\s+$([regex]::Escape($ArchiveName))$" } | Select-Object -First 1
     if (-not $ChecksumLine) {
         throw "Release checksum is missing for $ArchiveName."
@@ -428,10 +426,15 @@ try {
     $Openssl = Find-UsableOpenSsl
     if (-not $Openssl) {
         $Winget = Get-Command winget -ErrorAction SilentlyContinue
-        if ($Winget -and ($Yes -or -not $Quiet)) {
+        $IsInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
+        if ($Winget -and ($Yes -or ($IsInteractive -and -not $Quiet))) {
             $DoInstall = $Yes
             if (-not $DoInstall) {
-                Write-Host "  OpenSSL 3+ is required to verify the release signature." -ForegroundColor Yellow
+                if ($NoColor) {
+                    Write-Host "  OpenSSL 3+ is required to verify the release signature."
+                } else {
+                    Write-Host "  OpenSSL 3+ is required to verify the release signature." -ForegroundColor Yellow
+                }
                 $Ans = Read-Host "  Install ShiningLight.OpenSSL.Light via winget now? [Y/n]"
                 $DoInstall = [string]::IsNullOrWhiteSpace($Ans) -or $Ans -match '^[Yy]'
             }
@@ -469,7 +472,13 @@ try {
     }
 
     Write-Step "[4/4] Installing binary to $EffectiveInstallDir..."
-    Write-Host "  (Antivirus may pause briefly while scanning the new binary.)" -ForegroundColor DarkGray
+    if (-not $Quiet) {
+        if ($NoColor) {
+            Write-Host "  (Antivirus may pause briefly while scanning the new binary.)"
+        } else {
+            Write-Host "  (Antivirus may pause briefly while scanning the new binary.)" -ForegroundColor DarkGray
+        }
+    }
     if (-not (Test-Path $EffectiveInstallDir)) {
         New-Item -ItemType Directory -Force -Path $EffectiveInstallDir | Out-Null
     }
@@ -499,7 +508,7 @@ try {
     if ($RunningProcesses) {
         $IsInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
         if ($IsInteractive -and -not $Force -and -not $Yes) {
-            $Answer = Read-Host "moviebox-tui is running; updating will close it. Close it now? [y/N]"
+            $Answer = Read-Host "  moviebox-tui is running; updating will close it. Close it now? [y/N]"
             if ($Answer -notmatch "^[Yy]") {
                 throw "moviebox-tui is running; close it and retry."
             }

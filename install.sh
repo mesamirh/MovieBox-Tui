@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_NAME="MovieBox-Tui"
+APP_NAME="MovieBox-TUI"
 BIN_NAME="moviebox-tui"
 REPO="mesamirh/MovieBox-Tui"
 DEFAULT_INSTALL_DIR="$HOME/.local/bin"
+HEADER_PRINTED=0
 
 VERSION=""
 CUSTOM_DIR=""
@@ -109,6 +110,13 @@ EOF
     esac
 done
 
+if [ -n "$VERSION" ] && [ "$VERSION" != "local-test" ]; then
+    case "$VERSION" in
+        v*) ;;
+        *) VERSION="v$VERSION" ;;
+    esac
+fi
+
 if [ -z "$CUSTOM_DIR" ] && [ -n "${MOVIEBOX_INSTALL_DIR:-}" ]; then
     CUSTOM_DIR="$MOVIEBOX_INSTALL_DIR"
 fi
@@ -186,7 +194,10 @@ if [ "$(id -u 2>/dev/null || printf 1)" = "0" ] && [ -n "${SUDO_USER:-}" ]; then
 fi
 
 print_header() {
-    [ "$QUIET" -eq 1 ] && return 0
+    if [ "$QUIET" -eq 1 ] || [ "$HEADER_PRINTED" -eq 1 ]; then
+        return 0
+    fi
+    HEADER_PRINTED=1
     if [ "$IS_COLOR" -eq 1 ]; then
         printf "\n  %b%bMovieBox-TUI Installer%b\n" "$C_BOLD" "$C_LAVENDER" "$C_RESET"
         printf "  %b──────────────────────%b\n\n" "$C_MUTED" "$C_RESET"
@@ -209,7 +220,7 @@ run_spinner() {
                 return $?
             fi
         else
-            printf "  %b>%b %s..." "$C_BLUE" "$C_RESET" "$message"
+            printf "  %b→%b %s..." "$C_BLUE" "$C_RESET" "$message"
             if "$@"; then
                 printf "\r\033[2K"
                 return 0
@@ -486,7 +497,7 @@ if [ -n "$EXISTING_BIN" ] && [ -x "$EXISTING_BIN" ]; then
     if [ "v$CURRENT_VERSION" = "$TARGET_VERSION" ] && [ "$FORCE" -eq 0 ]; then
         if [ "$YES" -eq 1 ]; then
             log_step "Reinstalling (--yes)..."
-        elif [ "$IS_TTY" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+        elif [ "$QUIET" -eq 0 ] && [ "$IS_TTY" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
             printf "\n  %b%s%b %b%s%b\n" "$C_YELLOW" "ℹ" "$C_RESET" "$C_TEXT" "MovieBox-TUI $TARGET_VERSION is already installed at $EXISTING_BIN." "$C_RESET"
             printf "  Choose an action: [1] Reinstall  [2] Uninstall  [3] Exit: "
             if [ -e /dev/tty ]; then
@@ -531,7 +542,7 @@ fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
     log_success "[Dry Run] Target package: $FILE"
-    log_success "[Dry Run] Target install directory: $APP_PATH"
+    log_success "[Dry Run] Target install path: $APP_PATH"
     log_success "[Dry Run] All preflight checks passed."
     exit 0
 fi
@@ -617,6 +628,7 @@ verify_signature() {
             if [ "$YES" -eq 1 ]; then
                 do_install=1
             else
+                [ "$QUIET" -eq 0 ] && [ "$IS_TTY" -eq 1 ] && printf "\r\033[2K"
                 printf "\n  %bℹ%b OpenSSL 3+ is required to verify the release signature.\n" "$C_SAPPHIRE" "$C_RESET" >&2
                 printf "  Install via '%s'? [Y/n]: " "$install_cmd" >&2
                 local ans=""
@@ -633,6 +645,7 @@ verify_signature() {
         fi
     fi
     if [ -z "$openssl_bin" ]; then
+        [ "$QUIET" -eq 0 ] && [ "$IS_TTY" -eq 1 ] && printf "\r\033[2K"
         log_error "openssl (OpenSSL 3) is required to verify the release signature; refusing to install unverified."
         printf "  %bℹ%b Install openssl and re-run, e.g.:\n" "$C_SAPPHIRE" "$C_RESET" >&2
         if [ "$OS" = "Darwin" ]; then
