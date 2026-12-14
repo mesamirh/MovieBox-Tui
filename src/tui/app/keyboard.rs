@@ -490,9 +490,7 @@ impl App {
                     );
                 }
                 KeyCode::Home => {
-                    if !crate::providers::models::ProviderKind::ENABLED.is_empty() {
-                        self.state.sources_list_state.select(Some(0));
-                    }
+                    self.state.sources_list_state.select(Some(0));
                 }
                 KeyCode::End => {
                     let total = crate::providers::models::ProviderKind::ENABLED.len();
