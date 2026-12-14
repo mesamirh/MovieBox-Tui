@@ -3,42 +3,24 @@
 ## [Unreleased]
 
 ### Added
-- Add `moviebox-tui update` and `uninstall [--purge] [--yes]` CLI subcommands, `install_env` diagnostics in `--doctor`, and cooperative `Esc` cancellation for in-app updates.
-- Add Linux `armv7` and per-architecture macOS (`arm64`/`x64`) release targets via `dist/targets.toml` and `scripts/dist.py`, plus `tests/installer_test.sh`.
-- Add `--doctor` CLI diagnostics, single-instance file locking, `.part.lock` download locking with RAII cleanup, and 30-day stale partial sweeping.
-- Add offline stale-cache fallback for homepage, search, and details, plus `0700`/`0600` cache permissions and poster cache size/file caps.
+- Add `moviebox-tui update` and `uninstall [--purge] [--yes]` CLI subcommands, `install_env` diagnostics in `--doctor`, single-instance file locking, and `Esc` cancellation for in-app updates.
+- Add Linux `armv7` and per-architecture macOS (`arm64`/`x64`) release targets, signed `SHA256SUMS.sig` (Ed25519) verification across installers and the self-updater, and `tests/installer_test.sh`.
+- Add offline stale-cache fallback for homepage, search, and details, `0700`/`0600` cache permissions, and poster cache size/file caps.
 - Add bracketed paste, `Ctrl+Z` suspend (Unix), `Ctrl+O` provider popup, `Ctrl+A`/`E`/`K` editing shortcuts, `Home`/`End`/`PageUp`/`PageDown`/`g`/`G` navigation, `HighContrast` theme, and two-press `d` history delete confirmation.
-- Add `SECURITY.md`, `CODEOWNERS`, `deny.toml`, and offline tests (`addons_local_server`, `fourk_fixtures`, and `properties`).
+- Add `SECURITY.md`, `CODEOWNERS`, `deny.toml`, and offline integration/property tests (`addons_local_server`, `fourk_fixtures`, `properties`).
 
 ### Fixed
-- Pass `mpv`/`IINA` custom headers with `--http-header-fields-append`, remove `--keep-running` from `iina-cli`, format Android intent `--esa headers` with eager proxy routing, and guard `mpv` tracker resume positions against buffering-time zeroing.
-- Restore Kitty keyboard enhancement flags and cursor style across `Ctrl+Z` suspend, allow Windows `AltGr` input, fix `NO_COLOR=1` legibility on light terminals with `Color::Reset`, and check `TERM` before inherited host variables.
-- Fix dotted Windows reserved filenames (`CON.2024`), Windows `ping.exe` delays and quoting in updater/uninstaller helpers, slow-link updater timeouts, and `is_termux_environment()` detection on non-Termux Android.
-- Rewrite foreign, scheme-relative, and absolute-path URLs in DASH manifests without corrupting self-closing XML tags or namespaces, scope auth forwarding to the primary host, preserve `</dash:Period>` when injecting subtitles, and skip caching dynamic MPDs.
-- Format Stremio addon catalog `extra` as `key=value&...`, include `extra` in the addon catalog cache key, and parse `videoSize` as `u64` with non-finite float guards.
-- Fix MovieBox HTTP 403 session refresh and remove double `HostsExhausted` retries; capture `#EXTVLCOPT:` headers in M3U playlists and skip quoted URLs and title commas when parsing attributes.
-- Fix filtered player-picker bounds and state reset, notification overflow badges, `pending_preview` debouncing, sidecar 3s handoff guard, and cleanup of spawned player/sidecar PIDs on quit or panic.
-- Enable `ytdl=yes` for DASH `.mpd` playback in IINA (`--mpv-ytdl=yes`), skip `ytdl-raw-options-append` on IINA, and warn when `yt-dlp` is missing.
-- Prioritize MovieBox `play-info` releases over detector/resource entries so `Edge-Cache-Cookie` and `Referer` headers are kept on duplicate URLs.
-- Escape JSON strings in the `mpv` Lua progress tracker instead of using Lua `%q`, and persist `HistoryManager::update_progress` when `completed` flips without a higher timestamped progress value.
-- Reject non-HTTP(S) download URLs, clear queued season state on invalid links, flush `segment_written` on segment completion, and tighten `hubcloud`/`hubdrive`/`greenmotors` domain checks.
-- Abort superseded search preview requests via `RequestTaskHandles` and remove duplicate provider prefixes in 4KHDHub resolve errors.
-- Check `http(s)` URLs before player launch, sanitize header fields for `mpv`/`vlc`/`yt-dlp`, block private/loopback proxy targets and redirects, pass Windows updater paths via environment variables, and update `serde_json` and `rustix` in `Cargo.lock`.
-- Pass sidecar proxy headers over `stdin`, block `https`-to-`http` redirects and non-public DNS rebinding (while keeping `.localhost`, `.local`, `.internal`, `.lan`, and `.home`), and cap subtitle, playlist, and poster sizes.
-- Write download resume metadata atomically, stage a copy before swapping on Windows `finalize`, reset `416` partials with unknown totals, and smoke-test staged updates with `--version` before replacing the binary.
-- Clear `is_fetching_streams` on the cached-episode timer path, guard poster/TV/playback/caption updates with generation tokens, serialize async config saves, record playback start only after player spawn succeeds, and merge addon refreshes by `manifest_url`.
-- Verify Ed25519 signatures on `SHA256SUMS` (`SHA256SUMS.sig`) in the self-updater, stage and smoke-test binaries in `install.sh`/`install.ps1`, add per-session bearer tokens to the loopback proxy, require validators on download resume, and salvage valid `config.json` fields on partial schema mismatches.
+- Fix Ghostty startup terminal probe replies (`i=31;OK`) leaking into the Home search bar, modal/picker hint truncation and spacing, and Home/Details/Overlay mouse click hitboxes.
+- Fix `mpv`/`IINA` header forwarding (`--http-header-fields-append`), `iina-cli` flags, IINA DASH playback (`--mpv-ytdl=yes`), Android intent header formatting, and `mpv` tracker resume guards.
+- Restore Kitty keyboard flags and cursor style across `Ctrl+Z` suspend, allow Windows `AltGr` input, fix `NO_COLOR=1` legibility on light terminals, and check `TERM` before inherited host variables.
+- Harden DASH manifest rewriting, private/loopback proxy target and redirect checks, per-session loopback proxy auth, and download resume validation (atomic metadata, `.part.lock`, `416` resets, non-HTTP(S) rejection).
+- Fix MovieBox HTTP 403 session refresh and `play-info` prioritization, M3U `#EXTVLCOPT:`/quoted-attribute parsing, Stremio `extra` caching, and stale async response guards via generation tokens.
+- Fix Windows reserved filenames (`CON.2024`), Windows updater quoting and staged swap, and Termux vs non-Termux Android detection.
 
 ### Changed
-- Require OpenSSL 3 Ed25519 verification in `install.sh` and `install.ps1` (with `MOVIEBOX_INSTALL_DIR`, `--yes`, `--quiet`, and tag binding), switch `check_release` to redirect-first checks with streamed SHA-256 and 1 KB/s stall aborts, and collapse translated README install sections to link `docs/installation.md`.
-- Replace `flexi_logger` (and transitive `chrono`) with an in-house rotating `FileLogger`, upgrade `hickory-resolver` to `0.26`, enable `overflow-checks = true` in release builds, and deduplicate four provider adapters with `delegate_provider!`.
-- Pin GitHub Actions to commit SHAs, sign `SHA256SUMS` with Ed25519 in releases and verify signatures/rollback in `install.sh` and `install.ps1`, and trim noisy bot/cron workflows.
-- Collapse repeated `RequestTaskHandles` methods into `task_slot_methods!`.
-- Clean up docs, merge `docs/known-issues.md` into `docs/debugging.md`, and note the `yt-dlp` requirement for IINA DASH playback.
-- Route providers through `DynProvider` and `DynReleaseProvider` adapters in `MovieBoxService`, add explicit path and config injection helpers, and group download-queue transitions on `AppState`.
-- Centralize subtitle fetching, poster decoding, and non-MovieBox release resolution, and remove dead or benchmark-only test files.
-- Fold `ReleaseProvider` into `Provider::episode_streams` and key `ANDROID_OPENERS_CACHE` / `FLATPAK_CACHE` on environment paths.
-- Split `keyboard.rs` key handling into focused handlers, move `tempfile` to `[dev-dependencies]`, and add a manual opt-in `live-tests.yml` workflow.
+- Require OpenSSL 3+ Ed25519 signature verification in `install.sh` and `install.ps1` (with `MOVIEBOX_INSTALL_DIR`, `--yes`, `--quiet`, and tag binding), and switch release checks to redirect-first with streamed SHA-256.
+- Replace `flexi_logger` with an in-house rotating `FileLogger`, upgrade `hickory-resolver` to `0.26`, enable `overflow-checks = true` in release builds, and pin GitHub Actions to commit SHAs.
+- Reorganize `README.md`, translated READMEs, and `docs/` (merged `docs/logging.md` into `docs/debugging.md`, removed stale/duplicate sections).
 
 ## [0.1.30] - 2026-11-18
 
