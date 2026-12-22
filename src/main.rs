@@ -1,3 +1,5 @@
+mod cli_search;
+
 use moviebox_tui::tui::app::App;
 
 #[cfg(not(target_os = "android"))]
@@ -108,6 +110,7 @@ enum Cli {
     Help,
     Version,
     Doctor,
+    Search,
     Update,
     Uninstall {
         purge: bool,
@@ -157,6 +160,7 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
                 }
                 return Ok(Cli::Doctor);
             }
+            "search" => return Ok(Cli::Search),
             "update" => {
                 if let Some(extra) = args.get(i + 1) {
                     return Err(format!("unexpected argument: {extra}"));
@@ -187,7 +191,7 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
 }
 
 const USAGE_HINT: &str =
-    "Usage: moviebox-tui [--help|--version|--doctor|update|uninstall [--purge] [--yes]]";
+    "Usage: moviebox-tui [--help|--version|--doctor|search|update|uninstall [--purge] [--yes]]";
 
 async fn run_update() -> bool {
     use std::io::Write as _;
@@ -503,6 +507,7 @@ async fn main() -> std::io::Result<()> {
             println!("    moviebox-tui [OPTIONS]");
             println!("    moviebox-tui <COMMAND>\n");
             println!("COMMANDS:");
+            println!("    search             Search without opening the TUI (search --help)");
             println!("    update             Check for, download, and install the latest release");
             println!("    uninstall          Remove this binary [--purge] [--yes]\n");
             println!("OPTIONS:");
@@ -539,6 +544,13 @@ async fn main() -> std::io::Result<()> {
         }
         Ok(Cli::Doctor) => {
             run_doctor();
+            return Ok(());
+        }
+        Ok(Cli::Search) => {
+            let code = cli_search::run(&args[2..]).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
             return Ok(());
         }
         Ok(Cli::Update) => {
