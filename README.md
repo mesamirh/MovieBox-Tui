@@ -145,6 +145,20 @@ Full documentation at [**mesamirh.github.io/MovieBox-Tui**](https://mesamirh.git
 | [Media Players](docs/players.md) | Player detection, launch options, and flags |
 | [Live TV & IPTV](docs/tv-mode.md) | M3U playlist import and channel streaming |
 | [Downloads](docs/downloads.md) | HTTP range engine, pause, and resume |
+| [Web interface](docs/web.md) | Browser UI setup, features, API, and screenshots |
+
+## Web interface
+
+MovieBox also includes a React browser interface backed by the native
+`moviebox-web` server.
+
+```powershell
+.\run-web.ps1 -RebuildFrontend
+```
+
+Open `http://127.0.0.1:8787`. The web build is password-free and intended for
+local use. See [docs/web.md](docs/web.md) for manual builds, configuration,
+development, API routes, troubleshooting, and screenshots.
 
 ## Sponsors & Contributing
 

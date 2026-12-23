@@ -16,6 +16,8 @@ ehthumbs.db
 Thumbs.db
 .AppleDouble
 .LSOverride
+.local/
+.codegraph/
 debug_*.json
 *.log
 dist/*

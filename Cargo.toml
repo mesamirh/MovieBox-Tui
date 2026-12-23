@@ -58,14 +58,63 @@ sha2 = "0.11.0"
 flate2 = "1.0.35"
 tar = "0.4.44"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+argon2 = "0.5.3"
+axum = { version = "0.8.4", default-features = false, features = ["http1", "json", "tokio", "query", "matched-path", "original-uri"] }
+tower-http = { version = "0.6.6", features = ["fs"] }
 
 [dev-dependencies]
 tempfile = "3.17.1"
 proptest = "1"
+tower = { version = "0.5.2", features = ["util"] }
+
+[features]
+default = ["tui"]
+tui = []
 
 [lib]
 name = "moviebox_tui"
 path = "src/lib.rs"
+
+[[bin]]
+name = "moviebox-tui"
+path = "src/main.rs"
+required-features = ["tui"]
+
+[[bin]]
+name = "moviebox-web"
+path = "src/bin/moviebox-web.rs"
+
+[[test]]
+name = "addons_manifest"
+required-features = ["tui"]
+
+[[test]]
+name = "error_handling"
+required-features = ["tui"]
+
+[[test]]
+name = "favorites_lifecycle"
+required-features = ["tui"]
+
+[[test]]
+name = "history_audit"
+required-features = ["tui"]
+
+[[test]]
+name = "properties"
+required-features = ["tui"]
+
+[[test]]
+name = "settings_hub"
+required-features = ["tui"]
+
+[[test]]
+name = "tui_acceptance"
+required-features = ["tui"]
+
+[[test]]
+name = "update_lifecycle"
+required-features = ["tui"]
 
 [lints.clippy]
 collapsible_else_if = "allow"

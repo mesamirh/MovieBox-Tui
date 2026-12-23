@@ -10,5 +10,12 @@ pub mod player;
 pub mod providers;
 pub mod proxy;
 pub mod service;
+#[cfg(feature = "tui")]
 pub mod tui;
+#[cfg(not(feature = "tui"))]
+pub mod tui {
+    #[path = "text.rs"]
+    pub mod text;
+}
 pub mod updater;
+pub mod web;

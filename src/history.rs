@@ -46,7 +46,7 @@ impl WatchHistoryItem {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs();
+            .as_millis() as u64;
         Self {
             provider: provider.to_string(),
             subject_id: details.id.value.clone(),
@@ -142,23 +142,28 @@ impl WatchHistoryItem {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs();
-        if self.timestamp == 0 || now < self.timestamp {
+            .as_millis() as u64;
+        let timestamp = if self.timestamp > 0 && self.timestamp < 100_000_000_000 {
+            self.timestamp.saturating_mul(1000)
+        } else {
+            self.timestamp
+        };
+        if timestamp == 0 || now < timestamp {
             return "recently".to_string();
         }
-        let delta = now - self.timestamp;
-        if delta < 60 {
+        let delta = now - timestamp;
+        if delta < 60_000 {
             "just now".to_string()
-        } else if delta < 3600 {
-            format!("{}m ago", delta / 60)
-        } else if delta < 86400 {
-            format!("{}h ago", delta / 3600)
-        } else if delta < 172800 {
+        } else if delta < 3_600_000 {
+            format!("{}m ago", delta / 60_000)
+        } else if delta < 86_400_000 {
+            format!("{}h ago", delta / 3_600_000)
+        } else if delta < 172_800_000 {
             "Yesterday".to_string()
-        } else if delta < 604800 {
-            format!("{}d ago", delta / 86400)
+        } else if delta < 604_800_000 {
+            format!("{}d ago", delta / 86_400_000)
         } else {
-            format!("{}w ago", delta / 604800)
+            format!("{}w ago", delta / 604_800_000)
         }
     }
 
@@ -225,7 +230,7 @@ impl PendingPlaybackState {
             timestamp: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
-                .as_secs(),
+                .as_millis() as u64,
             title: Some(item.title.clone()),
             cover_url: item.cover_url.clone(),
             stype: Some(item.stype),
@@ -479,7 +484,7 @@ impl HistoryManager {
         item.timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs();
+            .as_millis() as u64;
 
         let key = Self::key(&item.provider, &item.subject_id, item.season, item.episode);
         if completed {
@@ -497,7 +502,7 @@ impl HistoryManager {
                 && existing.completed == completed
                 && existing.progress_seconds >= progress
                 && (existing.timestamp >= item.timestamp
-                    || item.timestamp.saturating_sub(existing.timestamp) < 60)
+                    || item.timestamp.saturating_sub(existing.timestamp) < 60_000)
             {
                 return;
             }
@@ -532,7 +537,7 @@ impl HistoryManager {
         new_item.timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs();
+            .as_millis() as u64;
 
         self.recent.retain(|i| !Self::is_same_show(i, &new_item));
         self.recent.push(new_item);

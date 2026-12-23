@@ -144,7 +144,7 @@ local function write_state(force_completed)
         meta_json = meta_json .. ',"stream_filename":' .. json_escape(meta_stream)
     end
 
-    local now = os.time()
+    local now = os.time() * 1000
     local json = string.format(
         '{"provider":%s,"subject_id":%s,"season":%d,"episode":%d,"progress_seconds":%d,"duration_seconds":%s,"completed":%s,"timestamp":%d%s}',
         json_escape(opts.provider),
