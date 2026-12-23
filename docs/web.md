@@ -34,7 +34,17 @@ The web UI is a React/Vite single-page application in `web/`. The Rust
 
 ## Quick start
 
-From the repository root:
+From a source checkout or from a directory below the checkout:
+
+```powershell
+moviebox-tui web
+```
+
+The command builds the frontend and backend, starts the server, and opens
+`http://127.0.0.1:8787`. If the installed binary cannot locate a source
+checkout, set `MOVIEBOX_SOURCE_ROOT` to the repository root.
+
+The repository runner remains available:
 
 ```powershell
 .\run-web.ps1 -RebuildFrontend

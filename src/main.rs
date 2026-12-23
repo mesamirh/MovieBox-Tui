@@ -109,6 +109,7 @@ enum Cli {
     Version,
     Doctor,
     Update,
+    Web,
     Uninstall {
         purge: bool,
         yes: bool,
@@ -163,6 +164,12 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
                 }
                 return Ok(Cli::Update);
             }
+            "web" => {
+                if let Some(extra) = args.get(i + 1) {
+                    return Err(format!("unexpected argument: {extra}"));
+                }
+                return Ok(Cli::Web);
+            }
             "uninstall" => {
                 let (mut purge, mut yes) = (false, false);
                 for extra in &args[i + 1..] {
@@ -187,7 +194,124 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
 }
 
 const USAGE_HINT: &str =
-    "Usage: moviebox-tui [--help|--version|--doctor|update|uninstall [--purge] [--yes]]";
+    "Usage: moviebox-tui [--help|--version|--doctor|update|web|uninstall [--purge] [--yes]]";
+
+fn find_web_source_root() -> Option<std::path::PathBuf> {
+    if let Some(root) = std::env::var_os("MOVIEBOX_SOURCE_ROOT") {
+        let root = std::path::PathBuf::from(root);
+        if root.join("web").join("package.json").is_file() && root.join("Cargo.toml").is_file() {
+            return Some(root);
+        }
+    }
+
+    let mut candidates = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        candidates.push(parent.to_path_buf());
+    }
+
+    for start in candidates {
+        for dir in start.ancestors() {
+            if dir.join("web").join("package.json").is_file() && dir.join("Cargo.toml").is_file() {
+                return Some(dir.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+fn run_command(command: &str, args: &[&str], cwd: &std::path::Path) -> std::io::Result<()> {
+    let status = if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .arg("/C")
+            .arg(command)
+            .args(args)
+            .current_dir(cwd)
+            .status()?
+    } else {
+        std::process::Command::new(command)
+            .args(args)
+            .current_dir(cwd)
+            .status()?
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "{command} failed with status {status}"
+        )))
+    }
+}
+
+fn open_local_url(url: &str) {
+    if cfg!(windows) {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    } else if cfg!(target_os = "macos") {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    } else {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+fn run_web() -> std::io::Result<()> {
+    let root = find_web_source_root().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "MovieBox web source not found. Run from a checkout, or set MOVIEBOX_SOURCE_ROOT.",
+        )
+    })?;
+    let web = root.join("web");
+
+    println!("Building MovieBox web frontend...");
+    run_command(
+        if cfg!(windows) { "npm.cmd" } else { "npm" },
+        &["run", "build"],
+        &web,
+    )?;
+
+    println!("Building moviebox-web...");
+    run_command(
+        if cfg!(windows) { "cargo.exe" } else { "cargo" },
+        &["build", "--no-default-features", "--bin", "moviebox-web"],
+        &root,
+    )?;
+
+    let exe = root.join("target").join("debug").join(if cfg!(windows) {
+        "moviebox-web.exe"
+    } else {
+        "moviebox-web"
+    });
+    if !exe.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("built server not found at {}", exe.display()),
+        ));
+    }
+
+    let local = ".local";
+    let config = root.join(local).join("config");
+    let data = root.join(local).join("data");
+    let cache = root.join(local).join("cache");
+    let bind = "127.0.0.1:8787";
+    println!("Starting MovieBox web at http://{bind}");
+    open_local_url(&format!("http://{bind}/"));
+
+    std::process::Command::new(exe)
+        .current_dir(&root)
+        .env("MOVIEBOX_WEB_BIND", bind)
+        .env("MOVIEBOX_WEB_STATIC_DIR", web.join("dist"))
+        .env("MOVIEBOX_CONFIG_DIR", config)
+        .env("MOVIEBOX_DATA_DIR", data)
+        .env("MOVIEBOX_CACHE_DIR", cache)
+        .status()?;
+    Ok(())
+}
 
 async fn run_update() -> bool {
     use std::io::Write as _;
@@ -504,6 +628,7 @@ async fn main() -> std::io::Result<()> {
             println!("    moviebox-tui <COMMAND>\n");
             println!("COMMANDS:");
             println!("    update             Check for, download, and install the latest release");
+            println!("    web                Build and start the browser interface at localhost");
             println!("    uninstall          Remove this binary [--purge] [--yes]\n");
             println!("OPTIONS:");
             println!("    -h, --help           Print help information");
@@ -543,6 +668,13 @@ async fn main() -> std::io::Result<()> {
         }
         Ok(Cli::Update) => {
             if !run_update().await {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        Ok(Cli::Web) => {
+            if let Err(error) = run_web() {
+                eprintln!("failed to start MovieBox web: {error}");
                 std::process::exit(1);
             }
             return Ok(());
@@ -625,6 +757,7 @@ mod tests {
     #[test]
     fn parse_update_and_uninstall() {
         assert!(matches!(parse_cli(&args(&["update"])), Ok(Cli::Update)));
+        assert!(matches!(parse_cli(&args(&["web"])), Ok(Cli::Web)));
         assert!(parse_cli(&args(&["update", "now"])).is_err());
         assert!(matches!(
             parse_cli(&args(&["uninstall"])),

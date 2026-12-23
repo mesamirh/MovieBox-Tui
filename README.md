@@ -14,7 +14,7 @@ add-ons, Live TV, and shared settings.
 Run the web interface on Windows:
 
 ```powershell
-.\run-web.ps1 -RebuildFrontend
+moviebox-tui web
 ```
 
 Open `http://127.0.0.1:8787`.
