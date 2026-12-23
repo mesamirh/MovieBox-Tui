@@ -39,7 +39,7 @@ md-5 = "0.11.0"
 rand = "0.10.2"
 ratatui = { version = "0.30.2", default-features = false, features = ["std", "layout-cache"] }
 ratatui-crossterm = { version = "0.1.2", default-features = false, features = ["crossterm_0_29"] }
-ratatui-image = { version = "11.0.6", default-features = false }
+ratatui-image = { version = "12.0.0", default-features = false }
 ring = "0.17.14"
 scraper = "0.29.0"
 serde = { version = "1.0.228", features = ["derive"] }
