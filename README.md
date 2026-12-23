@@ -152,6 +152,8 @@ Full documentation at [**mesamirh.github.io/MovieBox-Tui**](https://mesamirh.git
 MovieBox also includes a React browser interface backed by the native
 `moviebox-web` server.
 
+![MovieBox Web home](docs/screenshots/home-current.png)
+
 ```powershell
 .\run-web.ps1 -RebuildFrontend
 ```
