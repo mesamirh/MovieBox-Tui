@@ -11,7 +11,7 @@ The web UI is a React/Vite single-page application in `web/`. The Rust
 
 ### Home
 
-![MovieBox Web home](screenshots/home.png)
+![MovieBox Web home](screenshots/home-current.png)
 
 ### Continue watching
 
