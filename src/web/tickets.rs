@@ -63,11 +63,7 @@ impl TicketStore {
 
     /// Spawns a sidecar for `source` and registers it under a fresh ticket id.
     /// Blocking: call from `spawn_blocking`.
-    pub fn create(
-        &self,
-        source: &PlaybackSource,
-        title: String,
-    ) -> Result<Arc<Ticket>, String> {
+    pub fn create(&self, source: &PlaybackSource, title: String) -> Result<Arc<Ticket>, String> {
         let subtitle = source.subtitle.clone();
         let (url, child) = crate::proxy::spawn_sidecar(
             &source.url,

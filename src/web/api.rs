@@ -129,9 +129,15 @@ pub async fn patch_config(
     let mut provider: Option<ProviderKind> = None;
     for (key, value) in obj {
         match key.as_str() {
-            "auto_update" | "moviebox_enabled" | "fourkhdhub_enabled" | "dramachi_enabled"
-            | "bdix_circleftp_enabled" | "bdix_dhakaflix_enabled" | "streaming_enabled"
-            | "tv_enabled" | "addons_enabled" => {
+            "auto_update"
+            | "moviebox_enabled"
+            | "fourkhdhub_enabled"
+            | "dramachi_enabled"
+            | "bdix_circleftp_enabled"
+            | "bdix_dhakaflix_enabled"
+            | "streaming_enabled"
+            | "tv_enabled"
+            | "addons_enabled" => {
                 if !value.is_boolean() {
                     return Err(ApiError::bad_request(format!("{key} must be a boolean")));
                 }
@@ -260,7 +266,10 @@ fn ensure_provider_enabled(state: &AppState, kind: ProviderKind) -> Result<(), A
 pub async fn list_providers(State(state): State<AppState>) -> Json<Value> {
     let cfg = state.config_snapshot();
     let mut items = Vec::new();
-    for kind in ProviderKind::ENABLED.into_iter().chain([ProviderKind::Addons]) {
+    for kind in ProviderKind::ENABLED
+        .into_iter()
+        .chain([ProviderKind::Addons])
+    {
         items.push(json!({
             "id": kind.cache_key(),
             "label": kind.label(),
@@ -507,7 +516,8 @@ async fn create_ticket_response(
 
     let stream_url = stream_path.replacen("PENDING", &ticket.id, 1);
     let subtitle_url = subtitle.map(|sub| {
-        let encoded = percent_encoding::utf8_percent_encode(&sub, percent_encoding::NON_ALPHANUMERIC);
+        let encoded =
+            percent_encoding::utf8_percent_encode(&sub, percent_encoding::NON_ALPHANUMERIC);
         format!("/api/stream/{}/sub/{encoded}", ticket.id)
     });
 
@@ -624,8 +634,8 @@ pub async fn stream(
         .await
         .map_err(|e| ApiError::bad_gateway(format!("stream proxy error: {e}")))?;
 
-    let status = StatusCode::from_u16(upstream_resp.status().as_u16())
-        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut builder = Response::builder().status(status);
     for name in [
         header::CONTENT_TYPE,
@@ -730,7 +740,9 @@ pub async fn put_history_progress(
     Json(req): Json<ProgressRequest>,
 ) -> Result<Json<Value>, ApiError> {
     if req.provider.trim().is_empty() || req.subject_id.trim().is_empty() {
-        return Err(ApiError::bad_request("provider and subject_id are required"));
+        return Err(ApiError::bad_request(
+            "provider and subject_id are required",
+        ));
     }
     let item = WatchHistoryItem {
         provider: req.provider,
@@ -820,10 +832,7 @@ pub async fn toggle_favorite(
     if req.id.trim().is_empty() {
         return Err(ApiError::bad_request("id is required"));
     }
-    let details = state
-        .service
-        .details_typed(req.provider, &req.id)
-        .await?;
+    let details = state.service.details_typed(req.provider, &req.id).await?;
     let item = FavoriteItem::from_details(req.provider.cache_key(), &details);
     let mut favorites = match state.favorites.lock() {
         Ok(favorites) => favorites,
@@ -914,9 +923,7 @@ pub struct AddonToggleRequest {
     enabled: bool,
 }
 
-pub async fn toggle_addon(
-    Json(req): Json<AddonToggleRequest>,
-) -> Result<Json<Value>, ApiError> {
+pub async fn toggle_addon(Json(req): Json<AddonToggleRequest>) -> Result<Json<Value>, ApiError> {
     let mut addons = crate::config::load_addons();
     let Some(addon) = addons
         .iter_mut()
@@ -934,9 +941,7 @@ pub struct AddonDeleteQuery {
     manifest_url: String,
 }
 
-pub async fn delete_addon(
-    Query(query): Query<AddonDeleteQuery>,
-) -> Result<Json<Value>, ApiError> {
+pub async fn delete_addon(Query(query): Query<AddonDeleteQuery>) -> Result<Json<Value>, ApiError> {
     let mut addons = crate::config::load_addons();
     let before = addons.len();
     addons.retain(|item| item.manifest_url != query.manifest_url);
@@ -1086,10 +1091,7 @@ pub async fn events(
         loop {
             match rx.recv().await {
                 Ok(message) => {
-                    return Some((
-                        Ok(Event::default().event("download").data(message)),
-                        rx,
-                    ));
+                    return Some((Ok(Event::default().event("download").data(message)), rx));
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => return None,

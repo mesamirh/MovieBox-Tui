@@ -93,11 +93,7 @@ impl Auth {
         let guard = self.guard.lock().ok()?;
         let until = guard.locked_until?;
         let now = Instant::now();
-        if until > now {
-            Some(until - now)
-        } else {
-            None
-        }
+        if until > now { Some(until - now) } else { None }
     }
 
     pub fn record_failure(&self) {
@@ -160,7 +156,8 @@ impl Auth {
     }
 
     fn sign(&self, data: &[u8]) -> String {
-        let mut mac = HmacSha256::new_from_slice(&self.session_secret).expect("hmac accepts any key");
+        let mut mac =
+            HmacSha256::new_from_slice(&self.session_secret).expect("hmac accepts any key");
         mac.update(data);
         hex_encode(&mac.finalize().into_bytes())
     }
@@ -250,8 +247,13 @@ mod tests {
     use super::*;
 
     fn auth() -> Auth {
-        Auth::new(Some("hunter2"), None, b"0123456789abcdef0123456789abcdef".to_vec(), false)
-            .expect("auth")
+        Auth::new(
+            Some("hunter2"),
+            None,
+            b"0123456789abcdef0123456789abcdef".to_vec(),
+            false,
+        )
+        .expect("auth")
     }
 
     #[test]

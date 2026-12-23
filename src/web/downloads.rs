@@ -305,7 +305,9 @@ impl DownloadManager {
                 .await
                 .is_ok_and(|meta| meta.len() > 0)
             {
-                return Err(ApiError::conflict("file already exists in download directory"));
+                return Err(ApiError::conflict(
+                    "file already exists in download directory",
+                ));
             }
 
             let filename = destination
@@ -386,14 +388,9 @@ impl DownloadManager {
             }
         };
 
-        let outcome = crate::download::download(
-            &client,
-            &source.url,
-            destination,
-            cancel.clone(),
-            report,
-        )
-        .await;
+        let outcome =
+            crate::download::download(&client, &source.url, destination, cancel.clone(), report)
+                .await;
 
         let cleanup = {
             let mut j = match job.lock() {
@@ -686,7 +683,9 @@ impl DownloadManager {
                 j.set_state(JobState::Cancelled);
                 j.path.clone()
             } else {
-                return Err(ApiError::conflict("download cannot be cancelled in its current state"));
+                return Err(ApiError::conflict(
+                    "download cannot be cancelled in its current state",
+                ));
             }
         };
         if let Some(path) = path {

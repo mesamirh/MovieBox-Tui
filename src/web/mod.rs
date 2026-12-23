@@ -74,14 +74,17 @@ fn resolve_session_secret(options: &WebOptions) -> Vec<u8> {
     let hex = auth::random_hex(32);
     let _ = std::fs::create_dir_all(&config_dir);
     if let Err(err) = crate::cache::atomic_write_file(&path, hex.as_bytes()) {
-        eprintln!("warning: could not persist web session secret ({err}); sessions reset on restart");
+        eprintln!(
+            "warning: could not persist web session secret ({err}); sessions reset on restart"
+        );
     }
     auth::hex_decode(&hex).unwrap_or_default()
 }
 
 pub fn build_state(options: &WebOptions) -> Result<AppState, String> {
     let config = crate::config::load();
-    let data_dir = crate::config::data_dir().ok_or_else(|| "unable to resolve data dir".to_string())?;
+    let data_dir =
+        crate::config::data_dir().ok_or_else(|| "unable to resolve data dir".to_string())?;
     let _ = std::fs::create_dir_all(&data_dir);
 
     let secret = resolve_session_secret(options);
@@ -132,10 +135,7 @@ pub fn router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .route("/api/streams", get(api::streams))
         .route("/api/play", post(api::play))
         .route("/api/play/tv", post(api::play_tv))
-        .route(
-            "/api/stream/{ticket}",
-            get(api::stream).head(api::stream),
-        )
+        .route("/api/stream/{ticket}", get(api::stream).head(api::stream))
         .route(
             "/api/stream/{ticket}/{*rest}",
             get(api::stream).head(api::stream),
@@ -272,7 +272,12 @@ mod tests {
     async fn health_is_public() {
         let app = test_app();
         let response = app
-            .oneshot(Request::builder().uri("/api/health").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -353,7 +358,9 @@ mod tests {
                     .uri("/api/config")
                     .header(header::COOKIE, &cookie)
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"active_provider":"dramachi","tv_enabled":false}"#))
+                    .body(Body::from(
+                        r#"{"active_provider":"dramachi","tv_enabled":false}"#,
+                    ))
                     .unwrap(),
             )
             .await
