@@ -1,0 +1,8 @@
+.git
+.codegraph
+.local
+.vercel
+target
+web/node_modules
+web/dist
+*.log

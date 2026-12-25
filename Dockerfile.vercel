@@ -1,0 +1,21 @@
+FROM node:22-bookworm-slim AS frontend
+WORKDIR /app/web
+COPY web/package*.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+FROM rust:1.94-bookworm AS backend
+WORKDIR /app
+COPY . ./
+ENV CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+RUN cargo build --locked --release --no-default-features --bin moviebox-web
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=backend /app/target/release/moviebox-web /usr/local/bin/moviebox-web
+COPY --from=frontend /app/web/dist /app/web
+COPY scripts/vercel-entrypoint.sh /usr/local/bin/vercel-entrypoint
+RUN chmod +x /usr/local/bin/vercel-entrypoint
+ENV MOVIEBOX_WEB_STATIC_DIR=/app/web MOVIEBOX_CONFIG_DIR=/tmp/moviebox/config MOVIEBOX_DATA_DIR=/tmp/moviebox/data
+ENTRYPOINT ["/usr/local/bin/vercel-entrypoint"]

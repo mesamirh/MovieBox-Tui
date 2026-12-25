@@ -207,7 +207,50 @@ pub async fn run(options: WebOptions) -> Result<(), String> {
     if options.static_dir.is_none() {
         eprintln!("no static dir configured (MOVIEBOX_WEB_STATIC_DIR); serving API only");
     }
-    let app = router(state, options.static_dir.clone());
+    let mut app = router(state, options.static_dir.clone());
+    // Hosted deployments can protect the entire application, including static
+    // assets and API routes, with HTTP Basic authentication.
+    if let Ok(password) = std::env::var("MOVIEBOX_WEB_BASIC_PASSWORD") {
+        if password.is_empty() {
+            return Err("MOVIEBOX_WEB_BASIC_PASSWORD must not be empty".into());
+        }
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, password.as_bytes());
+        let expected = ring::hmac::sign(&key, format!("moviebox:{password}").as_bytes());
+        app = app.layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let authorized = req
+                    .headers()
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Basic "))
+                    .and_then(|v| {
+                        use base64::Engine as _;
+                        base64::engine::general_purpose::STANDARD.decode(v).ok()
+                    })
+                    .is_some_and(|bytes| {
+                        ring::hmac::verify(&key, &bytes, expected.as_ref()).is_ok()
+                    });
+                async move {
+                    if authorized {
+                        next.run(req).await
+                    } else {
+                        use axum::response::IntoResponse as _;
+                        (
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            [(
+                                axum::http::header::WWW_AUTHENTICATE,
+                                "Basic realm=\"MovieBox\", charset=\"UTF-8\"",
+                            )],
+                            "Authentication required",
+                        )
+                            .into_response()
+                    }
+                }
+            },
+        ));
+    } else if std::env::var_os("VERCEL").is_some() {
+        return Err("MOVIEBOX_WEB_BASIC_PASSWORD is required on Vercel".into());
+    }
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await

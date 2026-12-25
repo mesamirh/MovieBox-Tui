@@ -1,0 +1,6 @@
+.codegraph
+.local
+target
+web/node_modules
+web/dist
+.git
