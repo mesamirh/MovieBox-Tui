@@ -183,6 +183,7 @@ pub fn build_signed_headers(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_signed_headers_with_viewer(
     method: &str,
     url: &str,
