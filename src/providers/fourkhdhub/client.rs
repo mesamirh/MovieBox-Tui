@@ -54,6 +54,11 @@ impl FourKHdHubClient {
         parser::parse_search(&self.base_url, &html)
     }
 
+    pub async fn homepage(&self) -> Result<Vec<CatalogItem>, FourKHdHubError> {
+        let html = self.fetch_text(self.base_url.clone()).await?;
+        parser::parse_search(&self.base_url, &html)
+    }
+
     async fn fetch_cached_page(&self, id: &str) -> Result<String, FourKHdHubError> {
         let url = self.provider_url(id)?;
         let key = url.as_str().to_string();

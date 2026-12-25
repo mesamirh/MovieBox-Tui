@@ -11,6 +11,7 @@ export default function Home() {
   const [tab, setTab] = useState("2");
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<CatalogItem[]>([]);
+  const [source, setSource] = useState("moviebox");
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -20,9 +21,11 @@ export default function Home() {
     setLoading(true);
     setError("");
     try {
-      const r = await api<{ items: CatalogItem[] }>(`/api/home?tab=${tab}&page=${page}`);
+      const r = await api<{ items: CatalogItem[]; source?: string }>(`/api/home?tab=${tab}&page=${page}`);
       setItems(r.items);
+      setSource(r.source ?? "moviebox");
     } catch (e) {
+      setItems([]);
       setError(e instanceof Error ? e.message : "Could not load home");
     } finally {
       setLoading(false);
@@ -150,6 +153,9 @@ export default function Home() {
         </section>
       )}
       {error && <ErrorBanner message={error} retry={() => void load()} />}
+      {!loading && !error && source === "fourkhdhub" && (
+        <p className="muted">MovieBox is unavailable. Showing the 4KHDHub homepage.</p>
+      )}
       {loading ? (
         <Loading />
       ) : items.length ? (
@@ -159,10 +165,10 @@ export default function Home() {
               <CatalogCard key={`${item.id.provider}:${item.id.value}`} item={item} />
             ))}
           </div>
-          <Pagination page={page} onPage={setPage} />
+          {source === "moviebox" && <Pagination page={page} onPage={setPage} />}
         </>
       ) : (
-        <Empty>No titles found for this tab.</Empty>
+        !error && <Empty>No titles found for this tab.</Empty>
       )}
     </section>
   );

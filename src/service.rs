@@ -26,6 +26,14 @@ impl Default for MovieBoxService {
 }
 
 impl MovieBoxService {
+    pub async fn fourk_homepage(&self) -> Result<Vec<CatalogItem>, String> {
+        let client = self
+            .fourk_client
+            .as_ref()
+            .ok_or_else(|| "4KHDHub is unavailable".to_string())?;
+        client.homepage().await.map_err(|error| error.to_string())
+    }
+
     pub fn new() -> Self {
         let http_client = crate::net::build_http_client(|| {
             crate::net::http_client_builder().timeout(std::time::Duration::from_secs(15))
