@@ -45,6 +45,7 @@ fn fallback_config() -> ResolverConfig {
     ResolverConfig::from_name_servers(servers)
 }
 
+#[cfg(not(target_os = "android"))]
 fn build_resolver() -> TokioResolver {
     let mut builder = match TokioResolver::builder_tokio() {
         Ok(builder) => builder,
@@ -55,6 +56,16 @@ fn build_resolver() -> TokioResolver {
             TokioResolver::builder_with_config(fallback_config(), Default::default())
         }
     };
+    builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+    builder.build().expect("resolver build")
+}
+
+#[cfg(target_os = "android")]
+fn build_resolver() -> TokioResolver {
+    log::warn!(
+        "android system DNS needs an initialized ndk-context, which termux does not provide; using public DNS (Cloudflare/Google/Quad9)"
+    );
+    let mut builder = TokioResolver::builder_with_config(fallback_config(), Default::default());
     builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
     builder.build().expect("resolver build")
 }
