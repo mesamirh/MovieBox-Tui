@@ -154,7 +154,7 @@ export default function Home() {
       )}
       {error && <ErrorBanner message={error} retry={() => void load()} />}
       {!loading && !error && source === "fourkhdhub" && (
-        <p className="muted">MovieBox is unavailable. Showing the 4KHDHub homepage.</p>
+        <p className="muted">MovieBox is unavailable. Showing the 4KHDHub catalog.</p>
       )}
       {loading ? (
         <Loading />
@@ -165,7 +165,7 @@ export default function Home() {
               <CatalogCard key={`${item.id.provider}:${item.id.value}`} item={item} />
             ))}
           </div>
-          {source === "moviebox" && <Pagination page={page} onPage={setPage} />}
+          <Pagination page={page} onPage={setPage} hasNext={page < 50 && (source === "moviebox" || items.length >= 18)} />
         </>
       ) : (
         !error && <Empty>No titles found for this tab.</Empty>

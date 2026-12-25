@@ -54,8 +54,28 @@ impl FourKHdHubClient {
         parser::parse_search(&self.base_url, &html)
     }
 
-    pub async fn homepage(&self) -> Result<Vec<CatalogItem>, FourKHdHubError> {
-        let html = self.fetch_text(self.base_url.clone()).await?;
+    pub async fn homepage(
+        &self,
+        tab: &str,
+        page: usize,
+    ) -> Result<Vec<CatalogItem>, FourKHdHubError> {
+        let category = match tab {
+            "1" => "category/movies/",
+            "3" => "category/series/",
+            "4" => "category/anime/",
+            "2" => "",
+            _ => return Err(FourKHdHubError::InvalidUrl("unknown catalog tab".into())),
+        };
+        let path = if page <= 1 {
+            category.to_string()
+        } else {
+            format!("{category}page/{page}/")
+        };
+        let url = self
+            .base_url
+            .join(&path)
+            .map_err(|_| FourKHdHubError::InvalidUrl(path))?;
+        let html = self.fetch_text(url).await?;
         parser::parse_search(&self.base_url, &html)
     }
 

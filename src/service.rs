@@ -26,12 +26,15 @@ impl Default for MovieBoxService {
 }
 
 impl MovieBoxService {
-    pub async fn fourk_homepage(&self) -> Result<Vec<CatalogItem>, String> {
+    pub async fn fourk_homepage(&self, tab: &str, page: usize) -> Result<Vec<CatalogItem>, String> {
         let client = self
             .fourk_client
             .as_ref()
             .ok_or_else(|| "4KHDHub is unavailable".to_string())?;
-        client.homepage().await.map_err(|error| error.to_string())
+        client
+            .homepage(tab, page)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub fn new() -> Self {

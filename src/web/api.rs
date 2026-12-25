@@ -304,23 +304,14 @@ pub async fn home(
         Err(error) => {
             // The MovieBox feed can be unavailable from hosted environments.
             // Offer the existing 4KHDHub front page when that provider is enabled.
-            if page == 1
-                && matches!(tab.as_str(), "2" | "1" | "3")
+            if matches!(tab.as_str(), "2" | "1" | "3" | "4")
                 && state.config_snapshot().fourkhdhub_enabled
-                && let Ok(mut items) = state.service.fourk_homepage().await
+                && let Ok(items) = state.service.fourk_homepage(&tab, page).await
             {
-                use crate::providers::models::MediaType;
-                match tab.as_str() {
-                    "1" => items.retain(|item| matches!(item.media_type, MediaType::Movie)),
-                    "3" => items.retain(|item| matches!(item.media_type, MediaType::Series)),
-                    _ => {}
-                }
-                if !items.is_empty() {
-                    return Ok(Json(json!({
-                        "tab": tab, "page": page, "items": items,
-                        "metrics": {}, "source": "fourkhdhub"
-                    })));
-                }
+                return Ok(Json(json!({
+                    "tab": tab, "page": page, "items": items,
+                    "metrics": {}, "source": "fourkhdhub"
+                })));
             }
             return Err(ApiError::bad_gateway(format!(
                 "MovieBox feed unavailable: {error}"

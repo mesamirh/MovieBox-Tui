@@ -26,6 +26,6 @@ export function ErrorBanner({ message, retry }: { message: string; retry?: () =>
 
 export function Loading({ label = "Loading…" }: { label?: string }) { return <div className="loading">{label}</div>; }
 export function Empty({ children }: { children: React.ReactNode }) { return <div className="empty">{children}</div>; }
-export function Pagination({ page, onPage }: { page: number; onPage: (page: number) => void }) {
-  return <div className="pagination"><button className="button ghost" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button><span>Page {page}</span><button className="button ghost" onClick={() => onPage(page + 1)}>Next</button></div>;
+export function Pagination({ page, onPage, hasNext = true }: { page: number; onPage: (page: number) => void; hasNext?: boolean }) {
+  return <div className="pagination"><button className="button ghost" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button><span>Page {page}</span><button className="button ghost" disabled={!hasNext} onClick={() => onPage(page + 1)}>Next</button></div>;
 }
