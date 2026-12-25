@@ -15,6 +15,9 @@ const BUILD_TAG_SALT: &str = "oneroom";
 const BUILD_TAG_HEADER: reqwest::header::HeaderName =
     reqwest::header::HeaderName::from_static("x-client-build");
 const BUILD_TAG_INFO_KEY: &str = "X-Client-Build";
+const VIEWER_ADDRESS_HEADER: reqwest::header::HeaderName =
+    reqwest::header::HeaderName::from_static("cloudfront-viewer-address");
+pub(crate) const DEFAULT_VIEWER_ADDRESS: &str = "0.0.0.0:443";
 
 fn build_tag_stamp(ts_ms: u64, rand_part: u32) -> String {
     format!("{}{:03}000{}", ts_ms / 1000, ts_ms % 1000, rand_part)
@@ -168,6 +171,28 @@ pub fn build_signed_headers(
     client_info: &str,
     spoofed_ip: &str,
 ) -> reqwest::header::HeaderMap {
+    build_signed_headers_with_viewer(
+        method,
+        url,
+        body,
+        auth_token,
+        user_agent,
+        client_info,
+        spoofed_ip,
+        Some(DEFAULT_VIEWER_ADDRESS),
+    )
+}
+
+pub fn build_signed_headers_with_viewer(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    auth_token: Option<&str>,
+    user_agent: &str,
+    client_info: &str,
+    spoofed_ip: &str,
+    viewer_address: Option<&str>,
+) -> reqwest::header::HeaderMap {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -214,6 +239,9 @@ pub fn build_signed_headers(
         reqwest::header::HeaderName::from_static("x-forwarded-for"),
         spoofed_ip,
     );
+    if let Some(viewer_address) = viewer_address {
+        insert_header(&mut headers, VIEWER_ADDRESS_HEADER, viewer_address);
+    }
 
     if let Some(token) = auth_token {
         let bearer = format!("Bearer {}", token);
@@ -441,5 +469,43 @@ mod tests {
             .expect("x-client-info header present");
         let parsed: serde_json::Value = serde_json::from_str(info).expect("valid JSON");
         assert_eq!(parsed["X-Client-Build"], tag);
+        assert_eq!(
+            headers
+                .get("cloudfront-viewer-address")
+                .and_then(|v| v.to_str().ok()),
+            Some("0.0.0.0:443")
+        );
+    }
+
+    #[test]
+    fn test_build_signed_headers_with_viewer_none_omits_header() {
+        let (_, client_info) = generate_client_info_and_ua();
+        let stock = build_signed_headers_with_viewer(
+            "GET",
+            "https://api.example.com/path",
+            None,
+            None,
+            "ua",
+            &client_info,
+            "1.2.3.4",
+            None,
+        );
+        assert!(stock.get("cloudfront-viewer-address").is_none());
+        let fixed = build_signed_headers_with_viewer(
+            "GET",
+            "https://api.example.com/path",
+            None,
+            None,
+            "ua",
+            &client_info,
+            "1.2.3.4",
+            Some(DEFAULT_VIEWER_ADDRESS),
+        );
+        assert_eq!(
+            fixed
+                .get("cloudfront-viewer-address")
+                .and_then(|v| v.to_str().ok()),
+            Some("0.0.0.0:443")
+        );
     }
 }
