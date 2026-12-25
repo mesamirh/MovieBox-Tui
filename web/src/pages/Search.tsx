@@ -9,11 +9,12 @@ export default function Search() {
   const initialQ = params.get("q") || "";
   const [q, setQ] = useState(initialQ);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [provider, setProvider] = useState(params.get("provider") || "");
+  const [provider, setProvider] = useState(params.get("provider") || "all");
   const [items, setItems] = useState<CatalogItem[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [error, setError] = useState("");
+  const [unavailable, setUnavailable] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const page = Number(params.get("page") || 1);
 
@@ -22,7 +23,6 @@ export default function Search() {
       .then((r) => {
         const available = r.items.filter((x) => x.enabled && x.available);
         setProviders(available);
-        setProvider((current) => current || params.get("provider") || r.active || available[0]?.id || "");
       })
       .catch((e) => setError(e instanceof Error ? e.message : "Could not load providers"));
   }, [params]);
@@ -43,17 +43,28 @@ export default function Search() {
 
   useEffect(() => {
     const search = params.get("q");
-    if (!search || !provider) {
+    if (!search || !provider || (provider === "all" && !providers.length)) {
       setItems([]);
+      setUnavailable([]);
       return;
     }
+    let cancelled = false;
     setLoading(true);
     setError("");
-    void api<{ items: CatalogItem[] }>(`/api/search?provider=${encodeURIComponent(provider)}&q=${encodeURIComponent(search)}&page=${page}`)
-      .then((r) => setItems(r.items))
-      .catch((e) => setError(e instanceof Error ? e.message : "Search failed"))
-      .finally(() => setLoading(false));
-  }, [params, provider, page]);
+    setUnavailable([]);
+    const selected = provider === "all" ? providers.map((p) => p.id) : [provider];
+    void Promise.allSettled(selected.map(async (id) => {
+      const result = await api<{ items: CatalogItem[] }>(`/api/search?provider=${encodeURIComponent(id)}&q=${encodeURIComponent(search)}&page=${page}`);
+      return result.items;
+    })).then((results) => {
+      if (cancelled) return;
+      const failures = selected.filter((_, index) => results[index].status === "rejected");
+      setUnavailable(failures.map(providerLabel));
+      setItems(results.flatMap((result) => result.status === "fulfilled" ? result.value : []));
+      if (failures.length === selected.length) setError("Search providers are currently unavailable. Try again or select another provider.");
+    }).finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [params, provider, page, providers]);
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -116,7 +127,7 @@ export default function Search() {
           )}
         </div>
         <select value={provider} onChange={(e) => setProvider(e.target.value)}>
-          <option value="">Provider</option>
+          <option value="all">All providers</option>
           {providers.map((p) => (
             <option key={p.id} value={p.id}>
               {p.label || providerLabel(p.id)}
@@ -126,6 +137,9 @@ export default function Search() {
         <button className="button primary">Search</button>
       </form>
       {error && <ErrorBanner message={error} />}
+      {!error && unavailable.length > 0 && (
+        <p className="muted">Unavailable providers: {unavailable.join(", ")}. Showing results from available providers.</p>
+      )}
       {!params.get("q") ? (
         <Empty>Enter a title to search.</Empty>
       ) : loading ? (
