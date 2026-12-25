@@ -28,3 +28,5 @@ docs/changelog.md
 docs/contributing.md
 MEMORY.md
 __pycache__/
+.vercel
+.env*
