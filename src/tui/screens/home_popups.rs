@@ -210,6 +210,26 @@ pub(super) fn render_search_suggestions(
     };
     frame.render_stateful_widget(list, list_area, &mut list_state);
 }
+pub(super) fn provider_pill_text(state: &AppState, is_ultra_compact: bool) -> String {
+    if state.is_tv_mode {
+        return String::new();
+    }
+    if state.active_provider == crate::providers::models::ProviderKind::Addons {
+        return "[Addons]".to_string();
+    }
+    let ctrl_p = if is_ultra_compact {
+        "P"
+    } else {
+        crate::tui::text::CTRL_P_STR
+    };
+    let label = state.active_provider.label();
+    if is_ultra_compact {
+        format!("[{label}]")
+    } else {
+        format!("[{label} | {ctrl_p}]")
+    }
+}
+
 pub fn search_bar_provider_pill_rect(search_card_area: Rect, state: &AppState) -> Rect {
     let inner_width = search_card_area.width.saturating_sub(4);
     let inner_row_area = Rect {
@@ -219,24 +239,7 @@ pub fn search_bar_provider_pill_rect(search_card_area: Rect, state: &AppState) -
         height: 1,
     };
     let is_ultra_compact = search_card_area.width < 58;
-    let ctrl_p = if is_ultra_compact {
-        "P"
-    } else {
-        crate::tui::text::CTRL_P_STR
-    };
-    let sep = if state.basic_terminal { "-" } else { "·" };
-    let pill_text = if state.is_tv_mode {
-        String::new()
-    } else if state.active_provider == crate::providers::models::ProviderKind::Addons {
-        "[Addons]".to_string()
-    } else {
-        let label = state.active_provider.label();
-        if is_ultra_compact {
-            format!("[{label}]")
-        } else {
-            format!("[{label} {sep} {ctrl_p}]")
-        }
-    };
+    let pill_text = provider_pill_text(state, is_ultra_compact);
     let pill_width = crate::tui::text::width(&pill_text) as u16;
     if pill_width == 0 {
         return Rect::default();

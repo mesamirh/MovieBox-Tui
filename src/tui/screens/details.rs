@@ -1642,9 +1642,7 @@ fn draw_details_lower(
             "Choose an audio track to load streams.".to_string()
         } else if let Some(error) = &state.stream_error {
             if error.contains("No stream sources") || error.contains("No streams available") {
-                format!(
-                    "No streams available on {provider_label}.  [r] Retry   [Tab] Change audio/season"
-                )
+                format!("No streams available on {provider_label}.  [Tab] Change audio/season")
             } else if let Some(stripped) =
                 error.strip_prefix("Provider is temporarily unavailable: ")
             {
@@ -1655,9 +1653,7 @@ fn draw_details_lower(
         } else if is_loading_streams {
             loading_streams_text.clone()
         } else if state.has_streams_settled && state.selected_resources.is_empty() {
-            format!(
-                "No stream sources found on {provider_label}.  [r] Retry   [Tab] Change audio/season"
-            )
+            format!("No stream sources found on {provider_label}.  [Tab] Change audio/season")
         } else {
             loading_streams_text.clone()
         };

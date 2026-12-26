@@ -370,11 +370,11 @@ fn render_general_settings(frame: &mut Frame, area: Rect, state: &AppState, them
             .as_deref()
             .filter(|k| !k.is_empty() && *k != "auto")
         {
-            settings_player_label(Some(key))
+            settings_player_label(Some(key)).to_string()
         } else if let Some(first) = state.available_players.first() {
-            settings_player_label(Some(first.config_key()))
+            format!("Auto ({})", settings_player_label(Some(first.config_key())))
         } else {
-            settings_player_label(None)
+            settings_player_label(None).to_string()
         };
         let value_spans = vec![Span::styled(
             player_name,

@@ -13,10 +13,10 @@ use ratatui::{
 
 #[cfg(test)]
 use super::home_popups::suggestion_source_badge;
+use super::home_popups::{provider_pill_text, render_provider_popup, render_search_suggestions};
 pub use super::home_popups::{
     provider_popup_bounds, search_bar_provider_pill_rect, search_suggestions_bounds,
 };
-use super::home_popups::{render_provider_popup, render_search_suggestions};
 
 pub fn search_results_layout(area: Rect) -> (Rect, Rect) {
     let top_pad = if area.height >= 14 { 1 } else { 0 };
@@ -298,7 +298,6 @@ fn render_search_state(
             lines.push(Line::from(""));
 
             let is_compact_btn = area.width < 56;
-            let sep = if is_compact_btn { "  " } else { "        " };
             let is_history_or_fav = state.search_query.trim().eq_ignore_ascii_case("/history")
                 || state.search_query.trim().eq_ignore_ascii_case("/favorites");
             if state.search_query.trim().eq_ignore_ascii_case("/history") {
@@ -322,43 +321,38 @@ fn render_search_state(
             } else {
                 theme.subtext1
             };
+            let dim_s = if modal_active {
+                theme.muted
+            } else {
+                theme.text_dim
+            };
             let key_s = if modal_active {
                 theme.muted
             } else {
                 theme.shortcut
             };
+            let (sep, clear_action, try_action) =
+                no_results_action_labels(next_provider.label(), is_compact_btn);
             let pills = if is_history_or_fav {
                 vec![]
             } else if state.is_tv_mode {
-                let btn_label = if is_compact_btn {
-                    "[ Clear ("
-                } else {
-                    "[ Clear Search ("
-                };
                 vec![
-                    Span::styled(btn_label, sub_s),
+                    Span::styled("[", dim_s),
                     Span::styled("c", key_s),
-                    Span::styled(") ]", sub_s),
+                    Span::styled("] ", dim_s),
+                    Span::styled(clear_action, sub_s),
                 ]
             } else {
-                let btn2_label = if is_compact_btn {
-                    "[ Clear ("
-                } else {
-                    "[ Clear Search ("
-                };
-                let btn1_label = if is_compact_btn {
-                    "[ Try Provider (".to_string()
-                } else {
-                    format!("[ Try on {} (", next_provider.label())
-                };
                 vec![
-                    Span::styled(btn1_label, sub_s),
+                    Span::styled("[", dim_s),
                     Span::styled(ctrl_p, key_s),
-                    Span::styled(") ]", sub_s),
+                    Span::styled("] ", dim_s),
+                    Span::styled(try_action, sub_s),
                     Span::raw(sep),
-                    Span::styled(btn2_label, sub_s),
+                    Span::styled("[", dim_s),
                     Span::styled("c", key_s),
-                    Span::styled(") ]", sub_s),
+                    Span::styled("] ", dim_s),
+                    Span::styled(clear_action, sub_s),
                 ]
             };
 
@@ -491,6 +485,20 @@ fn render_search_state(
     }
 }
 
+fn no_results_action_labels(
+    next_provider_label: &str,
+    is_compact: bool,
+) -> (&'static str, &'static str, String) {
+    let sep = if is_compact { "  " } else { "      " };
+    let clear_action = if is_compact { "Clear" } else { "Clear Search" };
+    let try_action = if is_compact {
+        "Try Provider".to_string()
+    } else {
+        format!("Try on {next_provider_label}")
+    };
+    (sep, clear_action, try_action)
+}
+
 pub(crate) fn no_results_button_hitboxes(
     area: Rect,
     next_provider_label: &str,
@@ -499,28 +507,23 @@ pub(crate) fn no_results_button_hitboxes(
     tv_empty_playlist: bool,
 ) -> (Rect, Rect) {
     let is_compact_btn = area.width < 56;
+    let (sep, clear_action, try_action) =
+        no_results_action_labels(next_provider_label, is_compact_btn);
+    let btn2_w = (4 + clear_action.len()) as u16;
     if is_tv_mode {
-        let btn_w = if is_compact_btn { 13 } else { 20 };
-        let start_x = area.x + area.width.saturating_sub(btn_w) / 2;
+        let start_x = area.x + area.width.saturating_sub(btn2_w) / 2;
         let card_height: u16 = if tv_empty_playlist { 4 } else { 3 };
         let card_y = area.y + area.height.saturating_sub(card_height) / 3;
         let btn = Rect {
             x: start_x,
             y: card_y + card_height - 1,
-            width: btn_w,
+            width: btn2_w,
             height: 1,
         };
         (Rect::default(), btn)
     } else {
-        let (btn1_w, btn2_w, sep_w) = if is_compact_btn {
-            (19 + ctrl_p.len() as u16, 13, 2)
-        } else {
-            (
-                (14 + next_provider_label.len() + ctrl_p.len()) as u16,
-                20,
-                8,
-            )
-        };
+        let btn1_w = (3 + ctrl_p.len() + try_action.len()) as u16;
+        let sep_w = sep.len() as u16;
         let total_w = btn1_w + sep_w + btn2_w;
         let start_x = area.x + area.width.saturating_sub(total_w) / 2;
         let card_y = area.y + area.height.saturating_sub(3) / 3;
@@ -1024,22 +1027,9 @@ fn render_search_bar(
         };
 
         let is_ultra_compact = area.width < 58;
-        let ctrl_p = if is_ultra_compact {
-            "P"
-        } else {
-            crate::tui::text::CTRL_P_STR
-        };
-
         let is_query_empty = state.search_query.is_empty();
         let (pill_text, pill_style) = if state.show_provider_popup {
-            let label = state.active_provider.label();
-            let text = if is_ultra_compact {
-                format!("[{label}]")
-            } else {
-                format!("[{label} | {ctrl_p}]")
-            };
-            let style = theme.muted;
-            (text, style)
+            (provider_pill_text(state, is_ultra_compact), theme.muted)
         } else if modal_active {
             let text = if !is_query_empty {
                 if is_ultra_compact {
@@ -1047,17 +1037,8 @@ fn render_search_bar(
                 } else {
                     "[Enter] Search".to_string()
                 }
-            } else if state.is_tv_mode {
-                String::new()
-            } else if state.active_provider == crate::providers::models::ProviderKind::Addons {
-                "[Addons]".to_string()
             } else {
-                let label = state.active_provider.label();
-                if is_ultra_compact {
-                    format!("[{label}]")
-                } else {
-                    format!("[{label} | {ctrl_p}]")
-                }
+                provider_pill_text(state, is_ultra_compact)
             };
             (text, theme.muted)
         } else if !is_query_empty {
@@ -1076,7 +1057,7 @@ fn render_search_bar(
         } else if state.is_tv_mode {
             (String::new(), Style::default())
         } else if state.active_provider == crate::providers::models::ProviderKind::Addons {
-            let text = "[Addons]".to_string();
+            let text = provider_pill_text(state, is_ultra_compact);
             let style = if state.basic_terminal {
                 theme.teal
             } else {
@@ -1084,12 +1065,7 @@ fn render_search_bar(
             };
             (text, style)
         } else {
-            let label = state.active_provider.label();
-            let text = if is_ultra_compact {
-                format!("[{label}]")
-            } else {
-                format!("[{label} | {ctrl_p}]")
-            };
+            let text = provider_pill_text(state, is_ultra_compact);
             let style = if state.basic_terminal {
                 theme.sapphire
             } else {
@@ -1231,7 +1207,11 @@ fn render_search_bar(
                     ))
                 }
             } else if total == 1 {
-                Some("1 result".to_string())
+                if area.width < 45 {
+                    Some("1 result".to_string())
+                } else {
+                    Some(format!("1 result  |  {}", state.active_provider.label()))
+                }
             } else if area.width < 45 {
                 Some(format!("{}/{}", selected_num, total))
             } else {
@@ -1243,7 +1223,13 @@ fn render_search_bar(
                 ))
             }
         } else if view == SearchViewState::NoResults {
-            Some("0 results".to_string())
+            if area.width < 45 || state.is_tv_mode {
+                Some("0 results".to_string())
+            } else {
+                Some(format!("0 results  |  {}", state.active_provider.label()))
+            }
+        } else if view == SearchViewState::Error && !state.is_tv_mode && area.width >= 45 {
+            Some(state.active_provider.label().to_string())
         } else {
             None
         };

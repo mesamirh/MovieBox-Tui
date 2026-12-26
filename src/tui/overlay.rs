@@ -484,30 +484,30 @@ fn notification_badge(kind: NotificationKind, basic_terminal: bool) -> &'static 
     match kind {
         NotificationKind::Info => {
             if basic_terminal {
-                "i INFO"
+                "i Info"
             } else {
-                "ℹ INFO"
+                "ℹ Info"
             }
         }
         NotificationKind::Success => {
             if basic_terminal {
-                "+ SUCCESS"
+                "+ Success"
             } else {
-                "✔ SUCCESS"
+                "✔ Success"
             }
         }
         NotificationKind::Warning => {
             if basic_terminal {
-                "! WARNING"
+                "! Warning"
             } else {
-                "⚠ WARNING"
+                "⚠ Warning"
             }
         }
         NotificationKind::Error => {
             if basic_terminal {
-                "x ERROR"
+                "x Error"
             } else {
-                "✖ ERROR"
+                "✖ Error"
             }
         }
     }
@@ -691,7 +691,7 @@ pub fn notifications(
             .title_bottom(
                 Line::from(vec![Span::styled(
                     format!(" {countdown_bar} "),
-                    badge_style.add_modifier(Modifier::DIM),
+                    theme.overlay0,
                 )])
                 .alignment(Alignment::Right),
             )
