@@ -80,7 +80,6 @@ panic = "abort"
 strip = true
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-mimalloc = "0.1.52"
 hickory-resolver = { version = "0.26", default-features = false, features = ["system-config", "tokio"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

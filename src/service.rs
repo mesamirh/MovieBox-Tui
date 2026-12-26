@@ -444,24 +444,60 @@ impl MovieBoxService {
         id: &str,
         url: &str,
     ) -> Option<Arc<image::DynamicImage>> {
+        self.fetch_and_decode_cached_poster_cancellable(namespace, id, Some(url), None)
+            .await
+    }
+
+    pub async fn fetch_and_decode_cached_poster_cancellable(
+        &self,
+        namespace: &str,
+        id: &str,
+        url: Option<&str>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Option<Arc<image::DynamicImage>> {
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            return None;
+        }
         let ns = namespace.to_string();
         let id_owned = id.to_string();
         if let Ok(Some(bytes)) = tokio::task::spawn_blocking(move || {
             crate::cache::get_namespaced_image_cache(&ns, &id_owned)
         })
         .await
-            && let Some(img) = decode_poster(bytes).await
         {
-            return Some(img);
+            if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                return None;
+            }
+            let upgrade_cache = bytes.len() > 256 * 1024;
+            if let Some((img, compact)) =
+                decode_poster_internal(Arc::from(bytes), upgrade_cache).await
+            {
+                if let Some(compact_bytes) = compact {
+                    let ns = namespace.to_string();
+                    let id_owned = id.to_string();
+                    tokio::task::spawn_blocking(move || {
+                        crate::cache::set_namespaced_image_cache(&ns, &id_owned, &compact_bytes);
+                    });
+                }
+                return Some(img);
+            }
+        }
+        let url = url.filter(|u| !u.is_empty())?;
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            return None;
         }
         let bytes = Arc::<[u8]>::from(self.fetch_poster_bytes(url).await?);
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            return None;
+        }
+        let (img, compact) = decode_poster_internal(Arc::clone(&bytes), true).await?;
         let ns = namespace.to_string();
         let id_owned = id.to_string();
-        let bytes_for_cache = Arc::clone(&bytes);
         tokio::task::spawn_blocking(move || {
-            crate::cache::set_namespaced_image_cache(&ns, &id_owned, &bytes_for_cache);
+            let to_store = compact.as_deref().unwrap_or(&bytes);
+            crate::cache::set_namespaced_image_cache(&ns, &id_owned, to_store);
         });
-        decode_poster_arc(bytes).await
+        Some(img)
     }
 
     pub async fn download_subtitle_file(
@@ -546,36 +582,110 @@ pub async fn fetch_subtitle_bytes(
     Ok(body)
 }
 
+type PosterDecodeResult = Option<(Arc<image::DynamicImage>, Option<Vec<u8>>)>;
+
+struct PosterDecodeJob {
+    bytes: Arc<[u8]>,
+    reencode: bool,
+    tx: tokio::sync::oneshot::Sender<PosterDecodeResult>,
+}
+
+static POSTER_DECODER_TX: std::sync::LazyLock<tokio::sync::mpsc::UnboundedSender<PosterDecodeJob>> =
+    std::sync::LazyLock::new(|| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<PosterDecodeJob>();
+        let _ = std::thread::Builder::new()
+            .name("poster-decode".to_string())
+            .spawn(move || {
+                while let Some(job) = rx.blocking_recv() {
+                    let result = decode_poster_blocking(&job.bytes, job.reencode);
+                    let _ = job.tx.send(result);
+                }
+            });
+        tx
+    });
+
 pub async fn decode_poster(bytes: Vec<u8>) -> Option<Arc<image::DynamicImage>> {
     decode_poster_arc(Arc::from(bytes)).await
 }
 
 async fn decode_poster_arc(bytes: Arc<[u8]>) -> Option<Arc<image::DynamicImage>> {
-    tokio::task::spawn_blocking(move || {
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(8192);
-        limits.max_image_height = Some(8192);
-        limits.max_alloc = Some(128 * 1024 * 1024);
-        let cursor = std::io::Cursor::new(bytes.to_vec());
-        let mut reader = image::ImageReader::new(cursor).with_guessed_format().ok()?;
-        reader.limits(limits);
-        let img = match reader.decode() {
-            Ok(img) => img,
-            Err(e) => {
-                log::warn!("poster decode rejected ({} bytes): {e}", bytes.len());
-                return None;
-            }
-        };
-        const MAX_DIM: u32 = 512;
-        let downscaled = if img.width().max(img.height()) <= MAX_DIM {
-            img
-        } else {
-            img.resize(MAX_DIM, MAX_DIM, image::imageops::FilterType::Triangle)
-        };
-        Some(Arc::new(downscaled))
-    })
-    .await
-    .ok()?
+    decode_poster_internal(bytes, false)
+        .await
+        .map(|(img, _)| img)
+}
+
+async fn decode_poster_internal(bytes: Arc<[u8]>, reencode: bool) -> PosterDecodeResult {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if POSTER_DECODER_TX
+        .send(PosterDecodeJob {
+            bytes,
+            reencode,
+            tx,
+        })
+        .is_err()
+    {
+        return None;
+    }
+    rx.await.ok().flatten()
+}
+
+fn encode_compact_poster(img: &image::DynamicImage) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    if img.color().has_alpha() {
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .ok()?;
+    } else {
+        let rgb = img.to_rgb8();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88);
+        image::ImageEncoder::write_image(
+            encoder,
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .ok()?;
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+fn decode_poster_blocking(bytes: &[u8], reencode: bool) -> PosterDecodeResult {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    let cursor = std::io::Cursor::new(bytes);
+    let mut reader = image::ImageReader::new(cursor).with_guessed_format().ok()?;
+    reader.limits(limits);
+    let img = match reader.decode() {
+        Ok(img) => img,
+        Err(e) => {
+            log::warn!("poster decode rejected ({} bytes): {e}", bytes.len());
+            return None;
+        }
+    };
+    const MAX_DIM: u32 = 512;
+    const PRESCALE_DIM: u32 = 1024;
+    let max_side = img.width().max(img.height());
+    let downscaled = if max_side <= MAX_DIM {
+        img
+    } else if max_side > PRESCALE_DIM {
+        let coarse = img.resize(
+            PRESCALE_DIM,
+            PRESCALE_DIM,
+            image::imageops::FilterType::Nearest,
+        );
+        drop(img);
+        coarse.resize(MAX_DIM, MAX_DIM, image::imageops::FilterType::Triangle)
+    } else {
+        img.resize(MAX_DIM, MAX_DIM, image::imageops::FilterType::Triangle)
+    };
+    let compact_bytes = if reencode && max_side > MAX_DIM {
+        encode_compact_poster(&downscaled)
+    } else {
+        None
+    };
+    Some((Arc::new(downscaled), compact_bytes))
 }
 
 pub fn metric_value(item: &serde_json::Value, keys: &[&str]) -> Option<f64> {
@@ -731,11 +841,21 @@ mod tests {
         img.write_to(&mut buffer, image::ImageFormat::Png).unwrap();
         let bytes = buffer.into_inner();
 
-        let decoded = decode_poster(bytes).await.unwrap();
+        let decoded = decode_poster(bytes.clone()).await.unwrap();
         assert!(decoded.width() <= 512);
         assert!(decoded.height() <= 512);
         assert_eq!(decoded.width(), 512);
         assert_eq!(decoded.height(), 384);
+
+        let (re_img, compact) = decode_poster_internal(Arc::from(bytes), true)
+            .await
+            .unwrap();
+        assert_eq!(re_img.width(), 512);
+        let compact_bytes = compact.expect("oversized image should emit compact bytes");
+        assert!(!compact_bytes.is_empty());
+        let re_decoded = decode_poster(compact_bytes).await.unwrap();
+        assert_eq!(re_decoded.width(), 512);
+        assert_eq!(re_decoded.height(), 384);
     }
 
     #[test]

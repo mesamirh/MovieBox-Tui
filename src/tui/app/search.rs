@@ -740,62 +740,15 @@ impl App {
 
                 tokio::spawn(async move {
                     let _permit = permit;
-                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        tx.send(Action::SearchPosterLoaded(id, None, generation))
-                            .ok();
-                        return;
-                    }
-                    let id_clone = id.clone();
-                    if let Ok(Some(bytes)) = tokio::task::spawn_blocking({
-                        let id_c = id_clone.clone();
-                        move || crate::cache::get_namespaced_image_cache("posters", &id_c)
-                    })
-                    .await
-                    {
-                        if let Some(img) = crate::service::decode_poster(bytes).await {
-                            tx.send(Action::SearchPosterLoaded(id_clone, Some(img), generation))
-                                .ok();
-                            return;
-                        }
-                    }
-
-                    let resolved_url = cover_url;
-
-                    if let Some(url) = resolved_url {
-                        if !url.is_empty() {
-                            if let Some(bytes) = service.fetch_poster_bytes(&url).await {
-                                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                                    tx.send(Action::SearchPosterLoaded(id, None, generation))
-                                        .ok();
-                                    return;
-                                }
-                                let bytes_clone = bytes.clone();
-                                let id_c = id.clone();
-                                let _ = tokio::task::spawn_blocking(move || {
-                                    crate::cache::set_namespaced_image_cache(
-                                        "posters",
-                                        &id_c,
-                                        &bytes_clone,
-                                    );
-                                })
-                                .await;
-
-                                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                                    tx.send(Action::SearchPosterLoaded(id, None, generation))
-                                        .ok();
-                                    return;
-                                }
-
-                                if let Some(img) = crate::service::decode_poster(bytes).await {
-                                    tx.send(Action::SearchPosterLoaded(id, Some(img), generation))
-                                        .ok();
-                                    return;
-                                }
-                            }
-                        }
-                    }
-
-                    tx.send(Action::SearchPosterLoaded(id, None, generation))
+                    let img = service
+                        .fetch_and_decode_cached_poster_cancellable(
+                            "posters",
+                            &id,
+                            cover_url.as_deref(),
+                            Some(&cancel),
+                        )
+                        .await;
+                    tx.send(Action::SearchPosterLoaded(id, img, generation))
                         .ok();
                 });
             }
