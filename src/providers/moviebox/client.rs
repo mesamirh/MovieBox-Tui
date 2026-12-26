@@ -1,5 +1,5 @@
 use crate::providers::moviebox::crypto::{
-    DEFAULT_VIEWER_ADDRESS, build_signed_headers_with_viewer,
+    DEFAULT_VIEWER_ADDRESS, build_signed_headers_with_viewer, minimal_client_info_and_ua,
 };
 use crate::providers::moviebox::session::{
     MovieBoxSession, clear_persisted_session, load_persisted_session, save_session,
@@ -52,6 +52,8 @@ pub struct MovieBoxClient {
     prefer_withheld_viewer: Arc<AtomicBool>,
     user_agent: String,
     client_info: String,
+    minimal_user_agent: String,
+    minimal_client_info: String,
     spoofed_ip: String,
 }
 
@@ -75,6 +77,7 @@ impl MovieBoxClient {
 
         let (user_agent, client_info) =
             crate::providers::moviebox::crypto::generate_client_info_and_ua();
+        let (minimal_user_agent, minimal_client_info) = minimal_client_info_and_ua(&client_info);
         let spoofed_ip = crate::providers::moviebox::crypto::random_spoofed_ip();
 
         Self {
@@ -85,6 +88,8 @@ impl MovieBoxClient {
             prefer_withheld_viewer: Arc::new(AtomicBool::new(false)),
             user_agent,
             client_info,
+            minimal_user_agent,
+            minimal_client_info,
             spoofed_ip,
         }
     }
@@ -148,7 +153,7 @@ impl MovieBoxClient {
         let path = "/wefeed-mobile-bff/user-api/visitor-login";
         let body_str = "{}";
         let val = self
-            .request_hosts("POST", path, Some(body_str), None)
+            .request_hosts("POST", path, Some(body_str), None, false)
             .await?;
 
         let token = val
@@ -237,6 +242,14 @@ impl MovieBoxClient {
         self.request("GET", path_and_query, None).await
     }
 
+    pub async fn get_with_minimal_identity(
+        &self,
+        path_and_query: &str,
+    ) -> Result<Value, ScraperError> {
+        self.request_with_identity("GET", path_and_query, None, true)
+            .await
+    }
+
     pub async fn post(&self, path_and_query: &str, body: &Value) -> Result<Value, ScraperError> {
         let body_str = serde_json::to_string(body)?;
         self.request("POST", path_and_query, Some(&body_str)).await
@@ -248,17 +261,40 @@ impl MovieBoxClient {
         path_and_query: &str,
         body: Option<&str>,
     ) -> Result<Value, ScraperError> {
+        self.request_with_identity(method, path_and_query, body, false)
+            .await
+    }
+
+    async fn request_with_identity(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Option<&str>,
+        use_minimal_identity: bool,
+    ) -> Result<Value, ScraperError> {
         let token = self.ensure_session().await?;
 
         match self
-            .request_hosts(method, path_and_query, body, Some(&token))
+            .request_hosts(
+                method,
+                path_and_query,
+                body,
+                Some(&token),
+                use_minimal_identity,
+            )
             .await
         {
             Err(ScraperError::ApiStatus(401 | 403)) => {
                 self.invalidate_if_matches(&token);
                 let fresh_token = self.ensure_session().await?;
-                self.request_hosts(method, path_and_query, body, Some(&fresh_token))
-                    .await
+                self.request_hosts(
+                    method,
+                    path_and_query,
+                    body,
+                    Some(&fresh_token),
+                    use_minimal_identity,
+                )
+                .await
             }
             result => result,
         }
@@ -270,12 +306,20 @@ impl MovieBoxClient {
         path_and_query: &str,
         body: Option<&str>,
         auth_token: Option<&str>,
+        use_minimal_identity: bool,
     ) -> Result<Value, ScraperError> {
         let prefer_withheld = self.prefer_withheld_viewer.load(Ordering::Relaxed);
         let mut last_error = None;
         for viewer_address in viewer_address_attempts(prefer_withheld) {
             match self
-                .request_hosts_with_viewer(method, path_and_query, body, auth_token, viewer_address)
+                .request_hosts_with_viewer(
+                    method,
+                    path_and_query,
+                    body,
+                    auth_token,
+                    viewer_address,
+                    use_minimal_identity,
+                )
                 .await
             {
                 Ok(val) => {
@@ -300,6 +344,7 @@ impl MovieBoxClient {
         body: Option<&str>,
         auth_token: Option<&str>,
         viewer_address: Option<&str>,
+        use_minimal_identity: bool,
     ) -> Result<Value, ScraperError> {
         let start_idx = self.active_base_idx.load(Ordering::Relaxed);
         let mut backoff_ms: u64 = 50;
@@ -313,13 +358,18 @@ impl MovieBoxClient {
             let base = HOST_POOL[idx];
             let url = format!("{}{}", base, path_and_query);
 
+            let (request_user_agent, request_client_info) = if use_minimal_identity {
+                (&self.minimal_user_agent, &self.minimal_client_info)
+            } else {
+                (&self.user_agent, &self.client_info)
+            };
             let headers = build_signed_headers_with_viewer(
                 method,
                 &url,
                 body,
                 auth_token,
-                &self.user_agent,
-                &self.client_info,
+                request_user_agent,
+                request_client_info,
                 &self.spoofed_ip,
                 viewer_address,
             );
