@@ -6,7 +6,7 @@ use crate::providers::moviebox::session::{
 };
 use reqwest::Response;
 use serde_json::Value;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
 const HOST_POOL: &[&str] = &[
@@ -20,7 +20,14 @@ const HOST_POOL: &[&str] = &[
 ];
 
 const RETRY_STATUS_CODES: &[u16] = &[406, 407, 429, 500, 502, 503, 504];
-const VIEWER_ADDRESS_ATTEMPTS: &[Option<&str>] = &[Some(DEFAULT_VIEWER_ADDRESS), None];
+
+fn viewer_address_attempts(prefer_withheld: bool) -> [Option<&'static str>; 2] {
+    if prefer_withheld {
+        [Some(DEFAULT_VIEWER_ADDRESS), None]
+    } else {
+        [None, Some(DEFAULT_VIEWER_ADDRESS)]
+    }
+}
 
 #[derive(thiserror::Error, Debug)]
 pub enum ScraperError {
@@ -42,6 +49,7 @@ pub struct MovieBoxClient {
     session: Arc<RwLock<Option<MovieBoxSession>>>,
     init_lock: Arc<tokio::sync::Mutex<()>>,
     active_base_idx: Arc<AtomicUsize>,
+    prefer_withheld_viewer: Arc<AtomicBool>,
     user_agent: String,
     client_info: String,
     spoofed_ip: String,
@@ -74,6 +82,7 @@ impl MovieBoxClient {
             session: Arc::new(RwLock::new(None)),
             init_lock: Arc::new(tokio::sync::Mutex::new(())),
             active_base_idx: Arc::new(AtomicUsize::new(0)),
+            prefer_withheld_viewer: Arc::new(AtomicBool::new(false)),
             user_agent,
             client_info,
             spoofed_ip,
@@ -262,19 +271,21 @@ impl MovieBoxClient {
         body: Option<&str>,
         auth_token: Option<&str>,
     ) -> Result<Value, ScraperError> {
+        let prefer_withheld = self.prefer_withheld_viewer.load(Ordering::Relaxed);
         let mut last_error = None;
-        for viewer_address in VIEWER_ADDRESS_ATTEMPTS {
+        for viewer_address in viewer_address_attempts(prefer_withheld) {
             match self
-                .request_hosts_with_viewer(
-                    method,
-                    path_and_query,
-                    body,
-                    auth_token,
-                    *viewer_address,
-                )
+                .request_hosts_with_viewer(method, path_and_query, body, auth_token, viewer_address)
                 .await
             {
-                Ok(val) => return Ok(val),
+                Ok(val) => {
+                    let used_withheld = viewer_address.is_some();
+                    if used_withheld != prefer_withheld {
+                        self.prefer_withheld_viewer
+                            .store(used_withheld, Ordering::Relaxed);
+                    }
+                    return Ok(val);
+                }
                 Err(error @ ScraperError::ApiStatus(403)) => last_error = Some(error),
                 Err(error) => return Err(error),
             }
@@ -429,10 +440,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_viewer_attempts_are_fix_then_stock() {
-        assert_eq!(VIEWER_ADDRESS_ATTEMPTS.len(), 2);
-        assert_eq!(VIEWER_ADDRESS_ATTEMPTS[0], Some("0.0.0.0:443"));
-        assert_eq!(VIEWER_ADDRESS_ATTEMPTS[1], None);
+    fn test_viewer_attempts_try_stock_first_with_sticky_fallback() {
+        assert_eq!(viewer_address_attempts(false), [None, Some("0.0.0.0:443")]);
+        assert_eq!(viewer_address_attempts(true), [Some("0.0.0.0:443"), None]);
     }
 
     #[tokio::test]
