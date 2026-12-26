@@ -619,7 +619,7 @@ verify_signature() {
         if [ "$OS" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
             install_cmd="HOMEBREW_NO_ENV_HINTS=1 brew install -q openssl@3"
         elif [ "$IS_TERMUX" -eq 1 ] && command -v pkg >/dev/null 2>&1; then
-            install_cmd="pkg install -y openssl"
+            install_cmd="pkg install -y openssl openssl-tool"
         elif command -v apt-get >/dev/null 2>&1; then
             install_cmd="sudo apt-get update -qq && sudo apt-get install -y -qq openssl"
         fi
@@ -651,7 +651,7 @@ verify_signature() {
         if [ "$OS" = "Darwin" ]; then
             printf "    %bbrew install openssl@3%b\n" "$C_BOLD" "$C_RESET" >&2
         elif [ "$IS_TERMUX" -eq 1 ]; then
-            printf "    %bpkg install -y openssl%b\n" "$C_BOLD" "$C_RESET" >&2
+            printf "    %bpkg install -y openssl openssl-tool%b\n" "$C_BOLD" "$C_RESET" >&2
         else
             printf "    %bsudo apt install -y openssl%b (Debian/Ubuntu) or your distro equivalent\n" "$C_BOLD" "$C_RESET" >&2
         fi
