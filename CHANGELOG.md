@@ -7,6 +7,7 @@
 - Fixed Android Termux crashing on launch (`android context was not initialized`) by skipping system DNS lookups on Android and falling back to public DNS, and added `openssl-tool` to Termux installs so signature verification works cleanly (#285, #286, #273).
 - Restored MovieBox search and discover in blocked regions by sending `cloudfront-viewer-address` first and retrying without it on HTTP 403 (#283, #276).
 - Made the Home search error card compact and centered, wrapped long Details error messages instead of truncating them, and matched `Ctrl` key hints to each platform.
+- Unified Home search header provider context, aligned `NoResults` action hints and hitboxes, made toast badges Title Case with a muted countdown bar, removed duplicate `[r] Retry` hints on empty Details streams, and labeled auto selected default players in Settings.
 - Cleaned up `install.sh` by removing duplicate headers, unifying branding, and fixing dry run and quiet flags.
 - Fixed the `crates.io` publish workflow so it triggers properly when a GitHub release is published.
 
