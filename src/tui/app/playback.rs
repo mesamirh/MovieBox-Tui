@@ -1304,10 +1304,12 @@ impl App {
                 self.dispatch_playback_or_notify(*source);
             }
             Action::RecordPlaybackStart { item, start_pos } => {
-                self.state.history.record_start(&item, start_pos);
+                self.state.history.record_start_no_save(&item, start_pos);
+                self.persist_history();
             }
             Action::MarkWatched(item) => {
-                self.state.history.mark_watched(*item);
+                self.state.history.mark_watched_no_save(*item);
+                self.persist_history();
             }
             Action::UpdateProgress {
                 item,
@@ -1315,20 +1317,42 @@ impl App {
                 duration,
                 completed,
             } => {
-                self.state
+                if self
+                    .state
                     .history
-                    .update_progress(*item, progress, duration, completed);
+                    .update_progress_no_save(*item, progress, duration, completed)
+                {
+                    self.persist_history();
+                }
             }
             Action::ReconcileHistory => {
-                self.state.history.reconcile_pending_playback_states();
+                if self
+                    .state
+                    .history
+                    .reconcile_pending_playback_states_no_save()
+                {
+                    self.persist_history();
+                }
             }
             Action::PlayerExited => {
-                self.state.history.reconcile_pending_playback_states();
+                if self
+                    .state
+                    .history
+                    .reconcile_pending_playback_states_no_save()
+                {
+                    self.persist_history();
+                }
                 self.state.is_playing = false;
                 self.state.is_resolving_playback = false;
             }
             Action::PlayerCrashed(code, error_msg) => {
-                self.state.history.reconcile_pending_playback_states();
+                if self
+                    .state
+                    .history
+                    .reconcile_pending_playback_states_no_save()
+                {
+                    self.persist_history();
+                }
                 self.state.is_playing = false;
                 self.state.is_resolving_playback = false;
                 let code_str = code

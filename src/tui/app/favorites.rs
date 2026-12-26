@@ -93,7 +93,8 @@ impl App {
             return;
         };
         let title = candidate.title.clone();
-        let now_favorited = self.state.favorites.toggle(candidate);
+        let now_favorited = self.state.favorites.toggle_no_save(candidate);
+        self.persist_favorites();
 
         if self.state.favorites_focus && !now_favorited {
             let remaining = self.state.favorites_landing_items().len();

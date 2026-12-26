@@ -180,21 +180,21 @@ impl App {
             tokio::select! {
                 Some(action) = events.next() => {
                     if let Some(quit) = self.handle_action(action).await {
-                        self.stop_download_gracefully().await; crate::tui::state::kill_all_playback_processes(); self.flush_persist_config().await; return Ok(quit);
+                        self.stop_download_gracefully().await; crate::tui::state::kill_all_playback_processes(); self.flush_all_persists().await; return Ok(quit);
                     }
                     while let Ok(action) = events.try_recv() {
                         if let Some(quit) = self.handle_action(action).await {
-                            self.stop_download_gracefully().await; crate::tui::state::kill_all_playback_processes(); self.flush_persist_config().await; return Ok(quit);
+                            self.stop_download_gracefully().await; crate::tui::state::kill_all_playback_processes(); self.flush_all_persists().await; return Ok(quit);
                         }
                     }
                 }
                 Some(action) = self.action_receiver.recv() => {
                     if let Some(quit) = self.handle_action(action).await {
-                        self.stop_download_gracefully().await; crate::tui::state::kill_all_playback_processes(); self.flush_persist_config().await; return Ok(quit);
+                        self.stop_download_gracefully().await; crate::tui::state::kill_all_playback_processes(); self.flush_all_persists().await; return Ok(quit);
                     }
                     while let Ok(action) = self.action_receiver.try_recv() {
                         if let Some(quit) = self.handle_action(action).await {
-                            self.stop_download_gracefully().await; crate::tui::state::kill_all_playback_processes(); self.flush_persist_config().await; return Ok(quit);
+                            self.stop_download_gracefully().await; crate::tui::state::kill_all_playback_processes(); self.flush_all_persists().await; return Ok(quit);
                         }
                     }
                 }

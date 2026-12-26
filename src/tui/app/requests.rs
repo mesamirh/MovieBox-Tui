@@ -1009,7 +1009,9 @@ impl App {
                     {
                         self.state.poster_image = Some(std::sync::Arc::clone(cached_img));
                     } else if let Some(url) = details.cover_url() {
-                        self.state.history.update_cover_url(&id, url);
+                        if self.state.history.update_cover_url_no_save(&id, url) {
+                            self.persist_history();
+                        }
                         if self.state.image_supported {
                             let url_clone = url.to_string();
                             let action_tx = self.action_sender.clone();

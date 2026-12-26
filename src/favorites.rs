@@ -152,6 +152,12 @@ impl FavoritesManager {
             .any(|item| item.identity().matches(identity))
     }
     pub fn toggle(&mut self, item: FavoriteItem) -> bool {
+        let now_favorited = self.toggle_no_save(item);
+        self.save();
+        now_favorited
+    }
+
+    pub fn toggle_no_save(&mut self, item: FavoriteItem) -> bool {
         let now_favorited = if let Some(pos) = self
             .items
             .iter()
@@ -164,7 +170,6 @@ impl FavoritesManager {
             true
         };
         self.rebuild_index();
-        self.save();
         now_favorited
     }
 

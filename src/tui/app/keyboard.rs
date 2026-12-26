@@ -1322,12 +1322,13 @@ impl App {
                                     });
                                 if let Some((title, provider, subject_id, season, episode)) = target
                                 {
-                                    self.state.history.remove(
+                                    self.state.history.remove_no_save(
                                         &provider,
                                         &subject_id,
                                         season,
                                         episode,
                                     );
+                                    self.persist_history();
                                     self.state.homepage_cache.clear();
                                     let total = self.state.landing_deck_items_count();
                                     if total == 0 {
@@ -1349,7 +1350,7 @@ impl App {
                             if idx < self.state.search_results.len() {
                                 let res = self.state.search_results.remove(idx);
                                 let provider_key = res.provider.cache_key();
-                                self.state.history.remove(
+                                self.state.history.remove_no_save(
                                     provider_key,
                                     &res.id,
                                     res.season,
@@ -1362,7 +1363,7 @@ impl App {
                                         ) == Some(res.provider)
                                             || i.provider.eq_ignore_ascii_case(provider_key)))
                                 });
-                                self.state.history.save();
+                                self.persist_history();
                                 self.state.homepage_cache.clear();
                                 let total = self.state.search_results.len();
                                 if total == 0 {

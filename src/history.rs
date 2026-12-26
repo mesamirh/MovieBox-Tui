@@ -439,7 +439,12 @@ impl HistoryManager {
         })
     }
 
-    pub fn mark_watched(&mut self, mut item: WatchHistoryItem) {
+    pub fn mark_watched(&mut self, item: WatchHistoryItem) {
+        self.mark_watched_no_save(item);
+        self.save();
+    }
+
+    pub fn mark_watched_no_save(&mut self, mut item: WatchHistoryItem) {
         item.completed = true;
         let key = Self::key(&item.provider, &item.subject_id, item.season, item.episode);
         self.watched.insert(key);
@@ -463,16 +468,27 @@ impl HistoryManager {
             self.recent.drain(0..excess);
         }
         self.prune_watched();
-        self.save();
     }
 
     pub fn update_progress(
+        &mut self,
+        item: WatchHistoryItem,
+        progress: u64,
+        duration: Option<u64>,
+        completed: bool,
+    ) {
+        if self.update_progress_no_save(item, progress, duration, completed) {
+            self.save();
+        }
+    }
+
+    pub fn update_progress_no_save(
         &mut self,
         mut item: WatchHistoryItem,
         progress: u64,
         duration: Option<u64>,
         completed: bool,
-    ) {
+    ) -> bool {
         item.progress_seconds = progress;
         item.duration_seconds = duration;
         item.completed = completed;
@@ -499,7 +515,7 @@ impl HistoryManager {
                 && (existing.timestamp >= item.timestamp
                     || item.timestamp.saturating_sub(existing.timestamp) < 60)
             {
-                return;
+                return false;
             }
         }
 
@@ -511,9 +527,15 @@ impl HistoryManager {
             self.recent.drain(0..excess);
         }
         self.prune_watched();
+        true
+    }
+
+    pub fn record_start(&mut self, item: &WatchHistoryItem, start_pos: u64) {
+        self.record_start_no_save(item, start_pos);
         self.save();
     }
-    pub fn record_start(&mut self, item: &WatchHistoryItem, start_pos: u64) {
+
+    pub fn record_start_no_save(&mut self, item: &WatchHistoryItem, start_pos: u64) {
         let mut new_item = item.clone();
         if let Some(existing) = self.recent.iter().find(|i| Self::is_same_show(i, item)) {
             if new_item.cover_url.is_none() {
@@ -542,10 +564,20 @@ impl HistoryManager {
             self.recent.drain(0..excess);
         }
         self.prune_watched();
-        self.save();
     }
 
     pub fn remove(&mut self, provider: &str, subject_id: &str, season: usize, episode: usize) {
+        self.remove_no_save(provider, subject_id, season, episode);
+        self.save();
+    }
+
+    pub fn remove_no_save(
+        &mut self,
+        provider: &str,
+        subject_id: &str,
+        season: usize,
+        episode: usize,
+    ) {
         let key = Self::key(provider, subject_id, season, episode);
         self.watched.remove(&key);
         self.recent.retain(|i| {
@@ -555,16 +587,25 @@ impl HistoryManager {
                 && i.season == season
                 && i.episode == episode)
         });
-        self.save();
     }
 
     pub fn clear(&mut self) {
-        self.watched.clear();
-        self.recent.clear();
+        self.clear_no_save();
         self.save();
     }
 
+    pub fn clear_no_save(&mut self) {
+        self.watched.clear();
+        self.recent.clear();
+    }
+
     pub fn update_cover_url(&mut self, subject_id: &str, cover_url: &str) {
+        if self.update_cover_url_no_save(subject_id, cover_url) {
+            self.save();
+        }
+    }
+
+    pub fn update_cover_url_no_save(&mut self, subject_id: &str, cover_url: &str) -> bool {
         let mut modified = false;
         for item in &mut self.recent {
             if item.subject_id == subject_id && item.cover_url.is_none() {
@@ -572,9 +613,11 @@ impl HistoryManager {
                 modified = true;
             }
         }
-        if modified {
-            self.save();
-        }
+        modified
+    }
+
+    pub fn contains_watched_key(&self, key: &str) -> bool {
+        self.watched.contains(key)
     }
 
     pub fn is_watched(
@@ -595,11 +638,13 @@ impl HistoryManager {
     }
 
     pub fn reconcile_pending_playback_states(&mut self) {
-        if let Some(dir) = crate::config::playback_state_dir() {
-            if self.reconcile_from_dir(&dir) {
-                self.save();
-            }
+        if self.reconcile_pending_playback_states_no_save() {
+            self.save();
         }
+    }
+
+    pub fn reconcile_pending_playback_states_no_save(&mut self) -> bool {
+        crate::config::playback_state_dir().is_some_and(|dir| self.reconcile_from_dir(&dir))
     }
 
     pub fn reconcile_from_dir(&mut self, dir: &std::path::Path) -> bool {

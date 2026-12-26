@@ -96,6 +96,47 @@ impl RequestTaskHandles {
     }
 }
 
+#[derive(Default)]
+struct PersistSlot {
+    lock: std::sync::Arc<std::sync::Mutex<()>>,
+    task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl PersistSlot {
+    fn schedule<F>(&self, work: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        if tokio::runtime::Handle::try_current().is_err() {
+            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            work();
+            return;
+        }
+        let lock = std::sync::Arc::clone(&self.lock);
+        let previous = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let handle = tokio::spawn(async move {
+            if let Some(prev) = previous {
+                let _ = prev.await;
+            }
+            let _ = tokio::task::spawn_blocking(move || {
+                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                work();
+            })
+            .await;
+        });
+        if let Ok(mut guard) = self.task.lock() {
+            *guard = Some(handle);
+        }
+    }
+
+    async fn flush(&self) {
+        let handle = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(h) = handle {
+            let _ = h.await;
+        }
+    }
+}
+
 pub struct App {
     state: AppState,
     theme: Theme,
@@ -103,8 +144,9 @@ pub struct App {
     action_sender: mpsc::UnboundedSender<Action>,
     action_receiver: mpsc::UnboundedReceiver<Action>,
     request_tasks: RequestTaskHandles,
-    persist_lock: std::sync::Arc<std::sync::Mutex<()>>,
-    persist_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    config_persist: PersistSlot,
+    history_persist: PersistSlot,
+    favorites_persist: PersistSlot,
 }
 
 impl Default for App {
@@ -210,8 +252,9 @@ impl App {
             action_sender,
             action_receiver,
             request_tasks: RequestTaskHandles::default(),
-            persist_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
-            persist_task: std::sync::Mutex::new(None),
+            config_persist: PersistSlot::default(),
+            history_persist: PersistSlot::default(),
+            favorites_persist: PersistSlot::default(),
         };
         if app.state.is_tv_mode {
             app.load_tv_playlists_from_config();
@@ -292,36 +335,31 @@ impl App {
             mpv_path: self.state.mpv_path.clone(),
             iina_path: self.state.iina_path.clone(),
         };
-        let lock = std::sync::Arc::clone(&self.persist_lock);
-        let previous = self
-            .persist_task
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        let handle = tokio::spawn(async move {
-            if let Some(prev) = previous {
-                let _ = prev.await;
-            }
-            let _ = tokio::task::spawn_blocking(move || {
-                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                crate::tui::config::save(&config);
-            })
-            .await;
+        self.config_persist.schedule(move || {
+            crate::tui::config::save(&config);
         });
-        if let Ok(mut guard) = self.persist_task.lock() {
-            *guard = Some(handle);
-        }
     }
 
-    async fn flush_persist_config(&self) {
-        let handle = self
-            .persist_task
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(h) = handle {
-            let _ = h.await;
-        }
+    fn persist_history(&self) {
+        let history = self.state.history.clone();
+        self.history_persist.schedule(move || {
+            history.save();
+        });
+    }
+
+    fn persist_favorites(&self) {
+        let favorites = self.state.favorites.clone();
+        self.favorites_persist.schedule(move || {
+            favorites.save();
+        });
+    }
+
+    pub(super) async fn flush_all_persists(&self) {
+        tokio::join!(
+            self.config_persist.flush(),
+            self.history_persist.flush(),
+            self.favorites_persist.flush(),
+        );
     }
 
     fn save_installed_addons(&self) {
@@ -426,5 +464,30 @@ impl App {
                 self.action_sender.send(Action::AddonInputToggle(true)).ok();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PersistSlot;
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn test_persist_slot_chains_and_flushes_in_order() {
+        let slot = PersistSlot::default();
+        let log = Arc::new(Mutex::new(Vec::new()));
+
+        for idx in 1..=3 {
+            let log_clone = Arc::clone(&log);
+            slot.schedule(move || {
+                if idx == 1 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                log_clone.lock().unwrap().push(idx);
+            });
+        }
+
+        slot.flush().await;
+        assert_eq!(*log.lock().unwrap(), vec![1, 2, 3]);
     }
 }

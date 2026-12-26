@@ -55,8 +55,7 @@ impl App {
     pub(super) async fn handle_system(&mut self, action: Action) -> Option<()> {
         match action {
             Action::Tick => {
-                let mut needs_redraw = (self.state.is_loading && self.state.tick_count % 2 == 0)
-                    || self.state.tick_count < 15;
+                let mut needs_redraw = self.state.is_loading && self.state.tick_count % 2 == 0;
                 self.state.tick_count = self.state.tick_count.wrapping_add(1);
                 if !self.state.notifications.is_empty() {
                     self.state.expire_notifications();
@@ -583,7 +582,8 @@ impl App {
                             self.action_sender.send(Action::ClearCache).ok();
                         }
                         3 => {
-                            self.state.history.clear();
+                            self.state.history.clear_no_save();
+                            self.persist_history();
                             self.state.homepage_cache.clear();
                             if self
                                 .state
@@ -899,6 +899,7 @@ impl App {
                                 }
                             }
                         }
+                        self.flush_all_persists().await;
                         std::process::exit(0);
                     }
                     Ok(crate::updater::SelfUpdateOutcome::RequiresManualUpgrade(msg)) => {
