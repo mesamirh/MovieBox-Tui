@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- Reduced memory spikes when opening series with high-resolution posters by serializing poster decodes onto a single worker thread, caching downscaled thumbnails to disk, and removing `mimalloc` on desktop platforms so freed decode buffers return to the OS (#284).
 - Restored 4KHDHub with automatic domain failover (`4khdhub.lol`, `4khdhub.fans`, `4khdhub.dad`, `4khdhub.one`) and canonical redirect tracking, added `Referer` forwarding and `play4u` unwrapping in HubCloud resolution, filtered out archives and UI noise links, and added magic byte sniffing and readable upstream error messages to preflight.
 - Fixed Android Termux crashing on launch (`android context was not initialized`) by skipping system DNS lookups on Android and falling back to public DNS, and added `openssl-tool` to Termux installs so signature verification works cleanly (#285, #286, #273).
 - Restored MovieBox search and discover in blocked regions by sending `cloudfront-viewer-address` first and retrying without it on HTTP 403 (#283, #276).
@@ -12,6 +13,7 @@
 - Fixed the `crates.io` publish workflow so it triggers properly when a GitHub release is published.
 
 ### Changed
+- Sped up Details screen rendering by pre-indexing active-show history and episode titles once per draw, offloading `history.json` and `favorites.json` saves to background tasks flushed on exit, and removing forced startup redraws.
 - Updated pinned GitHub Actions versions across workflows (#279).
 - Improved Dependabot grouping so minor and patch updates stay separate from major upgrades, added a 7 day cooldown, and skipped incompatible major bumps for `ratatui-image` and `mimalloc`.
 
