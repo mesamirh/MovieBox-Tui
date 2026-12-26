@@ -132,6 +132,18 @@ moviebox-tui
 - Type to search, press `Enter` to open, then `Enter` again to play.
 - Press `?` for shortcuts, type `/settings` for preferences, or run `moviebox-tui update` to update direct installs.
 
+To search without opening the TUI:
+
+```bash
+moviebox-tui search "The Matrix"
+moviebox-tui search "The Matrix" --provider moviebox --json
+```
+
+Search returns the first page from the provider saved in your settings unless you pass `--provider`.
+With `--json`, results are a JSON array on stdout and errors are JSON on stderr.
+Exit codes: `0` for success (including no matches), `1` for a search failure, and `2` for invalid
+arguments. Run `moviebox-tui search --help` for provider names.
+
 ## Documentation
 
 Full documentation at [**mesamirh.github.io/MovieBox-Tui**](https://mesamirh.github.io/MovieBox-Tui/) or [`docs/`](docs/):
