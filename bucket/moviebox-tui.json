@@ -1,5 +1,5 @@
 {
-  "version": "0.1.31",
+  "version": "0.1.32",
   "description": "Terminal interface to find, download, and stream movies, TV shows, and live TV",
   "homepage": "https://github.com/mesamirh/MovieBox-Tui",
   "license": "MIT|Apache-2.0",
@@ -8,12 +8,12 @@
   },
   "architecture": {
     "64bit": {
-      "url": "https://github.com/mesamirh/MovieBox-Tui/releases/download/v0.1.31/MovieBox_Windows_x64.zip",
-      "hash": "c0892700ae0e4fad70057faac69134fbdc90a94511c820bcf32fcdaae7a09da4"
+      "url": "https://github.com/mesamirh/MovieBox-Tui/releases/download/v0.1.32/MovieBox_Windows_x64.zip",
+      "hash": "e8d8c9a09713d670e1b71869211f1608344b1bcde10160fd9bf073fc9a80c3d9"
     },
     "arm64": {
-      "url": "https://github.com/mesamirh/MovieBox-Tui/releases/download/v0.1.31/MovieBox_Windows_arm64.zip",
-      "hash": "f0d242e64ff9576fa0bd1fe56f0a8c4497709cd1ed4e38080f604f27a6dc0ad8"
+      "url": "https://github.com/mesamirh/MovieBox-Tui/releases/download/v0.1.32/MovieBox_Windows_arm64.zip",
+      "hash": "3faaad6ee42c588c4b0028a67a983dd67fe3fc60149ce310dd1a002a735d1891"
     }
   },
   "bin": "moviebox-tui.exe",
