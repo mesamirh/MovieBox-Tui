@@ -375,18 +375,13 @@ fn render_search_state(
                     "Search request failed"
                 }
             });
-            let wrap_width = area.width.min(72).saturating_sub(8).max(10) as usize;
+            let wrap_width = area.width.min(64).saturating_sub(8).max(16) as usize;
             let wrapped_err_lines = crate::tui::text::wrap_text(err_text, wrap_width);
 
             let err_s = if modal_active {
                 theme.muted
             } else {
                 theme.error
-            };
-            let err_bold_s = if modal_active {
-                theme.muted
-            } else {
-                theme.error.add_modifier(Modifier::BOLD)
             };
             let sub_s = if modal_active {
                 theme.muted
@@ -403,19 +398,25 @@ fn render_search_state(
             } else {
                 theme.shortcut
             };
-            lines.push(Line::from(vec![
-                Span::styled(format!("{symbol} "), err_s),
-                Span::styled("Search Request Error", err_bold_s),
-            ]));
-            if !wrapped_err_lines.is_empty() {
-                for eline in wrapped_err_lines {
-                    lines.push(Line::from(vec![Span::styled(eline, sub_s)]));
+            if let Some((first, rest)) = wrapped_err_lines.split_first() {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{symbol} "), err_s),
+                    Span::styled(first.clone(), sub_s),
+                ]));
+                for eline in rest {
+                    lines.push(Line::from(vec![
+                        Span::raw("  "),
+                        Span::styled(eline.clone(), sub_s),
+                    ]));
                 }
             } else {
-                lines.push(Line::from(vec![Span::styled(
-                    "Unable to complete search request with the current provider.",
-                    sub_s,
-                )]));
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{symbol} "), err_s),
+                    Span::styled(
+                        "Unable to complete search request with the current provider.",
+                        sub_s,
+                    ),
+                ]));
             }
             lines.push(Line::from(""));
             lines.push(Line::from(vec![
@@ -444,25 +445,32 @@ fn render_search_state(
     } else {
         lines.len() as u16
     };
+    let card_width = if is_boxed {
+        let max_line_w = lines.iter().map(Line::width).max().unwrap_or(36) as u16;
+        max_line_w.saturating_add(6).clamp(38, 64).min(area.width)
+    } else {
+        area.width
+    };
+    let card_x = area.x + area.width.saturating_sub(card_width) / 2;
     let card_y = if is_boxed {
         area.y + area.height.saturating_sub(card_height) / 2
     } else {
         area.y + area.height.saturating_sub(card_height) / 3
     };
     let card = Rect {
-        x: area.x,
+        x: card_x,
         y: card_y,
-        width: area.width,
+        width: card_width,
         height: card_height,
     };
 
     if is_boxed && card.height >= 3 {
         let (border_style, title_text, title_style) = if modal_active {
-            (theme.muted, " Error ", theme.muted)
+            (theme.muted, " Search Error ", theme.muted)
         } else {
             (
                 theme.error,
-                " Error ",
+                " Search Error ",
                 theme.error.add_modifier(Modifier::BOLD),
             )
         };

@@ -393,7 +393,14 @@ fn draw_details_placeholder(
 ) {
     if let Some(err) = &state.details_error {
         let box_width = area.width.saturating_sub(4).clamp(30, 60).min(area.width);
-        let box_height = area.height.saturating_sub(2).clamp(5, 7).min(area.height);
+        let wrap_width = (box_width as usize).saturating_sub(6).max(16);
+        let wrapped_err = crate::tui::text::wrap_text(err, wrap_width);
+        let body_lines = wrapped_err.len().max(1) as u16;
+        let box_height = area
+            .height
+            .saturating_sub(2)
+            .clamp(5, body_lines.saturating_add(5))
+            .min(area.height);
         let x = area.x + (area.width.saturating_sub(box_width)) / 2;
         let y = area.y + (area.height.saturating_sub(box_height)) / 2;
         let error_area = Rect::new(x, y, box_width, box_height);
@@ -421,19 +428,25 @@ fn draw_details_placeholder(
                 },
             )]));
 
-        let err_msg = crate::tui::text::truncate_width(err, (box_width.saturating_sub(4)) as usize);
+        let err_style = if modal_active {
+            theme.muted
+        } else {
+            theme.text
+        };
         let mut text = Vec::new();
         if box_height > 5 {
             text.push(Line::from(""));
         }
-        text.push(Line::from(Span::styled(
-            err_msg,
-            if modal_active {
-                theme.muted
-            } else {
-                theme.text
-            },
-        )));
+        if wrapped_err.is_empty() {
+            text.push(Line::from(Span::styled(
+                crate::tui::text::truncate_width(err, wrap_width),
+                err_style,
+            )));
+        } else {
+            for line in wrapped_err {
+                text.push(Line::from(Span::styled(line, err_style)));
+            }
+        }
         text.push(Line::from(""));
         let hint_spans = if modal_active {
             vec![
