@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.32] - 2026-12-26
+
 ### Fixed
 - Fixed VLC for Android crashing on DASH streams by keeping subtitles out of rewritten MPD manifests while still serving them over the local proxy, acquiring `termux-wake-lock` when proxying, and raising the proxy idle stream timeout to 300 seconds.
 - Reduced memory spikes when opening series with high-resolution posters by serializing poster decodes onto a single worker thread, caching downscaled thumbnails to disk, and removing `mimalloc` on desktop platforms so freed decode buffers return to the OS (#284).
