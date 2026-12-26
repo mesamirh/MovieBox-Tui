@@ -35,8 +35,15 @@ pub async fn resolve(
     };
     validate_public_https_page(&resolver_url)?;
 
-    let resolver_html =
-        capped_page_text(client.get(&resolver_url).send().await?.error_for_status()?).await?;
+    let resolver_html = capped_page_text(
+        client
+            .get(&resolver_url)
+            .header(reqwest::header::REFERER, drive_url)
+            .send()
+            .await?
+            .error_for_status()?,
+    )
+    .await?;
     let resolver = Html::parse_document(&resolver_html);
 
     let mut candidates = extract_script_pixeldrain_urls(&resolver_html)
@@ -63,6 +70,9 @@ pub async fn resolve(
                         valid,
                         "Watch Online".to_string(),
                     ));
+                }
+                if is_noise_resolver_link(href, &label) {
+                    return None;
                 }
                 validate_playback_url(href).ok().map(|url| {
                     let url = pixeldrain_api_url(&url).unwrap_or(url);
@@ -210,17 +220,22 @@ fn extract_hubcloud_drive_url(html: &str) -> Option<String> {
 
 fn unwrap_watch_online_url(raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
-    if url
-        .host_str()
-        .is_some_and(|h| h == "pages.dev" || h.ends_with(".pages.dev"))
-    {
+    let host = url.host_str()?;
+    let is_wrapper = host == "pages.dev"
+        || host.ends_with(".pages.dev")
+        || (host_matches_brand(host, "hubcloud") && url.path().contains("/play4u"));
+    if is_wrapper {
         let b64 = url
             .query_pairs()
             .find(|(k, _)| k == "u")
             .map(|(_, v)| v.into_owned())?;
         use base64::Engine;
-        let decoded_bytes = base64::engine::general_purpose::STANDARD
-            .decode(b64.as_bytes())
+        let trimmed = b64.trim().trim_end_matches('=');
+        let decoded_bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+            .decode(trimmed.as_bytes())
+            .or_else(|_| {
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(trimmed.as_bytes())
+            })
             .ok()?;
         let decoded_str = String::from_utf8(decoded_bytes).ok()?;
         if decoded_str.starts_with("https://") {
@@ -228,6 +243,56 @@ fn unwrap_watch_online_url(raw: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn is_noise_resolver_link(raw: &str, label: &str) -> bool {
+    let Ok(url) = Url::parse(raw) else {
+        return true;
+    };
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let path = url.path().to_ascii_lowercase();
+    if [
+        ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".zip",
+        ".rar", ".7z", ".tar", ".gz", ".apk", ".exe",
+    ]
+    .iter()
+    .any(|ext| path.ends_with(ext))
+    {
+        return true;
+    }
+    if path == "/" || path.is_empty() {
+        return true;
+    }
+    let clean_lbl = label.trim().to_ascii_lowercase();
+    if matches!(clean_lbl.as_str(), "login" | "vpn" | "idm" | "ida")
+        || clean_lbl.contains("watch tutorial")
+        || clean_lbl.contains("telegram")
+        || clean_lbl.contains("tbox")
+    {
+        return true;
+    }
+    [
+        "fonts.googleapis.com",
+        "use.fontawesome.com",
+        "cdn.jsdelivr.net",
+        "one.one.one.one",
+        "snvhost.com",
+        "tinyurl.com",
+        "gamerxyt.com",
+        "hdhub4u.",
+        "t.me",
+    ]
+    .iter()
+    .any(|bad| host == *bad || host.ends_with(&format!(".{bad}")) || host.starts_with(bad))
+        || (host.contains("google.com") && path.starts_with("/search"))
+        || path.contains("/drive/admin")
+        || path.contains("/drive/zd/")
+        || path.contains("/tg/go")
+        || path.contains("/play4u")
 }
 
 fn extract_script_pixeldrain_urls(html: &str) -> Vec<String> {
@@ -284,7 +349,7 @@ fn pixeldrain_api_url(raw: &str) -> Option<String> {
     Some(format!("https://{}/api/file/{}?download", host, id))
 }
 
-fn host_matches_brand(host: &str, brand: &str) -> bool {
+pub(super) fn host_matches_brand(host: &str, brand: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if host == "localhost" || host.ends_with(".local") || host.parse::<IpAddr>().is_ok() {
         return false;
@@ -353,7 +418,11 @@ pub fn validate_playback_url(raw: &str) -> Result<String, FourKHdHubError> {
         || host
             .parse::<IpAddr>()
             .is_ok_and(|address| !is_public_ip(address))
-        || path.ends_with(".zip")
+        || [
+            ".zip", ".rar", ".7z", ".tar", ".gz", ".iso", ".apk", ".exe", ".css", ".js",
+        ]
+        .iter()
+        .any(|ext| path.ends_with(ext))
         || path.contains("login.php")
         || path.contains("logout")
         || host.contains("greenmotors.")
@@ -621,5 +690,40 @@ mod tests {
 
         assert!(validate_greenmotors_url("https://greenmotors.net/v/1").is_ok());
         assert!(validate_greenmotors_url("https://greenmotors.evil.com/v/1").is_err());
+    }
+
+    #[test]
+    fn unwraps_hubcloud_play4u_watch_online_and_filters_noise_links() {
+        let wrapped = "https://hubcloud.mov/play4u/index.html?u=aHR0cHM6Ly84OTg0OWIwNGJlMDA5OGJiLmV4YW1wbGUuY29tL21vdmllLm1rdg";
+        assert_eq!(
+            unwrap_watch_online_url(wrapped).as_deref(),
+            Some("https://89849b04be0098bb.example.com/movie.mkv")
+        );
+        assert!(is_noise_resolver_link(
+            "https://use.fontawesome.com/releases/v5.8.1/css/all.css",
+            "css"
+        ));
+        assert!(is_noise_resolver_link(
+            "https://www.google.com/search?q=idm",
+            "IDM"
+        ));
+        assert!(is_noise_resolver_link(
+            "https://hubcloud.mov/drive/admin",
+            "Login"
+        ));
+        assert!(is_noise_resolver_link(
+            "https://snvhost.com/promo",
+            "snvhost"
+        ));
+        assert!(!is_noise_resolver_link(
+            "https://pixeldrain.com/api/file/abc?download",
+            ""
+        ));
+        assert!(!is_noise_resolver_link(
+            "https://pixeldrain.com/api/file/abc?download",
+            "Download [PixelDrain]"
+        ));
+        assert!(validate_playback_url("https://example.com/archive.rar").is_err());
+        assert!(validate_playback_url("https://example.com/archive.7z").is_err());
     }
 }

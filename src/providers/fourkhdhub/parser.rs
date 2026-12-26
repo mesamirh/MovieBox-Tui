@@ -189,14 +189,24 @@ pub fn parse_releases(
                     return None;
                 }
                 let label = text_of(Some(link)).unwrap_or_else(|| "Source".into());
+                if is_noise_release_mirror(href, &label) {
+                    return None;
+                }
+                let resolver_host = Url::parse(href)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+                    .unwrap_or_default();
+                let is_known_resolver = ["hubcloud", "hubdrive", "greenmotors", "greenmountmotors"]
+                    .iter()
+                    .any(|brand| {
+                        super::hubcloud::host_matches_brand(&resolver_host, brand)
+                            || resolver_host.starts_with(&format!("{brand}."))
+                    });
                 Some(SourceMirror {
                     label,
                     resolver_url: href.to_string(),
                     headers: Vec::new(),
-                    direct_file: !href.contains("hubcloud.")
-                        && !href.contains("hubdrive.")
-                        && !href.contains("greenmotors.")
-                        && !href.contains("greenmountmotors."),
+                    direct_file: !is_known_resolver,
                 })
             })
             .take(12)
@@ -468,8 +478,43 @@ fn normalize_language_label(value: &str) -> Option<String> {
 }
 
 fn is_archive(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    lower.ends_with(".zip") || lower.contains("complete season") || lower.contains("season pack")
+    let lower = value.trim().to_ascii_lowercase();
+    let path_part = lower.split(['?', '#']).next().unwrap_or(&lower);
+    let spaced = lower.replace(['.', '_', '-'], " ");
+    [
+        ".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".gz", ".iso",
+    ]
+    .iter()
+    .any(|ext| path_part.ends_with(ext))
+        || spaced.contains("complete season")
+        || spaced.contains("season pack")
+}
+
+fn is_noise_release_mirror(href: &str, label: &str) -> bool {
+    if is_archive(href) {
+        return true;
+    }
+    let lower_label = label.to_ascii_lowercase();
+    if ["how to download", "watch tutorial", "telegram", "trailer"]
+        .iter()
+        .any(|tok| lower_label.contains(tok))
+    {
+        return true;
+    }
+    let Ok(url) = Url::parse(href) else {
+        return true;
+    };
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let path = url.path().to_ascii_lowercase();
+    host == "t.me"
+        || host.ends_with(".t.me")
+        || host.contains("telegram.")
+        || path.contains("/tg/")
+        || path.contains("/drive/zd/")
 }
 
 fn normalize_filename(value: &str) -> String {
@@ -540,5 +585,24 @@ mod tests {
         assert_eq!(detect_quality("Film.720p.HD.x264").as_deref(), Some("720p"));
         assert_eq!(detect_quality("Old.Show.480p.SD").as_deref(), Some("480p"));
         assert_eq!(detect_quality("Unknown.Release.Title"), None);
+    }
+
+    #[test]
+    fn filters_archives_and_noise_release_mirrors() {
+        assert!(super::is_archive("Show.S01.Complete.Season.Pack"));
+        assert!(super::is_archive("Movie.2025.1080p.rar"));
+        assert!(super::is_archive("https://cdn.example.com/pack.7z?dl=1"));
+        assert!(super::is_noise_release_mirror(
+            "https://t.me/channel_bot",
+            "Telegram"
+        ));
+        assert!(super::is_noise_release_mirror(
+            "https://hubcloud.mov/drive/zd/abc",
+            "Download [TBOX Server]"
+        ));
+        assert!(!super::is_noise_release_mirror(
+            "https://greenmotors.club/?id=abc",
+            "Download HubCloud"
+        ));
     }
 }
