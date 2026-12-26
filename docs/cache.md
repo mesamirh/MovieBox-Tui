@@ -28,7 +28,7 @@ The envelope stores the expiration timestamp (`expires_at: u64`) alongside the s
 | `details` | Dynamic (CloudFront TTL) | Subject details, cast, and signed cookies (matches upstream cookie expiry, 1h–24h) |
 | `streams` | Dynamic (Cookie Expiration) | Stream and DASH manifest URLs (matches `CloudFront-Policy` / `Edge-Cache-Cookie` `:t=`, 1m–2h) |
 | `captions` | 24 Hours | External subtitle lists (primary + sibling dubs, prefetched on Details load) |
-| `posters` | 30 Days | Downloaded poster image buffers |
+| `posters` | 30 Days | Downscaled poster thumbnail buffers |
 | `tv` | 24 Hours | Remote M3U playlist text snapshots |
 
 ## Durability & Safety

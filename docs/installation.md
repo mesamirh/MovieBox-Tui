@@ -3,7 +3,7 @@
 MovieBox-TUI is available across macOS (arm64 + x86_64 archives, plus a Universal archive for the in-app updater), Linux (x86_64, arm64, armv7, such as Raspberry Pi OS), Windows (x64 + arm64), and Android (Termux, arm64).
 
 > [!IMPORTANT]
-> The direct installers require `openssl` (OpenSSL 3+) to verify the release signature and refuse to install without it: `brew install openssl@3` (macOS), `sudo apt install openssl` (Debian/Ubuntu), `pkg install openssl` (Termux), or Git for Windows / `winget install ShiningLight.OpenSSL.Light` on Windows (`PATH`).
+> The direct installers require `openssl` (OpenSSL 3+) to verify the release signature and refuse to install without it: `brew install openssl@3` (macOS), `sudo apt install openssl` (Debian/Ubuntu), `pkg install openssl openssl-tool` (Termux), or Git for Windows / `winget install ShiningLight.OpenSSL.Light` on Windows (`PATH`).
 
 ---
 
@@ -59,7 +59,7 @@ irm https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.ps
 Open Termux and run:
 
 ```bash
-pkg update && pkg install -y curl tar openssl termux-tools termux-am
+pkg update && pkg install -y curl tar openssl openssl-tool termux-tools termux-am
 curl -fsSL https://github.com/mesamirh/MovieBox-Tui/releases/latest/download/install.sh | bash
 termux-setup-storage
 ```
