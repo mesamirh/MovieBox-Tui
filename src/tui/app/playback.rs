@@ -742,11 +742,27 @@ impl App {
                 return;
             }
 
+            let intent_headers: Vec<(String, String)> = if is_android && sidecar_child.is_some() {
+                Vec::new()
+            } else {
+                headers.clone()
+            };
             let spawn_result = if is_android {
+                if sidecar_child.is_some()
+                    && let Some(wake_lock) = crate::player::find_in_path("termux-wake-lock")
+                {
+                    tokio::task::spawn_blocking(move || {
+                        let _ = std::process::Command::new(wake_lock)
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                    });
+                }
                 let candidates = crate::player::android_intent_commands(
                     &effective_link,
                     effective_subtitle.as_deref(),
-                    &headers,
+                    &intent_headers,
                 );
                 let mut spawned = None;
                 let mut last_err = None;
@@ -792,7 +808,7 @@ impl App {
                     }
                     let fallback_link = effective_link.clone();
                     let fallback_sub = effective_subtitle.clone();
-                    let fallback_headers = headers.clone();
+                    let fallback_headers = intent_headers;
                     tokio::task::spawn_blocking(move || {
                         let result = child.wait();
                         crate::tui::state::unregister_playback_pid(player_pid);

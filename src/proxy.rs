@@ -11,7 +11,7 @@ use tokio::net::{TcpListener, TcpStream};
 const MAX_LINE_BYTES: usize = 8 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_MANIFEST_BYTES: usize = 10 * 1024 * 1024;
-const CHUNK_IDLE_TIMEOUT_SECS: u64 = 60;
+const CHUNK_IDLE_TIMEOUT_SECS: u64 = 300;
 const WATCHDOG_IDLE_SECS: u64 = 600;
 const DASH_RANGE_CHUNK_BYTES: usize = 95 * 1024;
 const MAX_CACHED_SEGMENTS: usize = 24;
@@ -718,7 +718,7 @@ async fn handle_connection(
                 &ctx.token,
                 target_host,
                 mpd_scheme,
-                subtitle_url,
+                None,
                 max_height,
             );
             register_extra_hosts(ctx, &foreign_authorities);
@@ -843,7 +843,7 @@ async fn warmup_dash_sidecar(ctx: &ProxyContext, mpd_url: &str) {
         &ctx.token,
         ctx.target_host.as_deref(),
         mpd_scheme,
-        ctx.subtitle_url.as_deref(),
+        None,
         ctx.max_height,
     );
     register_extra_hosts(ctx, &foreign_authorities);
