@@ -22,6 +22,7 @@ MovieBox-TUI runs on macOS, Linux, Windows, and Android (Termux).
 - Graphical desktops (Termux:X11, uDroid, PRoot): when an active `$DISPLAY` or `$WAYLAND_DISPLAY` is present, native desktop players (`mpv`, `VLC`) take priority over Android intent dispatchers.
 - Prerequisites: run `pkg install -y termux-tools` in Termux.
 - Subtitles: saved to shared storage (`~/storage/downloads/moviebox_subs`) or served over the local `StreamRelay` loopback HTTP proxy when Termux shared storage is not mounted.
+- Background proxy: disable battery optimization for Termux (or keep `termux-wake-lock` active) so Android does not freeze the local `StreamRelay` proxy while an external video player is in the foreground.
 - DNS: built-in DNS resolver queries public resolvers (Cloudflare, Google, Quad9) without requiring root or Android JNI.
 
 ## Terminal Compatibility

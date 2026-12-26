@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- Fixed VLC for Android crashing on DASH streams by keeping subtitles out of rewritten MPD manifests while still serving them over the local proxy, acquiring `termux-wake-lock` when proxying, and raising the proxy idle stream timeout to 300 seconds.
 - Reduced memory spikes when opening series with high-resolution posters by serializing poster decodes onto a single worker thread, caching downscaled thumbnails to disk, and removing `mimalloc` on desktop platforms so freed decode buffers return to the OS (#284).
 - Restored 4KHDHub with automatic domain failover (`4khdhub.lol`, `4khdhub.fans`, `4khdhub.dad`, `4khdhub.one`) and canonical redirect tracking, added `Referer` forwarding and `play4u` unwrapping in HubCloud resolution, filtered out archives and UI noise links, and added magic byte sniffing and readable upstream error messages to preflight.
 - Fixed Android Termux crashing on launch (`android context was not initialized`) by skipping system DNS lookups on Android and falling back to public DNS, and added `openssl-tool` to Termux installs so signature verification works cleanly (#285, #286, #273).
