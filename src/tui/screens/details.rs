@@ -177,10 +177,10 @@ pub struct DetailsScreenLayout {
     pub footer_area: Rect,
 }
 
-pub fn details_screen_layout(
+fn details_screen_layout_base(
     area: Rect,
     selected_details: Option<&MediaDetails>,
-) -> DetailsScreenLayout {
+) -> (DetailsLayoutTier, Rect, Rect, Rect, Rect) {
     let tier = DetailsLayoutTier::for_area(area);
     let header_height = tier.header_height(area, selected_details);
     let footer_height = tier.footer_height(area.width);
@@ -192,17 +192,24 @@ pub fn details_screen_layout(
         Constraint::Length(footer_height),
     ])
     .split(area);
+    (tier, chunks[0], chunks[1], chunks[2], chunks[3])
+}
 
-    let header_area = chunks[0];
+pub fn details_screen_layout(
+    area: Rect,
+    selected_details: Option<&MediaDetails>,
+) -> DetailsScreenLayout {
+    let (tier, header_area, workflow_area, bottom_area, footer_area) =
+        details_screen_layout_base(area, selected_details);
     let synopsis_area = compute_synopsis_area(header_area, tier, selected_details);
 
     DetailsScreenLayout {
         tier,
         header_area,
         synopsis_area,
-        workflow_area: chunks[1],
-        bottom_area: chunks[2],
-        footer_area: chunks[3],
+        workflow_area,
+        bottom_area,
+        footer_area,
     }
 }
 
@@ -329,12 +336,8 @@ fn compute_synopsis_area(
 
 pub fn draw(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &Theme) {
     let modal_active = state.has_active_modal();
-    let layout = details_screen_layout(area, state.selected_details.as_ref());
-    let tier = layout.tier;
-    let header_area = layout.header_area;
-    let workflow_area = layout.workflow_area;
-    let bottom_area = layout.bottom_area;
-    let footer_area = layout.footer_area;
+    let (tier, header_area, workflow_area, bottom_area, footer_area) =
+        details_screen_layout_base(area, state.selected_details.as_ref());
     if state.selected_details.is_none() {
         draw_details_placeholder(frame, area, state, theme, modal_active);
         return;
@@ -1165,139 +1168,172 @@ fn draw_details_lower(
             );
         }
 
-        let episodes_focused =
-            !modal_active && state.details_pane == crate::tui::state::DetailsPane::Episodes;
-        let (eps_border, eps_title_style, _eps_highlight_style, _eps_highlight_symbol) =
-            pane_styles(episodes_focused, modal_active, state.basic_terminal, theme);
-        let selected_ep = state.episode_list_state.selected();
+        if let Some(area) = eps_area {
+            let episodes_focused =
+                !modal_active && state.details_pane == crate::tui::state::DetailsPane::Episodes;
+            let (eps_border, eps_title_style, _eps_highlight_style, _eps_highlight_symbol) =
+                pane_styles(episodes_focused, modal_active, state.basic_terminal, theme);
+            let selected_ep = state.episode_list_state.selected();
 
-        let ep_items: Vec<ListItem> = if let Some(ep_numbers) = state
-            .available_episode_numbers
-            .get(state.season_list_state.selected().unwrap_or(0))
-        {
             let season_idx = state.season_list_state.selected().unwrap_or(0);
-            let se_num = state
-                .available_seasons
-                .get(season_idx)
-                .map(|s| s.number)
-                .unwrap_or(1);
-            let subject_id = state.active_subject_id.as_deref().unwrap_or("");
-            let provider = state.provider_for_subject(subject_id).cache_key();
+            let ep_items: Vec<ListItem> = if let Some(ep_numbers) =
+                state.available_episode_numbers.get(season_idx)
+            {
+                let se_num = state
+                    .available_seasons
+                    .get(season_idx)
+                    .map(|s| s.number)
+                    .unwrap_or(1);
+                let subject_id = state.active_subject_id.as_deref().unwrap_or("");
+                let provider_kind = state.provider_for_subject(subject_id);
+                let provider = provider_kind.cache_key();
 
-            let check_sym = if state.basic_terminal { "[x] " } else { "✓ " };
-            let play_sym = if state.basic_terminal { "[>] " } else { "▶ " };
-            let unwatched_sym = if state.basic_terminal { "    " } else { "  " };
-            let ep_max_w = eps_area.map_or(40, |a| a.width.saturating_sub(6)) as usize;
-            ep_numbers
-                .iter()
-                .enumerate()
-                .map(|(i, &ep)| {
-                    let is_selected = Some(i) == selected_ep;
-                    let ep_title_opt = details
-                        .seasons
-                        .iter()
-                        .find(|s| s.number == se_num)
-                        .and_then(|s| s.episodes.iter().find(|e| e.number == ep))
-                        .and_then(|e| e.title.as_deref())
-                        .filter(|t| {
-                            let trim = t.trim();
-                            !trim.is_empty()
-                                && !trim.eq_ignore_ascii_case(&format!("Episode {ep}"))
-                                && !trim.eq_ignore_ascii_case(&format!("EP {ep}"))
-                        });
-                    let sym = if let Some(hist) =
-                        state
-                            .history
-                            .get_item(provider, subject_id, se_num, ep, Some(title))
-                    {
-                        if hist.completed {
-                            check_sym
-                        } else if hist.is_in_progress() {
-                            play_sym
-                        } else {
-                            unwatched_sym
+                let ep_titles: std::collections::HashMap<usize, &str> = details
+                    .seasons
+                    .iter()
+                    .find(|s| s.number == se_num)
+                    .map(|s| {
+                        s.episodes
+                            .iter()
+                            .filter_map(|e| {
+                                let t = e.title.as_deref()?.trim();
+                                if is_generic_episode_title(t, e.number) {
+                                    None
+                                } else {
+                                    Some((e.number, t))
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let clean_title = crate::providers::moviebox::clean_moviebox_title(title);
+                let mut movie_hist: Option<&crate::history::WatchHistoryItem> = None;
+                let mut ep_hist: std::collections::HashMap<
+                    usize,
+                    &crate::history::WatchHistoryItem,
+                > = std::collections::HashMap::new();
+                for item in &state.history.recent {
+                    let same_provider =
+                        crate::providers::models::ProviderKind::parse(&item.provider)
+                            .is_some_and(|p| p == provider_kind)
+                            || item.provider.trim().eq_ignore_ascii_case(provider);
+                    let id_match = same_provider && item.subject_id == subject_id;
+                    let title_match = if id_match {
+                        false
+                    } else {
+                        let clean_i = crate::providers::moviebox::clean_moviebox_title(&item.title);
+                        !clean_i.is_empty() && clean_i.eq_ignore_ascii_case(clean_title)
+                    };
+                    if !id_match && !title_match {
+                        continue;
+                    }
+                    if item.stype == 1 {
+                        if movie_hist.is_none() {
+                            movie_hist = Some(item);
                         }
-                    } else if state.history.is_watched(provider, subject_id, se_num, ep) {
-                        check_sym
-                    } else {
-                        unwatched_sym
-                    };
-                    let progress_info = state
-                        .history
-                        .get_item(provider, subject_id, se_num, ep, Some(title))
-                        .filter(|h| !h.completed && h.is_in_progress())
-                        .map(
-                            |h| match (h.progress_percentage(), h.formatted_remaining()) {
-                                (Some(p), Some(r)) => format!(" ({:.0}% · {r})", p),
-                                (Some(p), None) => format!(" ({:.0}%)", p),
-                                (None, Some(r)) => format!(" ({r})"),
-                                (None, None) => String::new(),
-                            },
-                        )
-                        .unwrap_or_default();
-                    let sym_w = crate::tui::text::width(sym);
-                    let prog_w = crate::tui::text::width(&progress_info);
-                    let title_budget = ep_max_w.saturating_sub(sym_w + prog_w).max(8);
-                    let ep_base = if let Some(t) = ep_title_opt {
-                        let candidate = format!("Episode {ep:02} · {t}");
-                        crate::tui::text::truncate_width(&candidate, title_budget).into_owned()
-                    } else {
-                        format!("Episode {ep:02}")
-                    };
-                    let item_style = if modal_active {
-                        theme.muted
-                    } else if is_selected && episodes_focused {
-                        crate::tui::overlay::selection_style(theme, state.basic_terminal)
-                    } else if is_selected {
-                        theme.subtext1.add_modifier(Modifier::BOLD)
-                    } else if let Some(hist) =
-                        state
-                            .history
-                            .get_item(provider, subject_id, se_num, ep, Some(title))
-                    {
-                        if hist.completed {
+                    } else if item.season == se_num {
+                        ep_hist.entry(item.episode).or_insert(item);
+                    }
+                }
+
+                let mut watched_key_buf = format!("{provider}::{subject_id}::{se_num}::");
+                let watched_prefix_len = watched_key_buf.len();
+
+                let check_sym = if state.basic_terminal { "[x] " } else { "✓ " };
+                let play_sym = if state.basic_terminal { "[>] " } else { "▶ " };
+                let unwatched_sym = if state.basic_terminal { "    " } else { "  " };
+                let ep_max_w = area.width.saturating_sub(6) as usize;
+                let sym_w_check = crate::tui::text::width(check_sym);
+                let sym_w_play = crate::tui::text::width(play_sym);
+                let sym_w_unwatched = crate::tui::text::width(unwatched_sym);
+
+                ep_numbers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &ep)| {
+                        use std::fmt::Write as _;
+                        let is_selected = Some(i) == selected_ep;
+                        let ep_title_opt = ep_titles.get(&ep).copied();
+                        let hist_opt = ep_hist.get(&ep).copied().or(movie_hist);
+                        let is_watched = hist_opt.is_some_and(|h| h.completed) || {
+                            watched_key_buf.truncate(watched_prefix_len);
+                            let _ = write!(&mut watched_key_buf, "{ep}");
+                            state.history.contains_watched_key(&watched_key_buf)
+                        };
+                        let in_progress =
+                            !is_watched && hist_opt.is_some_and(|h| h.is_in_progress());
+
+                        let (sym, sym_w) = if is_watched {
+                            (check_sym, sym_w_check)
+                        } else if in_progress {
+                            (play_sym, sym_w_play)
+                        } else {
+                            (unwatched_sym, sym_w_unwatched)
+                        };
+
+                        let progress_info = if in_progress {
+                            hist_opt
+                                .map(
+                                    |h| match (h.progress_percentage(), h.formatted_remaining()) {
+                                        (Some(p), Some(r)) => format!(" ({:.0}% · {r})", p),
+                                        (Some(p), None) => format!(" ({:.0}%)", p),
+                                        (None, Some(r)) => format!(" ({r})"),
+                                        (None, None) => String::new(),
+                                    },
+                                )
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+
+                        let prog_w = crate::tui::text::width(&progress_info);
+                        let title_budget = ep_max_w.saturating_sub(sym_w + prog_w).max(8);
+                        let ep_base = if let Some(t) = ep_title_opt {
+                            let candidate = format!("Episode {ep:02} · {t}");
+                            crate::tui::text::truncate_width(&candidate, title_budget).into_owned()
+                        } else {
+                            format!("Episode {ep:02}")
+                        };
+                        let item_style = if modal_active {
+                            theme.muted
+                        } else if is_selected && episodes_focused {
+                            crate::tui::overlay::selection_style(theme, state.basic_terminal)
+                        } else if is_selected {
+                            theme.subtext1.add_modifier(Modifier::BOLD)
+                        } else if is_watched {
                             theme.text_dim
-                        } else if hist.is_in_progress() {
+                        } else if in_progress {
                             theme.accent
                         } else {
                             theme.text
-                        }
-                    } else if state.history.is_watched(provider, subject_id, se_num, ep) {
-                        theme.text_dim
-                    } else {
-                        theme.text
-                    };
-                    ListItem::new(format!("{sym}{ep_base}{progress_info}")).style(item_style)
-                })
-                .collect()
-        } else {
-            vec![]
-        };
-        let episode_count = ep_items.len();
+                        };
+                        ListItem::new(format!("{sym}{ep_base}{progress_info}")).style(item_style)
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
+            let episode_count = ep_items.len();
 
-        let eps_list = List::new(ep_items).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(crate::tui::overlay::border_type(state.basic_terminal))
-                .title(pane_title(
-                    "Episodes",
-                    episode_count,
-                    crate::tui::state::DetailsPane::Episodes,
-                    episodes_focused,
-                    state,
-                    eps_area.map_or(0, |a| a.width),
-                    modal_active,
-                ))
-                .title_style(eps_title_style)
-                .border_style(eps_border)
-                .padding(ratatui::widgets::Padding::horizontal(1)),
-        );
-        if let Some(area) = eps_area {
+            let eps_list = List::new(ep_items).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(crate::tui::overlay::border_type(state.basic_terminal))
+                    .title(pane_title(
+                        "Episodes",
+                        episode_count,
+                        crate::tui::state::DetailsPane::Episodes,
+                        episodes_focused,
+                        state,
+                        area.width,
+                        modal_active,
+                    ))
+                    .title_style(eps_title_style)
+                    .border_style(eps_border)
+                    .padding(ratatui::widgets::Padding::horizontal(1)),
+            );
             frame.render_stateful_widget(eps_list, area, &mut state.episode_list_state);
-            let episode_count = state
-                .available_episode_numbers
-                .get(state.season_list_state.selected().unwrap_or(0))
-                .map_or(0, Vec::len);
             render_scroll_indicator(
                 frame,
                 area,
@@ -1480,28 +1516,33 @@ fn draw_details_lower(
                 let clean_source = crate::tui::text::clean_stream_text(file.source_label());
                 let is_redundant_source = {
                     let l = clean_source.to_ascii_lowercase();
-                    let parts: Vec<&str> = l
+                    let mut has_parts = false;
+                    let mut all_redundant = true;
+                    for p in l
                         .split(|c: char| c == '-' || c.is_whitespace())
                         .filter(|p| !p.is_empty())
-                        .collect();
-                    !parts.is_empty()
-                        && parts.iter().all(|p| {
-                            matches!(
-                                *p,
-                                "multi"
-                                    | "res"
-                                    | "hevc"
-                                    | "h264"
-                                    | "x265"
-                                    | "x264"
-                                    | "1080p"
-                                    | "720p"
-                                    | "480p"
-                                    | "360p"
-                                    | "4k"
-                                    | "direct"
-                            )
-                        })
+                    {
+                        has_parts = true;
+                        if !matches!(
+                            p,
+                            "multi"
+                                | "res"
+                                | "hevc"
+                                | "h264"
+                                | "x265"
+                                | "x264"
+                                | "1080p"
+                                | "720p"
+                                | "480p"
+                                | "360p"
+                                | "4k"
+                                | "direct"
+                        ) {
+                            all_redundant = false;
+                            break;
+                        }
+                    }
+                    has_parts && all_redundant
                 };
                 let upload_by = if !clean_source.is_empty() && !is_redundant_source {
                     clean_source
@@ -1569,28 +1610,28 @@ fn draw_details_lower(
                 let cells: Vec<Cell> = if is_ultra_compact {
                     vec![
                         Cell::from(ratatui::text::Line::from(res_badge)),
-                        Cell::from(Span::styled(size_formatted.clone(), primary_style)),
+                        Cell::from(Span::styled(size_formatted, primary_style)),
                         Cell::from(Span::styled(release_title, primary_style)),
                     ]
                 } else if is_compact {
                     vec![
                         Cell::from(ratatui::text::Line::from(res_badge)),
-                        Cell::from(Span::styled(size_formatted.clone(), primary_style)),
+                        Cell::from(Span::styled(size_formatted, primary_style)),
                         Cell::from(Span::styled(format!("{codec:<6}"), secondary_style)),
                         Cell::from(Span::styled(release_title, primary_style)),
                     ]
                 } else if is_wide {
                     vec![
                         Cell::from(ratatui::text::Line::from(res_badge)),
-                        Cell::from(Span::styled(size_formatted.clone(), primary_style)),
-                        tags_cell.clone(),
+                        Cell::from(Span::styled(size_formatted, primary_style)),
+                        tags_cell,
                         Cell::from(Span::styled(upload_by, secondary_style)),
                         Cell::from(Span::styled(release_title, primary_style)),
                     ]
                 } else {
                     vec![
                         Cell::from(ratatui::text::Line::from(res_badge)),
-                        Cell::from(Span::styled(size_formatted.clone(), primary_style)),
+                        Cell::from(Span::styled(size_formatted, primary_style)),
                         tags_cell,
                         Cell::from(Span::styled(release_title, primary_style)),
                     ]
@@ -1698,6 +1739,20 @@ fn clean_language_name(value: &str) -> String {
         name = "Spanish (LA)".to_string();
     }
     name
+}
+
+fn is_generic_episode_title(trim: &str, ep: usize) -> bool {
+    if trim.is_empty() {
+        return true;
+    }
+    let rest = if trim.len() >= 8 && trim[..8].eq_ignore_ascii_case("episode ") {
+        Some(trim[8..].trim())
+    } else if trim.len() >= 3 && trim[..3].eq_ignore_ascii_case("ep ") {
+        Some(trim[3..].trim())
+    } else {
+        None
+    };
+    rest.and_then(|s| s.parse::<usize>().ok()) == Some(ep)
 }
 
 pub fn clean_stream_release_title(filename: &str) -> String {
