@@ -4,18 +4,36 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+      day: monday
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
     groups:
-      cargo-dependencies:
+      cargo-minor-patch:
         patterns:
           - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      - dependency-name: "ratatui-image"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "mimalloc"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+      day: monday
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns:
           - "*"
+        update-types:
+          - minor
+          - patch
