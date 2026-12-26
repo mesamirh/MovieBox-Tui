@@ -1,4 +1,6 @@
-use crate::providers::moviebox::crypto::build_signed_headers;
+use crate::providers::moviebox::crypto::{
+    DEFAULT_VIEWER_ADDRESS, build_signed_headers_with_viewer,
+};
 use crate::providers::moviebox::session::{
     MovieBoxSession, clear_persisted_session, load_persisted_session, save_session,
 };
@@ -18,6 +20,7 @@ const HOST_POOL: &[&str] = &[
 ];
 
 const RETRY_STATUS_CODES: &[u16] = &[406, 407, 429, 500, 502, 503, 504];
+const VIEWER_ADDRESS_ATTEMPTS: &[Option<&str>] = &[Some(DEFAULT_VIEWER_ADDRESS), None];
 
 #[derive(thiserror::Error, Debug)]
 pub enum ScraperError {
@@ -259,6 +262,34 @@ impl MovieBoxClient {
         body: Option<&str>,
         auth_token: Option<&str>,
     ) -> Result<Value, ScraperError> {
+        let mut last_error = None;
+        for viewer_address in VIEWER_ADDRESS_ATTEMPTS {
+            match self
+                .request_hosts_with_viewer(
+                    method,
+                    path_and_query,
+                    body,
+                    auth_token,
+                    *viewer_address,
+                )
+                .await
+            {
+                Ok(val) => return Ok(val),
+                Err(error @ ScraperError::ApiStatus(403)) => last_error = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_error.unwrap_or(ScraperError::ApiStatus(403)))
+    }
+
+    async fn request_hosts_with_viewer(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Option<&str>,
+        auth_token: Option<&str>,
+        viewer_address: Option<&str>,
+    ) -> Result<Value, ScraperError> {
         let start_idx = self.active_base_idx.load(Ordering::Relaxed);
         let mut backoff_ms: u64 = 50;
 
@@ -271,7 +302,7 @@ impl MovieBoxClient {
             let base = HOST_POOL[idx];
             let url = format!("{}{}", base, path_and_query);
 
-            let headers = build_signed_headers(
+            let headers = build_signed_headers_with_viewer(
                 method,
                 &url,
                 body,
@@ -279,6 +310,7 @@ impl MovieBoxClient {
                 &self.user_agent,
                 &self.client_info,
                 &self.spoofed_ip,
+                viewer_address,
             );
 
             let mut builder = match method {
@@ -395,6 +427,13 @@ impl MovieBoxClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_viewer_attempts_are_fix_then_stock() {
+        assert_eq!(VIEWER_ADDRESS_ATTEMPTS.len(), 2);
+        assert_eq!(VIEWER_ADDRESS_ATTEMPTS[0], Some("0.0.0.0:443"));
+        assert_eq!(VIEWER_ADDRESS_ATTEMPTS[1], None);
+    }
 
     #[tokio::test]
     async fn test_client_in_memory_session_reuse() {
