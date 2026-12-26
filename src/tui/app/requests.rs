@@ -521,9 +521,10 @@ impl App {
                 self.state
                     .set_status_default(if self.state.search_results.is_empty() {
                         format!(
-                            "No matches for '{}' on {}. Press Ctrl+P to try another provider.",
+                            "No matches for '{}' on {}. Press {} to try another provider.",
                             query,
-                            context.provider.label()
+                            context.provider.label(),
+                            crate::tui::text::CTRL_P_STR
                         )
                     } else {
                         format!(

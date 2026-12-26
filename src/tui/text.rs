@@ -589,6 +589,16 @@ pub const CTRL_P_STR: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl+P"
 };
+pub const CTRL_O_STR: &str = if cfg!(target_os = "macos") {
+    "^O"
+} else {
+    "Ctrl+O"
+};
+pub const CTRL_U_STR: &str = if cfg!(target_os = "macos") {
+    "^U"
+} else {
+    "Ctrl+U"
+};
 
 pub fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
     if max_width == 0 {

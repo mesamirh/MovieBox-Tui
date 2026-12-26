@@ -49,8 +49,16 @@ pub fn build_help_columns(
     ));
     left.push(help_row("Esc", "Go back or dismiss popups", theme));
     left.push(help_row("c", "Clear search query (Home)", theme));
-    left.push(help_row("Ctrl+O", "Open provider list (Home)", theme));
-    left.push(help_row("Ctrl+U", "Clear entire search input", theme));
+    left.push(help_row(
+        crate::tui::text::CTRL_O_STR,
+        "Open provider list (Home)",
+        theme,
+    ));
+    left.push(help_row(
+        crate::tui::text::CTRL_U_STR,
+        "Clear entire search input",
+        theme,
+    ));
     left.push(Line::from(""));
 
     if state.is_tv_mode {
