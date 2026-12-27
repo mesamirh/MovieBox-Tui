@@ -102,6 +102,14 @@ impl MovieBoxClient {
         &self.user_agent
     }
 
+    fn request_identity(&self, use_minimal_identity: bool) -> (&str, &str) {
+        if use_minimal_identity {
+            (&self.minimal_user_agent, &self.minimal_client_info)
+        } else {
+            (&self.user_agent, &self.client_info)
+        }
+    }
+
     pub async fn init(&self) -> Result<(), ScraperError> {
         self.ensure_session().await.map(|_| ())
     }
@@ -358,11 +366,8 @@ impl MovieBoxClient {
             let base = HOST_POOL[idx];
             let url = format!("{}{}", base, path_and_query);
 
-            let (request_user_agent, request_client_info) = if use_minimal_identity {
-                (&self.minimal_user_agent, &self.minimal_client_info)
-            } else {
-                (&self.user_agent, &self.client_info)
-            };
+            let (request_user_agent, request_client_info) =
+                self.request_identity(use_minimal_identity);
             let headers = build_signed_headers_with_viewer(
                 method,
                 &url,
@@ -493,6 +498,67 @@ mod tests {
     fn test_viewer_attempts_try_stock_first_with_sticky_fallback() {
         assert_eq!(viewer_address_attempts(false), [None, Some("0.0.0.0:443")]);
         assert_eq!(viewer_address_attempts(true), [Some("0.0.0.0:443"), None]);
+    }
+
+    #[test]
+    fn test_request_identity_selects_minimal_only_when_flagged() {
+        let client = MovieBoxClient::new();
+        let (full_ua, full_info) = client.request_identity(false);
+        assert_eq!(full_ua, client.user_agent.as_str());
+        assert_eq!(full_info, client.client_info.as_str());
+
+        let (minimal_ua, minimal_info) = client.request_identity(true);
+        assert_eq!(minimal_ua, client.minimal_user_agent.as_str());
+        assert_eq!(minimal_info, client.minimal_client_info.as_str());
+        assert_ne!(minimal_info, full_info);
+
+        let full_parsed: Value = serde_json::from_str(full_info).expect("valid full JSON");
+        let minimal_parsed: Value = serde_json::from_str(minimal_info).expect("valid minimal JSON");
+        assert_eq!(minimal_parsed["version_code"], full_parsed["version_code"]);
+        assert_eq!(minimal_parsed["os_version"], full_parsed["os_version"]);
+        assert_eq!(minimal_parsed["device_id"], full_parsed["device_id"]);
+        assert_eq!(minimal_parsed["gaid"], full_parsed["gaid"]);
+        for dropped in ["version_name", "model", "sp_code", "X-Play-Mode"] {
+            assert!(
+                minimal_parsed.get(dropped).is_none(),
+                "unexpected field {dropped}"
+            );
+            assert!(
+                full_parsed.get(dropped).is_some(),
+                "missing field {dropped}"
+            );
+        }
+
+        for (use_minimal, expect_version_name) in [(false, true), (true, false)] {
+            let (ua, info) = client.request_identity(use_minimal);
+            let headers = build_signed_headers_with_viewer(
+                "GET",
+                "https://api.example.com/path",
+                None,
+                Some("tok"),
+                ua,
+                info,
+                &client.spoofed_ip,
+                Some(DEFAULT_VIEWER_ADDRESS),
+            );
+            assert_eq!(
+                headers
+                    .get(reqwest::header::USER_AGENT)
+                    .and_then(|v| v.to_str().ok()),
+                Some(ua)
+            );
+            let wire_info = headers
+                .get("x-client-info")
+                .and_then(|v| v.to_str().ok())
+                .expect("x-client-info header present");
+            let wire_parsed: Value = serde_json::from_str(wire_info).expect("valid wire JSON");
+            assert_eq!(wire_parsed["version_code"], full_parsed["version_code"]);
+            assert_eq!(wire_parsed["os_version"], full_parsed["os_version"]);
+            assert_eq!(
+                wire_parsed.get("version_name").is_some(),
+                expect_version_name
+            );
+        }
     }
 
     #[tokio::test]
