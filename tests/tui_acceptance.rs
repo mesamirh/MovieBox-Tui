@@ -764,6 +764,7 @@ async fn test_contextual_window_title() {
         poster_url: None,
         duration: None,
         genres: vec![],
+        has_resource: None,
         seasons: vec![],
         dubs: vec![],
     });

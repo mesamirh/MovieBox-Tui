@@ -135,6 +135,7 @@ pub fn meta_detail_to_media_details(detail: &MetaDetail) -> MediaDetails {
     let composite_id = format!("{type_prefix}:{}", detail.id);
 
     MediaDetails {
+        has_resource: None,
         id: ProviderMediaId {
             provider: ProviderKind::Addons,
             value: composite_id,

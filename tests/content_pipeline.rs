@@ -42,6 +42,7 @@ async fn test_stale_details_response_protection() {
         poster_url: None,
         duration: None,
         genres: vec![],
+        has_resource: None,
         seasons: vec![],
         dubs: vec![],
     });
@@ -70,6 +71,7 @@ async fn test_stale_details_response_protection() {
         poster_url: None,
         duration: None,
         genres: vec![],
+        has_resource: None,
         seasons: vec![],
         dubs: vec![],
     });
@@ -92,6 +94,7 @@ async fn test_stale_details_response_protection() {
         poster_url: None,
         duration: None,
         genres: vec![],
+        has_resource: None,
         seasons: vec![],
         dubs: vec![],
     };
@@ -127,6 +130,7 @@ async fn test_stale_details_response_protection() {
         poster_url: None,
         duration: None,
         genres: vec![],
+        has_resource: None,
         seasons: vec![],
         dubs: vec![],
     };
@@ -319,6 +323,7 @@ async fn test_search_preview_and_details_metadata_isolation() {
         poster_url: Some("https://example.com/old.jpg".to_string()),
         duration: Some("120 min".to_string()),
         genres: vec!["Action".to_string()],
+        has_resource: None,
         seasons: vec![],
         dubs: vec![],
     };
@@ -361,6 +366,7 @@ async fn test_search_preview_and_details_metadata_isolation() {
         poster_url: Some("https://example.com/new.jpg".to_string()),
         duration: Some("140 min".to_string()),
         genres: vec!["Drama".to_string()],
+        has_resource: None,
         seasons: vec![],
         dubs: vec![],
     };
@@ -420,6 +426,7 @@ async fn test_series_details_defaults_to_season_one_when_no_history() {
         poster_url: None,
         duration: None,
         genres: vec![],
+        has_resource: None,
         seasons,
         dubs: vec![],
     };
@@ -502,6 +509,7 @@ async fn test_series_details_resumes_watch_history() {
         poster_url: None,
         duration: None,
         genres: vec![],
+        has_resource: None,
         seasons,
         dubs: vec![],
     };
@@ -569,6 +577,7 @@ async fn test_series_details_preserves_season_and_episode_on_language_switch() {
         poster_url: None,
         duration: None,
         genres: vec![],
+        has_resource: None,
         seasons,
         dubs: vec![],
     };

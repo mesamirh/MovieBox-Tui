@@ -371,6 +371,8 @@ impl App {
                 self.state.has_search_settled = true;
                 let raw_count = items.len();
                 let mut new_results = Vec::new();
+                let mut kept_raw_titles: std::collections::HashMap<String, String> =
+                    std::collections::HashMap::new();
 
                 for item in items {
                     let id = item.id.value.clone();
@@ -426,6 +428,27 @@ impl App {
                                 .iter()
                                 .any(|r: &SearchResult| r.title == clean_title && r.stype == stype))
                     {
+                        let kept = new_results
+                            .iter()
+                            .find(|r| r.title == clean_title && r.stype == stype)
+                            .or_else(|| {
+                                self.state
+                                    .search_results
+                                    .iter()
+                                    .find(|r| r.title == clean_title && r.stype == stype)
+                            })
+                            .map(|r| (r.id.clone(), r.title.clone()));
+                        if let Some((kept_id, kept_title)) = kept {
+                            let kept_title =
+                                kept_raw_titles.get(&kept_id).cloned().unwrap_or(kept_title);
+                            self.state.remember_search_group(
+                                context.provider,
+                                &kept_id,
+                                &kept_title,
+                                &id,
+                                &raw_title,
+                            );
+                        }
                         continue;
                     }
 
@@ -442,10 +465,37 @@ impl App {
                                 && r.stype == stype
                         })
                     {
+                        let kept = new_results
+                            .iter()
+                            .find(|r| {
+                                r.title == clean_title
+                                    && r.release_year == release_year
+                                    && r.stype == stype
+                            })
+                            .or_else(|| {
+                                self.state.search_results.iter().find(|r| {
+                                    r.title == clean_title
+                                        && r.release_year == release_year
+                                        && r.stype == stype
+                                })
+                            })
+                            .map(|r| (r.id.clone(), r.title.clone()));
+                        if let Some((kept_id, kept_title)) = kept {
+                            let kept_title =
+                                kept_raw_titles.get(&kept_id).cloned().unwrap_or(kept_title);
+                            self.state.remember_search_group(
+                                context.provider,
+                                &kept_id,
+                                &kept_title,
+                                &id,
+                                &raw_title,
+                            );
+                        }
                         continue;
                     }
 
                     if !id.is_empty() {
+                        kept_raw_titles.insert(id.clone(), raw_title.clone());
                         new_results.push(SearchResult {
                             id,
                             title: clean_title.to_string(),
@@ -997,7 +1047,81 @@ impl App {
                     }
                 }
 
+                if context.provider == ProviderKind::MovieBox && details.dubs.len() <= 1 {
+                    for alt in self.state.search_group_alts(context.provider, &id) {
+                        if alt.subject_id.is_empty()
+                            || alt.subject_id == id
+                            || details.dubs.iter().any(|d| d.subject_id == alt.subject_id)
+                        {
+                            continue;
+                        }
+                        let language =
+                            crate::providers::moviebox::moviebox_title_bracket_tag(&alt.title)
+                                .unwrap_or_else(|| "Other version".to_string());
+                        details
+                            .dubs
+                            .push(crate::providers::models::AudioTrackOption {
+                                subject_id: alt.subject_id.clone(),
+                                language,
+                                label: alt.title.clone(),
+                            });
+                    }
+                }
+
+                if context.provider == ProviderKind::MovieBox
+                    && !self.state.language_chosen
+                    && self.state.details_auto_follow_chain.len() < 4
+                    && details.has_resource == Some(false)
+                {
+                    // The opened subject is a stub version (no resource
+                    // of its own) that only points at another dub. Load
+                    // that playable version directly instead of showing
+                    // an empty detail that needs a manual click.
+                    let candidates: Vec<(String, String)> = details
+                        .dubs
+                        .iter()
+                        .filter(|dub| {
+                            !dub.subject_id.is_empty()
+                                && dub.subject_id != id
+                                && !self
+                                    .state
+                                    .details_auto_follow_chain
+                                    .contains(&dub.subject_id)
+                        })
+                        .map(|dub| {
+                            (
+                                dub.subject_id.clone(),
+                                format!("{} {}", dub.language, dub.label).to_ascii_lowercase(),
+                            )
+                        })
+                        .collect();
+                    let target = candidates
+                        .iter()
+                        .find(|(_, text)| text.contains("original"))
+                        .or_else(|| candidates.first())
+                        .map(|(subject_id, _)| subject_id.clone());
+                    if let Some(target) = target {
+                        if !self.state.details_auto_follow_chain.contains(&id) {
+                            self.state.details_auto_follow_chain.push(id.clone());
+                        }
+                        self.state.details_auto_follow_stub = Some(details.clone());
+                        self.state.language_chosen = true;
+                        self.state.active_subject_id = Some(target.clone());
+                        self.state.active_details_request =
+                            self.state.active_details_request.wrapping_add(1);
+                        self.state
+                            .fetch_cancel
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
+                        self.state.is_loading = true;
+                        self.state.stream_pool.clear();
+                        self.state.set_status_default("Loading playable version...");
+                        self.run_details_request(target, false, context);
+                        return None;
+                    }
+                }
+
                 self.state.active_subject_id = Some(id.clone());
+                self.state.details_auto_follow_stub = None;
                 self.state.selected_details = Some(details.clone());
 
                 if self.state.poster_image.is_none() {
@@ -1210,6 +1334,27 @@ impl App {
                 self.state.is_loading = false;
                 self.state.is_resolving_playback = false;
                 self.state.is_waiting_for_download_stream = false;
+                if let Some(stub) = self.state.details_auto_follow_stub.take() {
+                    if self.state.active_subject_id.as_deref() != Some(stub.id.value.as_str()) {
+                        let stub_id = stub.id.value.clone();
+                        let stub_has_languages = stub.has_languages();
+                        self.state.selected_details = Some(stub);
+                        self.state.active_subject_id = Some(stub_id);
+                        self.state.language_chosen = false;
+                        self.state.is_fetching_streams = false;
+                        self.state.stream_error = None;
+                        self.state.details_error = Some(err.clone());
+                        self.state.details_pane = if stub_has_languages {
+                            crate::tui::state::DetailsPane::Languages
+                        } else {
+                            crate::tui::state::DetailsPane::default()
+                        };
+                        self.state
+                            .set_status_default(format!("Details fetch failed: {}", err));
+                        return None;
+                    }
+                    self.state.selected_details = Some(stub);
+                }
                 if self.state.selected_details.is_none() {
                     self.state.details_pane = crate::tui::state::DetailsPane::default();
                     self.state.selected_season = 1;
@@ -2024,6 +2169,7 @@ mod tests {
         let dub_id = "200".to_string();
 
         app.state.selected_details = Some(MediaDetails {
+            has_resource: None,
             id: ProviderMediaId {
                 provider: ProviderKind::MovieBox,
                 value: original_id.clone(),
@@ -2059,6 +2205,7 @@ mod tests {
         });
 
         let dub_details = Box::new(MediaDetails {
+            has_resource: None,
             id: ProviderMediaId {
                 provider: ProviderKind::MovieBox,
                 value: dub_id.clone(),
@@ -2101,6 +2248,485 @@ mod tests {
         assert_eq!(details.director.as_deref(), Some("Director Name"));
         assert_eq!(details.stars.as_deref(), Some("Actor One, Actor Two"));
         assert_eq!(details.dubs.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_details_success_auto_follows_stub_subject_to_playable_dub() {
+        use crate::providers::models::{
+            AudioTrackOption, Episode, MediaDetails, MediaType, ProviderMediaId, Season,
+        };
+
+        fn details(
+            id: &str,
+            title: &str,
+            has_resource: Option<bool>,
+            seasons: Vec<Season>,
+            dubs: Vec<AudioTrackOption>,
+        ) -> MediaDetails {
+            MediaDetails {
+                has_resource,
+                id: ProviderMediaId {
+                    provider: ProviderKind::MovieBox,
+                    value: id.to_string(),
+                },
+                title: title.to_string(),
+                media_type: MediaType::Series,
+                year: Some("2026".to_string()),
+                description: None,
+                tagline: None,
+                imdb_rating: Some("5.6".to_string()),
+                director: None,
+                stars: None,
+                prints: None,
+                audios: None,
+                poster_url: None,
+                duration: None,
+                genres: vec![],
+                seasons,
+                dubs,
+            }
+        }
+
+        let hindi_id = "9203045611816246176".to_string();
+        let english_id = "4661791271722305928".to_string();
+        let original_dub = AudioTrackOption {
+            subject_id: english_id.clone(),
+            language: "Original Audio".to_string(),
+            label: "Original Audio".to_string(),
+        };
+
+        let mut app = App::new();
+        app.state.active_screen = crate::tui::state::Screen::Details;
+        app.state.preview_cache.put(
+            english_id.clone(),
+            details(
+                &english_id,
+                "12 12 12",
+                Some(true),
+                vec![Season {
+                    number: 1,
+                    episodes: (1..=8)
+                        .map(|number| Episode {
+                            season: 1,
+                            number,
+                            title: None,
+                            overview: None,
+                        })
+                        .collect(),
+                }],
+                vec![original_dub.clone()],
+            ),
+        );
+
+        let stub = Box::new(details(
+            &hindi_id,
+            "12 12 12 [Hindi]",
+            Some(false),
+            vec![],
+            vec![original_dub],
+        ));
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsSuccess(
+            context,
+            request_id,
+            hindi_id.clone(),
+            stub,
+        ))
+        .await;
+
+        assert_eq!(
+            app.state.active_subject_id.as_deref(),
+            Some(english_id.as_str())
+        );
+        assert!(app.state.details_auto_follow_chain.contains(&hindi_id));
+        assert!(app.state.selected_details.is_none());
+        assert_eq!(
+            app.state
+                .details_auto_follow_stub
+                .as_ref()
+                .map(|d| d.id.value.as_str()),
+            Some(hindi_id.as_str())
+        );
+        assert!(app.state.is_loading);
+        assert!(app.state.language_chosen);
+    }
+
+    #[tokio::test]
+    async fn test_details_success_auto_follow_loop_guard_stops_at_visited() {
+        use crate::providers::models::{
+            AudioTrackOption, MediaDetails, MediaType, ProviderMediaId,
+        };
+
+        let hindi_id = "9203045611816246176".to_string();
+        let english_id = "4661791271722305928".to_string();
+
+        let mut app = App::new();
+        app.state.active_screen = crate::tui::state::Screen::Details;
+        app.state.details_auto_follow_chain = vec![hindi_id.clone(), english_id.clone()];
+
+        let stub = Box::new(MediaDetails {
+            has_resource: Some(false),
+            id: ProviderMediaId {
+                provider: ProviderKind::MovieBox,
+                value: hindi_id.clone(),
+            },
+            title: "12 12 12 [Hindi]".to_string(),
+            media_type: MediaType::Series,
+            year: Some("2026".to_string()),
+            description: None,
+            tagline: None,
+            imdb_rating: None,
+            director: None,
+            stars: None,
+            prints: None,
+            audios: None,
+            poster_url: None,
+            duration: None,
+            genres: vec![],
+            seasons: vec![],
+            dubs: vec![AudioTrackOption {
+                subject_id: english_id.clone(),
+                language: "Original Audio".to_string(),
+                label: "Original Audio".to_string(),
+            }],
+        });
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsSuccess(
+            context,
+            request_id,
+            hindi_id.clone(),
+            stub,
+        ))
+        .await;
+
+        let rendered = app.state.selected_details.as_ref().unwrap();
+        assert_eq!(rendered.id.value, hindi_id);
+        assert_eq!(
+            app.state.active_subject_id.as_deref(),
+            Some(hindi_id.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn test_details_success_empty_seasons_without_has_resource_false_does_not_auto_follow() {
+        use crate::providers::models::{
+            AudioTrackOption, MediaDetails, MediaType, ProviderMediaId,
+        };
+
+        let hindi_id = "9203045611816246176".to_string();
+        let english_id = "4661791271722305928".to_string();
+
+        let mut app = App::new();
+        app.state.active_screen = crate::tui::state::Screen::Details;
+
+        let stub = Box::new(MediaDetails {
+            has_resource: None,
+            id: ProviderMediaId {
+                provider: ProviderKind::MovieBox,
+                value: hindi_id.clone(),
+            },
+            title: "12 12 12 [Hindi]".to_string(),
+            media_type: MediaType::Series,
+            year: Some("2026".to_string()),
+            description: None,
+            tagline: None,
+            imdb_rating: None,
+            director: None,
+            stars: None,
+            prints: None,
+            audios: None,
+            poster_url: None,
+            duration: None,
+            genres: vec![],
+            seasons: vec![],
+            dubs: vec![AudioTrackOption {
+                subject_id: english_id.clone(),
+                language: "Original Audio".to_string(),
+                label: "Original Audio".to_string(),
+            }],
+        });
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsSuccess(
+            context,
+            request_id,
+            hindi_id.clone(),
+            stub,
+        ))
+        .await;
+
+        let rendered = app.state.selected_details.as_ref().unwrap();
+        assert_eq!(rendered.id.value, hindi_id);
+        assert_eq!(
+            app.state.active_subject_id.as_deref(),
+            Some(hindi_id.as_str())
+        );
+        assert!(!app.state.language_chosen);
+        assert!(app.state.details_auto_follow_chain.is_empty());
+        assert!(app.state.details_auto_follow_stub.is_none());
+        assert!(!app.state.is_loading);
+    }
+
+    #[tokio::test]
+    async fn test_details_failure_after_auto_follow_restores_stub_details() {
+        use crate::providers::models::{
+            AudioTrackOption, Episode, MediaDetails, MediaType, ProviderMediaId, Season,
+        };
+
+        fn details(
+            id: &str,
+            title: &str,
+            has_resource: Option<bool>,
+            seasons: Vec<Season>,
+            dubs: Vec<AudioTrackOption>,
+        ) -> MediaDetails {
+            MediaDetails {
+                has_resource,
+                id: ProviderMediaId {
+                    provider: ProviderKind::MovieBox,
+                    value: id.to_string(),
+                },
+                title: title.to_string(),
+                media_type: MediaType::Series,
+                year: Some("2026".to_string()),
+                description: None,
+                tagline: None,
+                imdb_rating: Some("5.6".to_string()),
+                director: None,
+                stars: None,
+                prints: None,
+                audios: None,
+                poster_url: None,
+                duration: None,
+                genres: vec![],
+                seasons,
+                dubs,
+            }
+        }
+
+        let hindi_id = "9203045611816246176".to_string();
+        let english_id = "4661791271722305928".to_string();
+        let original_dub = AudioTrackOption {
+            subject_id: english_id.clone(),
+            language: "Original Audio".to_string(),
+            label: "Original Audio".to_string(),
+        };
+
+        let mut app = App::new();
+        app.state.active_screen = crate::tui::state::Screen::Details;
+        app.state.preview_cache.put(
+            english_id.clone(),
+            details(
+                &english_id,
+                "12 12 12",
+                Some(true),
+                vec![Season {
+                    number: 1,
+                    episodes: (1..=8)
+                        .map(|number| Episode {
+                            season: 1,
+                            number,
+                            title: None,
+                            overview: None,
+                        })
+                        .collect(),
+                }],
+                vec![original_dub.clone()],
+            ),
+        );
+
+        let stub = Box::new(details(
+            &hindi_id,
+            "12 12 12 [Hindi]",
+            Some(false),
+            vec![],
+            vec![original_dub],
+        ));
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsSuccess(
+            context,
+            request_id,
+            hindi_id.clone(),
+            stub,
+        ))
+        .await;
+        assert_eq!(
+            app.state.active_subject_id.as_deref(),
+            Some(english_id.as_str())
+        );
+        assert!(app.state.details_auto_follow_stub.is_some());
+
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsFailure(
+            context,
+            request_id,
+            "MovieBox unavailable.".to_string(),
+        ))
+        .await;
+
+        let rendered = app.state.selected_details.as_ref().unwrap();
+        assert_eq!(rendered.id.value, hindi_id);
+        assert_eq!(
+            app.state.active_subject_id.as_deref(),
+            Some(hindi_id.as_str())
+        );
+        assert!(!app.state.language_chosen);
+        assert!(app.state.details_auto_follow_stub.is_none());
+        assert_eq!(
+            app.state.details_error.as_deref(),
+            Some("MovieBox unavailable.")
+        );
+        assert!(!app.state.is_loading);
+    }
+
+    #[tokio::test]
+    async fn test_details_success_multi_dub_detail_does_not_inject_search_group() {
+        use crate::providers::models::{
+            AudioTrackOption, MediaDetails, MediaType, ProviderMediaId,
+        };
+
+        fn dub(subject_id: &str, language: &str) -> AudioTrackOption {
+            AudioTrackOption {
+                subject_id: subject_id.to_string(),
+                language: language.to_string(),
+                label: language.to_string(),
+            }
+        }
+
+        let english_id = "300".to_string();
+        let search_hindi_id = "301".to_string();
+
+        let mut app = App::new();
+        app.state.active_provider = ProviderKind::MovieBox;
+        app.state.active_screen = crate::tui::state::Screen::Details;
+        app.state.remember_search_group(
+            ProviderKind::MovieBox,
+            &english_id,
+            "Show [English]",
+            &search_hindi_id,
+            "Show [Hindi]",
+        );
+
+        let details = Box::new(MediaDetails {
+            has_resource: Some(true),
+            id: ProviderMediaId {
+                provider: ProviderKind::MovieBox,
+                value: english_id.clone(),
+            },
+            title: "Show".to_string(),
+            media_type: MediaType::Movie,
+            year: Some("2025".to_string()),
+            description: None,
+            tagline: None,
+            imdb_rating: None,
+            director: None,
+            stars: None,
+            prints: None,
+            audios: None,
+            poster_url: None,
+            duration: None,
+            genres: vec![],
+            seasons: vec![],
+            dubs: vec![
+                dub(&english_id, "Original"),
+                dub("400", "Hindi"),
+                dub("401", "Tamil"),
+            ],
+        });
+
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsSuccess(
+            context,
+            request_id,
+            english_id.clone(),
+            details,
+        ))
+        .await;
+
+        let rendered = app.state.selected_details.as_ref().unwrap();
+        assert_eq!(rendered.dubs.len(), 3);
+        assert_eq!(
+            rendered
+                .dubs
+                .iter()
+                .map(|d| d.subject_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["300", "400", "401"]
+        );
+        assert!(
+            !rendered
+                .dubs
+                .iter()
+                .any(|d| d.subject_id == search_hindi_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_details_success_single_dub_detail_still_injects_search_group() {
+        use crate::providers::models::{
+            AudioTrackOption, MediaDetails, MediaType, ProviderMediaId,
+        };
+
+        let english_id = "300".to_string();
+        let hindi_id = "301".to_string();
+
+        let mut app = App::new();
+        app.state.active_provider = ProviderKind::MovieBox;
+        app.state.active_screen = crate::tui::state::Screen::Details;
+        app.state.remember_search_group(
+            ProviderKind::MovieBox,
+            &english_id,
+            "Show [English]",
+            &hindi_id,
+            "Show [Hindi]",
+        );
+
+        let details = Box::new(MediaDetails {
+            has_resource: Some(true),
+            id: ProviderMediaId {
+                provider: ProviderKind::MovieBox,
+                value: english_id.clone(),
+            },
+            title: "Show".to_string(),
+            media_type: MediaType::Movie,
+            year: Some("2025".to_string()),
+            description: None,
+            tagline: None,
+            imdb_rating: None,
+            director: None,
+            stars: None,
+            prints: None,
+            audios: None,
+            poster_url: None,
+            duration: None,
+            genres: vec![],
+            seasons: vec![],
+            dubs: vec![AudioTrackOption {
+                subject_id: english_id.clone(),
+                language: "Original Audio".to_string(),
+                label: "Original Audio".to_string(),
+            }],
+        });
+
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsSuccess(
+            context,
+            request_id,
+            english_id.clone(),
+            details,
+        ))
+        .await;
+
+        let rendered = app.state.selected_details.as_ref().unwrap();
+        assert_eq!(rendered.dubs.len(), 2);
+        assert_eq!(rendered.dubs[1].subject_id, hindi_id);
+        assert_eq!(rendered.dubs[1].language, "Hindi");
     }
 
     #[tokio::test]
@@ -2171,6 +2797,7 @@ mod tests {
         let context = app.request_context();
         app.state.active_subject_id = Some("dune-2021".to_string());
         app.state.selected_details = Some(crate::providers::models::MediaDetails {
+            has_resource: None,
             id: crate::providers::models::ProviderMediaId {
                 provider: ProviderKind::FourKHdHub,
                 value: "dune-2021".to_string(),

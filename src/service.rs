@@ -971,6 +971,7 @@ mod tests {
 
             async fn details(&self, id: &str) -> Result<MediaDetails, ProviderError> {
                 Ok(MediaDetails {
+                    has_resource: None,
                     id: crate::providers::models::ProviderMediaId {
                         provider: ProviderKind::MovieBox,
                         value: id.to_string(),

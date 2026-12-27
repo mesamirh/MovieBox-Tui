@@ -372,6 +372,8 @@ impl App {
     }
 
     pub(super) fn prepare_details_request(&mut self, id: &str) -> RequestContext {
+        self.state.details_auto_follow_chain.clear();
+        self.state.details_auto_follow_stub = None;
         self.state.active_subject_id = Some(id.to_string());
         self.state.poster_protocol = None;
         self.state.is_loading = true;
@@ -624,12 +626,44 @@ impl App {
                     .iter()
                     .any(|r| r.title == clean_title && r.stype == stype)
             {
+                let kept = self
+                    .state
+                    .search_results
+                    .iter()
+                    .find(|r| r.title == clean_title && r.stype == stype)
+                    .map(|r| (r.id.clone(), r.title.clone()));
+                if let Some((kept_id, kept_title)) = kept {
+                    self.state.remember_search_group(
+                        item.id.provider,
+                        &kept_id,
+                        &kept_title,
+                        &id,
+                        item.title.as_str(),
+                    );
+                }
                 continue;
             }
 
             if self.state.search_results.iter().any(|r| {
                 r.title == clean_title && r.release_year == release_year && r.stype == stype
             }) {
+                let kept = self
+                    .state
+                    .search_results
+                    .iter()
+                    .find(|r| {
+                        r.title == clean_title && r.release_year == release_year && r.stype == stype
+                    })
+                    .map(|r| (r.id.clone(), r.title.clone()));
+                if let Some((kept_id, kept_title)) = kept {
+                    self.state.remember_search_group(
+                        item.id.provider,
+                        &kept_id,
+                        &kept_title,
+                        &id,
+                        item.title.as_str(),
+                    );
+                }
                 continue;
             }
 

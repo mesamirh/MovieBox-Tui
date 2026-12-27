@@ -2007,6 +2007,7 @@ mod tests {
         app.state.active_screen = crate::tui::state::Screen::Details;
         app.state.input_mode = InputMode::Normal;
         app.state.selected_details = Some(crate::providers::models::MediaDetails {
+            has_resource: None,
             id: crate::providers::models::ProviderMediaId {
                 provider: crate::providers::models::ProviderKind::MovieBox,
                 value: "movie_1".to_string(),

@@ -2117,6 +2117,7 @@ mod tests {
         app.state.selected_episode = 5;
         app.state.active_subject_id = Some("dub_subject_42".to_string());
         app.state.selected_details = Some(crate::providers::models::MediaDetails {
+            has_resource: None,
             id: crate::providers::models::ProviderMediaId {
                 provider: crate::providers::models::ProviderKind::MovieBox,
                 value: "root_subject_100".to_string(),

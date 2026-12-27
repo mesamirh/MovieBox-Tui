@@ -1353,6 +1353,7 @@ mod tests {
         app.state.active_screen = crate::tui::state::Screen::Details;
         app.state.details_pane = DetailsPane::Languages;
         app.state.selected_details = Some(MediaDetails {
+            has_resource: None,
             id: ProviderMediaId {
                 provider: ProviderKind::MovieBox,
                 value: "test_movie".to_string(),
@@ -1578,6 +1579,7 @@ mod tests {
         let area = Rect::new(0, 0, 100, 30);
         app.state.active_screen = Screen::Details;
         app.state.selected_details = Some(crate::providers::models::MediaDetails {
+            has_resource: None,
             id: crate::providers::models::ProviderMediaId {
                 provider: crate::providers::models::ProviderKind::MovieBox,
                 value: "sample_series".to_string(),

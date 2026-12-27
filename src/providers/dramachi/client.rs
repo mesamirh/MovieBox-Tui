@@ -358,6 +358,7 @@ impl DramachiClient {
             .unwrap_or_else(|| title_id.to_string());
 
         Ok(MediaDetails {
+            has_resource: None,
             id: ProviderMediaId {
                 provider: ProviderKind::Dramachi,
                 value: primary_id,
