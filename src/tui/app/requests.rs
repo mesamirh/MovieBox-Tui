@@ -1047,7 +1047,7 @@ impl App {
                     }
                 }
 
-                if context.provider == ProviderKind::MovieBox {
+                if context.provider == ProviderKind::MovieBox && details.dubs.len() <= 1 {
                     for alt in self.state.search_group_alts(context.provider, &id) {
                         if alt.subject_id.is_empty()
                             || alt.subject_id == id
@@ -2378,6 +2378,152 @@ mod tests {
             app.state.active_subject_id.as_deref(),
             Some(hindi_id.as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn test_details_success_multi_dub_detail_does_not_inject_search_group() {
+        use crate::providers::models::{
+            AudioTrackOption, MediaDetails, MediaType, ProviderMediaId,
+        };
+
+        fn dub(subject_id: &str, language: &str) -> AudioTrackOption {
+            AudioTrackOption {
+                subject_id: subject_id.to_string(),
+                language: language.to_string(),
+                label: language.to_string(),
+            }
+        }
+
+        let english_id = "300".to_string();
+        let search_hindi_id = "301".to_string();
+
+        let mut app = App::new();
+        app.state.active_provider = ProviderKind::MovieBox;
+        app.state.active_screen = crate::tui::state::Screen::Details;
+        app.state.remember_search_group(
+            ProviderKind::MovieBox,
+            &english_id,
+            "Show [English]",
+            &search_hindi_id,
+            "Show [Hindi]",
+        );
+
+        let details = Box::new(MediaDetails {
+            has_resource: Some(true),
+            id: ProviderMediaId {
+                provider: ProviderKind::MovieBox,
+                value: english_id.clone(),
+            },
+            title: "Show".to_string(),
+            media_type: MediaType::Movie,
+            year: Some("2025".to_string()),
+            description: None,
+            tagline: None,
+            imdb_rating: None,
+            director: None,
+            stars: None,
+            prints: None,
+            audios: None,
+            poster_url: None,
+            duration: None,
+            genres: vec![],
+            seasons: vec![],
+            dubs: vec![
+                dub(&english_id, "Original"),
+                dub("400", "Hindi"),
+                dub("401", "Tamil"),
+            ],
+        });
+
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsSuccess(
+            context,
+            request_id,
+            english_id.clone(),
+            details,
+        ))
+        .await;
+
+        let rendered = app.state.selected_details.as_ref().unwrap();
+        assert_eq!(rendered.dubs.len(), 3);
+        assert_eq!(
+            rendered
+                .dubs
+                .iter()
+                .map(|d| d.subject_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["300", "400", "401"]
+        );
+        assert!(
+            !rendered
+                .dubs
+                .iter()
+                .any(|d| d.subject_id == search_hindi_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_details_success_single_dub_detail_still_injects_search_group() {
+        use crate::providers::models::{
+            AudioTrackOption, MediaDetails, MediaType, ProviderMediaId,
+        };
+
+        let english_id = "300".to_string();
+        let hindi_id = "301".to_string();
+
+        let mut app = App::new();
+        app.state.active_provider = ProviderKind::MovieBox;
+        app.state.active_screen = crate::tui::state::Screen::Details;
+        app.state.remember_search_group(
+            ProviderKind::MovieBox,
+            &english_id,
+            "Show [English]",
+            &hindi_id,
+            "Show [Hindi]",
+        );
+
+        let details = Box::new(MediaDetails {
+            has_resource: Some(true),
+            id: ProviderMediaId {
+                provider: ProviderKind::MovieBox,
+                value: english_id.clone(),
+            },
+            title: "Show".to_string(),
+            media_type: MediaType::Movie,
+            year: Some("2025".to_string()),
+            description: None,
+            tagline: None,
+            imdb_rating: None,
+            director: None,
+            stars: None,
+            prints: None,
+            audios: None,
+            poster_url: None,
+            duration: None,
+            genres: vec![],
+            seasons: vec![],
+            dubs: vec![AudioTrackOption {
+                subject_id: english_id.clone(),
+                language: "Original Audio".to_string(),
+                label: "Original Audio".to_string(),
+            }],
+        });
+
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsSuccess(
+            context,
+            request_id,
+            english_id.clone(),
+            details,
+        ))
+        .await;
+
+        let rendered = app.state.selected_details.as_ref().unwrap();
+        assert_eq!(rendered.dubs.len(), 2);
+        assert_eq!(rendered.dubs[1].subject_id, hindi_id);
+        assert_eq!(rendered.dubs[1].language, "Hindi");
     }
 
     #[tokio::test]
