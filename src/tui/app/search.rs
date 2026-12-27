@@ -373,6 +373,7 @@ impl App {
 
     pub(super) fn prepare_details_request(&mut self, id: &str) -> RequestContext {
         self.state.details_auto_follow_chain.clear();
+        self.state.details_auto_follow_stub = None;
         self.state.active_subject_id = Some(id.to_string());
         self.state.poster_protocol = None;
         self.state.is_loading = true;

@@ -351,6 +351,7 @@ pub struct AppState {
 
     pub language_chosen: bool,
     pub details_auto_follow_chain: Vec<String>,
+    pub details_auto_follow_stub: Option<MediaDetails>,
 
     pub subtitle_popup: bool,
     pub is_download_subtitle_popup: bool,
@@ -534,6 +535,7 @@ impl Default for AppState {
             download_queue_total: 0,
             language_chosen: false,
             details_auto_follow_chain: Vec::new(),
+            details_auto_follow_stub: None,
 
             subtitle_popup: false,
             is_download_subtitle_popup: false,
@@ -622,6 +624,7 @@ impl AppState {
         self.stream_error = None;
         self.language_chosen = false;
         self.details_auto_follow_chain.clear();
+        self.details_auto_follow_stub = None;
         self.stream_pool.clear();
         self.pending_episode_fetch = None;
         self.poster_image = None;
@@ -1001,6 +1004,7 @@ impl AppState {
     pub fn clear_details_state(&mut self) {
         self.active_subject_id = None;
         self.selected_details = None;
+        self.details_auto_follow_stub = None;
         self.selected_resources.clear();
         self.is_fetching_streams = false;
         self.pending_episode_fetch = None;

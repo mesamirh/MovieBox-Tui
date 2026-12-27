@@ -151,10 +151,11 @@ impl MediaDetails {
 
     pub fn has_languages(&self) -> bool {
         self.dubs.len() > 1
-            || self
-                .dubs
-                .iter()
-                .any(|dub| !dub.subject_id.is_empty() && dub.subject_id != self.id.value)
+            || (self.id.provider == ProviderKind::MovieBox
+                && self
+                    .dubs
+                    .iter()
+                    .any(|dub| !dub.subject_id.is_empty() && dub.subject_id != self.id.value))
     }
 
     pub fn cover_url(&self) -> Option<&str> {
@@ -755,28 +756,31 @@ mod tests {
 
     #[test]
     fn test_has_languages_single_cross_subject_dub() {
-        let make = |dubs: Vec<AudioTrackOption>| MediaDetails {
-            has_resource: None,
-            id: ProviderMediaId {
-                provider: ProviderKind::MovieBox,
-                value: "sub_main".to_string(),
-            },
-            title: "Test".to_string(),
-            media_type: MediaType::Series,
-            year: None,
-            description: None,
-            tagline: None,
-            imdb_rating: None,
-            director: None,
-            stars: None,
-            prints: None,
-            audios: None,
-            poster_url: None,
-            duration: None,
-            genres: vec![],
-            seasons: vec![],
-            dubs,
-        };
+        let make_with =
+            |provider: ProviderKind, value: &str, dubs: Vec<AudioTrackOption>| MediaDetails {
+                has_resource: None,
+                id: ProviderMediaId {
+                    provider,
+                    value: value.to_string(),
+                },
+                title: "Test".to_string(),
+                media_type: MediaType::Series,
+                year: None,
+                description: None,
+                tagline: None,
+                imdb_rating: None,
+                director: None,
+                stars: None,
+                prints: None,
+                audios: None,
+                poster_url: None,
+                duration: None,
+                genres: vec![],
+                seasons: vec![],
+                dubs,
+            };
+        let make =
+            |dubs: Vec<AudioTrackOption>| make_with(ProviderKind::MovieBox, "sub_main", dubs);
         let dub = |subject_id: &str| AudioTrackOption {
             subject_id: subject_id.to_string(),
             language: "English".to_string(),
@@ -787,6 +791,22 @@ mod tests {
         assert!(!make(vec![dub("")]).has_languages());
         assert!(make(vec![dub("sub_other")]).has_languages());
         assert!(make(vec![dub("sub_main"), dub("sub_other")]).has_languages());
+        assert!(
+            !make_with(
+                ProviderKind::Dramachi,
+                "sub_main",
+                vec![dub("sub_main::rip")],
+            )
+            .has_languages()
+        );
+        assert!(
+            make_with(
+                ProviderKind::Dramachi,
+                "sub_main",
+                vec![dub("sub_main::rip"), dub("sub_other::rip")],
+            )
+            .has_languages()
+        );
     }
 
     #[test]

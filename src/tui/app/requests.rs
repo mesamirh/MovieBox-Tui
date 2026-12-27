@@ -1071,13 +1071,12 @@ impl App {
                 if context.provider == ProviderKind::MovieBox
                     && !self.state.language_chosen
                     && self.state.details_auto_follow_chain.len() < 4
-                    && (details.has_resource == Some(false)
-                        || (details.media_type == MediaType::Series && details.seasons.is_empty()))
+                    && details.has_resource == Some(false)
                 {
-                    // The opened subject is a stub version (no resource /
-                    // no seasons of its own) that only points at another
-                    // dub. Load that playable version directly instead of
-                    // showing an empty detail that needs a manual click.
+                    // The opened subject is a stub version (no resource
+                    // of its own) that only points at another dub. Load
+                    // that playable version directly instead of showing
+                    // an empty detail that needs a manual click.
                     let candidates: Vec<(String, String)> = details
                         .dubs
                         .iter()
@@ -1105,6 +1104,7 @@ impl App {
                         if !self.state.details_auto_follow_chain.contains(&id) {
                             self.state.details_auto_follow_chain.push(id.clone());
                         }
+                        self.state.details_auto_follow_stub = Some(details.clone());
                         self.state.language_chosen = true;
                         self.state.active_subject_id = Some(target.clone());
                         self.state.active_details_request =
@@ -1121,6 +1121,7 @@ impl App {
                 }
 
                 self.state.active_subject_id = Some(id.clone());
+                self.state.details_auto_follow_stub = None;
                 self.state.selected_details = Some(details.clone());
 
                 if self.state.poster_image.is_none() {
@@ -1333,6 +1334,27 @@ impl App {
                 self.state.is_loading = false;
                 self.state.is_resolving_playback = false;
                 self.state.is_waiting_for_download_stream = false;
+                if let Some(stub) = self.state.details_auto_follow_stub.take() {
+                    if self.state.active_subject_id.as_deref() != Some(stub.id.value.as_str()) {
+                        let stub_id = stub.id.value.clone();
+                        let stub_has_languages = stub.has_languages();
+                        self.state.selected_details = Some(stub);
+                        self.state.active_subject_id = Some(stub_id);
+                        self.state.language_chosen = false;
+                        self.state.is_fetching_streams = false;
+                        self.state.stream_error = None;
+                        self.state.details_error = Some(err.clone());
+                        self.state.details_pane = if stub_has_languages {
+                            crate::tui::state::DetailsPane::Languages
+                        } else {
+                            crate::tui::state::DetailsPane::default()
+                        };
+                        self.state
+                            .set_status_default(format!("Details fetch failed: {}", err));
+                        return None;
+                    }
+                    self.state.selected_details = Some(stub);
+                }
                 if self.state.selected_details.is_none() {
                     self.state.details_pane = crate::tui::state::DetailsPane::default();
                     self.state.selected_season = 1;
@@ -2319,6 +2341,13 @@ mod tests {
         );
         assert!(app.state.details_auto_follow_chain.contains(&hindi_id));
         assert!(app.state.selected_details.is_none());
+        assert_eq!(
+            app.state
+                .details_auto_follow_stub
+                .as_ref()
+                .map(|d| d.id.value.as_str()),
+            Some(hindi_id.as_str())
+        );
         assert!(app.state.is_loading);
         assert!(app.state.language_chosen);
     }
@@ -2378,6 +2407,180 @@ mod tests {
             app.state.active_subject_id.as_deref(),
             Some(hindi_id.as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn test_details_success_empty_seasons_without_has_resource_false_does_not_auto_follow() {
+        use crate::providers::models::{
+            AudioTrackOption, MediaDetails, MediaType, ProviderMediaId,
+        };
+
+        let hindi_id = "9203045611816246176".to_string();
+        let english_id = "4661791271722305928".to_string();
+
+        let mut app = App::new();
+        app.state.active_screen = crate::tui::state::Screen::Details;
+
+        let stub = Box::new(MediaDetails {
+            has_resource: None,
+            id: ProviderMediaId {
+                provider: ProviderKind::MovieBox,
+                value: hindi_id.clone(),
+            },
+            title: "12 12 12 [Hindi]".to_string(),
+            media_type: MediaType::Series,
+            year: Some("2026".to_string()),
+            description: None,
+            tagline: None,
+            imdb_rating: None,
+            director: None,
+            stars: None,
+            prints: None,
+            audios: None,
+            poster_url: None,
+            duration: None,
+            genres: vec![],
+            seasons: vec![],
+            dubs: vec![AudioTrackOption {
+                subject_id: english_id.clone(),
+                language: "Original Audio".to_string(),
+                label: "Original Audio".to_string(),
+            }],
+        });
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsSuccess(
+            context,
+            request_id,
+            hindi_id.clone(),
+            stub,
+        ))
+        .await;
+
+        let rendered = app.state.selected_details.as_ref().unwrap();
+        assert_eq!(rendered.id.value, hindi_id);
+        assert_eq!(
+            app.state.active_subject_id.as_deref(),
+            Some(hindi_id.as_str())
+        );
+        assert!(!app.state.language_chosen);
+        assert!(app.state.details_auto_follow_chain.is_empty());
+        assert!(app.state.details_auto_follow_stub.is_none());
+        assert!(!app.state.is_loading);
+    }
+
+    #[tokio::test]
+    async fn test_details_failure_after_auto_follow_restores_stub_details() {
+        use crate::providers::models::{
+            AudioTrackOption, Episode, MediaDetails, MediaType, ProviderMediaId, Season,
+        };
+
+        fn details(
+            id: &str,
+            title: &str,
+            has_resource: Option<bool>,
+            seasons: Vec<Season>,
+            dubs: Vec<AudioTrackOption>,
+        ) -> MediaDetails {
+            MediaDetails {
+                has_resource,
+                id: ProviderMediaId {
+                    provider: ProviderKind::MovieBox,
+                    value: id.to_string(),
+                },
+                title: title.to_string(),
+                media_type: MediaType::Series,
+                year: Some("2026".to_string()),
+                description: None,
+                tagline: None,
+                imdb_rating: Some("5.6".to_string()),
+                director: None,
+                stars: None,
+                prints: None,
+                audios: None,
+                poster_url: None,
+                duration: None,
+                genres: vec![],
+                seasons,
+                dubs,
+            }
+        }
+
+        let hindi_id = "9203045611816246176".to_string();
+        let english_id = "4661791271722305928".to_string();
+        let original_dub = AudioTrackOption {
+            subject_id: english_id.clone(),
+            language: "Original Audio".to_string(),
+            label: "Original Audio".to_string(),
+        };
+
+        let mut app = App::new();
+        app.state.active_screen = crate::tui::state::Screen::Details;
+        app.state.preview_cache.put(
+            english_id.clone(),
+            details(
+                &english_id,
+                "12 12 12",
+                Some(true),
+                vec![Season {
+                    number: 1,
+                    episodes: (1..=8)
+                        .map(|number| Episode {
+                            season: 1,
+                            number,
+                            title: None,
+                            overview: None,
+                        })
+                        .collect(),
+                }],
+                vec![original_dub.clone()],
+            ),
+        );
+
+        let stub = Box::new(details(
+            &hindi_id,
+            "12 12 12 [Hindi]",
+            Some(false),
+            vec![],
+            vec![original_dub],
+        ));
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsSuccess(
+            context,
+            request_id,
+            hindi_id.clone(),
+            stub,
+        ))
+        .await;
+        assert_eq!(
+            app.state.active_subject_id.as_deref(),
+            Some(english_id.as_str())
+        );
+        assert!(app.state.details_auto_follow_stub.is_some());
+
+        let context = app.request_context();
+        let request_id = app.state.active_details_request;
+        app.handle_requests(Action::DetailsFailure(
+            context,
+            request_id,
+            "MovieBox unavailable.".to_string(),
+        ))
+        .await;
+
+        let rendered = app.state.selected_details.as_ref().unwrap();
+        assert_eq!(rendered.id.value, hindi_id);
+        assert_eq!(
+            app.state.active_subject_id.as_deref(),
+            Some(hindi_id.as_str())
+        );
+        assert!(!app.state.language_chosen);
+        assert!(app.state.details_auto_follow_stub.is_none());
+        assert_eq!(
+            app.state.details_error.as_deref(),
+            Some("MovieBox unavailable.")
+        );
+        assert!(!app.state.is_loading);
     }
 
     #[tokio::test]
