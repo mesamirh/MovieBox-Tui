@@ -201,6 +201,16 @@ pub fn result_columns_for(width: u16) -> u16 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchGroupAlt {
+    pub subject_id: String,
+    pub title: String,
+}
+
+pub fn search_group_key(provider: ProviderKind, subject_id: &str) -> String {
+    format!("{}:{}", provider.cache_key(), subject_id)
+}
+
 pub struct AppState {
     pub active_provider: ProviderKind,
     pub provider_generation: u64,
@@ -215,6 +225,7 @@ pub struct AppState {
     pub suggest_cache: lru::LruCache<String, Vec<String>>,
     pub homepage_cache: lru::LruCache<(String, usize), HomepageCacheData>,
     pub search_results: Vec<SearchResult>,
+    pub search_groups: std::collections::HashMap<String, Vec<SearchGroupAlt>>,
     pub search_error: Option<String>,
     pub search_exhausted: bool,
     pub is_homepage_mode: bool,
@@ -339,6 +350,7 @@ pub struct AppState {
     pub download_queue_total: usize,
 
     pub language_chosen: bool,
+    pub details_auto_follow_chain: Vec<String>,
 
     pub subtitle_popup: bool,
     pub is_download_subtitle_popup: bool,
@@ -402,6 +414,7 @@ impl Default for AppState {
             suggest_cache: lru::LruCache::new(cache_capacity(128)),
             homepage_cache: lru::LruCache::new(cache_capacity(32)),
             search_results: Vec::new(),
+            search_groups: std::collections::HashMap::new(),
             search_error: None,
             search_exhausted: false,
             is_homepage_mode: false,
@@ -520,6 +533,7 @@ impl Default for AppState {
             download_queue: std::collections::VecDeque::new(),
             download_queue_total: 0,
             language_chosen: false,
+            details_auto_follow_chain: Vec::new(),
 
             subtitle_popup: false,
             is_download_subtitle_popup: false,
@@ -607,6 +621,7 @@ impl AppState {
         self.is_fetching_streams = false;
         self.stream_error = None;
         self.language_chosen = false;
+        self.details_auto_follow_chain.clear();
         self.stream_pool.clear();
         self.pending_episode_fetch = None;
         self.poster_image = None;
@@ -902,10 +917,67 @@ impl AppState {
             || (self.input_mode == InputMode::Editing && !self.search_suggestions.is_empty())
     }
 
+    pub fn remember_search_group(
+        &mut self,
+        provider: ProviderKind,
+        kept_id: &str,
+        kept_title: &str,
+        dropped_id: &str,
+        dropped_title: &str,
+    ) {
+        if kept_id.is_empty() || dropped_id.is_empty() || kept_id == dropped_id {
+            return;
+        }
+        fn push_member(members: &mut Vec<SearchGroupAlt>, subject_id: &str, title: &str) {
+            if !subject_id.is_empty() && !members.iter().any(|m| m.subject_id == subject_id) {
+                members.push(SearchGroupAlt {
+                    subject_id: subject_id.to_string(),
+                    title: title.to_string(),
+                });
+            }
+        }
+        let kept_key = search_group_key(provider, kept_id);
+        let dropped_key = search_group_key(provider, dropped_id);
+        let mut members: Vec<SearchGroupAlt> = Vec::new();
+        push_member(&mut members, kept_id, kept_title);
+        if let Some(alts) = self.search_groups.get(&kept_key) {
+            for alt in alts {
+                push_member(&mut members, &alt.subject_id, &alt.title);
+            }
+        }
+        push_member(&mut members, dropped_id, dropped_title);
+        if let Some(alts) = self.search_groups.get(&dropped_key) {
+            for alt in alts {
+                push_member(&mut members, &alt.subject_id, &alt.title);
+            }
+        }
+        for member in &members {
+            let key = search_group_key(provider, &member.subject_id);
+            let alts: Vec<SearchGroupAlt> = members
+                .iter()
+                .filter(|m| m.subject_id != member.subject_id)
+                .cloned()
+                .collect();
+            self.search_groups.insert(key, alts);
+        }
+    }
+
+    pub fn search_group_alts(
+        &self,
+        provider: ProviderKind,
+        subject_id: &str,
+    ) -> Vec<SearchGroupAlt> {
+        self.search_groups
+            .get(&search_group_key(provider, subject_id))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub fn clear_search_state(&mut self) {
         self.active_search_request += 1;
         self.search_query.clear();
         self.search_results.clear();
+        self.search_groups.clear();
         self.search_error = None;
         self.search_suggestions.clear();
         self.suggest_cache.clear();
@@ -1526,6 +1598,38 @@ mod tests {
         state.normalize_result_view();
         assert_eq!(state.result_scroll, 6);
         assert!(state.search_list_state.selected().unwrap() < state.result_scroll + 6);
+    }
+
+    #[test]
+    fn test_remember_search_group_keeps_all_versions_reachable() {
+        let mut state = AppState::default();
+        state.remember_search_group(
+            ProviderKind::MovieBox,
+            "hindi_id",
+            "12 12 12 [Hindi]",
+            "english_id",
+            "12 12 12",
+        );
+        state.remember_search_group(
+            ProviderKind::MovieBox,
+            "hindi_id",
+            "12 12 12 [Hindi]",
+            "tamil_id",
+            "12 12 12 [Tamil]",
+        );
+        fn ids(state: &AppState, subject_id: &str) -> Vec<String> {
+            state
+                .search_group_alts(ProviderKind::MovieBox, subject_id)
+                .iter()
+                .map(|a| a.subject_id.clone())
+                .collect()
+        }
+        assert_eq!(ids(&state, "hindi_id"), vec!["english_id", "tamil_id"]);
+        assert_eq!(ids(&state, "english_id"), vec!["hindi_id", "tamil_id"]);
+        assert_eq!(ids(&state, "tamil_id"), vec!["hindi_id", "english_id"]);
+        assert!(ids(&state, "unknown").is_empty());
+        state.clear_search_state();
+        assert!(ids(&state, "hindi_id").is_empty());
     }
 
     #[test]

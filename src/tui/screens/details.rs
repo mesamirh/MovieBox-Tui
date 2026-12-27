@@ -2224,6 +2224,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "dune2".to_string(),
@@ -2366,6 +2367,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "test_show".to_string(),
@@ -2432,6 +2434,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "ek_deewane".to_string(),
@@ -2498,6 +2501,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "dune2".to_string(),
@@ -2589,6 +2593,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(crate::providers::models::MediaDetails {
+                has_resource: None,
                 id: crate::providers::models::ProviderMediaId {
                     provider: crate::providers::models::ProviderKind::MovieBox,
                     value: "m1".to_string(),
@@ -2699,6 +2704,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "test".to_string(),
@@ -2789,6 +2795,7 @@ mod tests {
         let mut state = AppState {
             active_subject_id: Some("test_series".to_string()),
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "test_series".to_string(),
@@ -2885,6 +2892,7 @@ mod tests {
         let mut state = AppState {
             active_subject_id: Some("series_test".to_string()),
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "series_test".to_string(),
@@ -2975,6 +2983,7 @@ mod tests {
         let mut state = AppState {
             active_subject_id: Some("test_series_metadata".to_string()),
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "test_series_metadata".to_string(),
@@ -3048,6 +3057,7 @@ mod tests {
         use crate::tui::state::DetailsPane;
         let state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "dubs_test".to_string(),
@@ -3100,6 +3110,7 @@ mod tests {
         let mut state = AppState {
             active_subject_id: Some("breaking_bad".to_string()),
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "breaking_bad".to_string(),
@@ -3157,6 +3168,7 @@ mod tests {
     #[test]
     fn test_details_header_compact_content_height() {
         let details = MediaDetails {
+            has_resource: None,
             id: ProviderMediaId {
                 provider: ProviderKind::MovieBox,
                 value: "ek_deewane".to_string(),
@@ -3203,6 +3215,7 @@ mod tests {
     #[test]
     fn test_details_header_height_stable_with_poster_across_audio_dub_synopsis_lengths() {
         let details_original = MediaDetails {
+            has_resource: None,
             id: ProviderMediaId {
                 provider: ProviderKind::MovieBox,
                 value: "100".to_string(),
@@ -3251,6 +3264,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "ek_deewane".to_string(),
@@ -3316,6 +3330,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "ek_deewane".to_string(),
@@ -3398,6 +3413,7 @@ mod tests {
         let mut state = AppState {
             basic_terminal: true,
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "sample".to_string(),
@@ -3444,6 +3460,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "bb_test".to_string(),
@@ -3552,6 +3569,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "sample".to_string(),
@@ -3654,6 +3672,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "sample".to_string(),
@@ -3739,6 +3758,7 @@ mod tests {
             .collect();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "sample".to_string(),
@@ -3801,6 +3821,7 @@ mod tests {
     fn test_active_overview_resolution_series_and_episodes() {
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "series_1".to_string(),
@@ -3882,6 +3903,7 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut state = AppState {
             selected_details: Some(MediaDetails {
+                has_resource: None,
                 id: ProviderMediaId {
                     provider: ProviderKind::MovieBox,
                     value: "sample".to_string(),

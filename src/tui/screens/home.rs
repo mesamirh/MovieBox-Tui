@@ -3643,6 +3643,7 @@ mod tests {
         state.preview_cache.put(
             "item_1".to_string(),
             crate::providers::models::MediaDetails {
+                has_resource: None,
                 id: crate::providers::models::ProviderMediaId {
                     provider: crate::providers::models::ProviderKind::MovieBox,
                     value: "item_1".to_string(),

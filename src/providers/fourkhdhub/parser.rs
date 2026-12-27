@@ -128,6 +128,7 @@ pub fn parse_details(id: &str, html: &str) -> Result<MediaDetails, FourKHdHubErr
     let seasons = parse_seasons(&document)?;
 
     Ok(MediaDetails {
+        has_resource: None,
         id: ProviderMediaId {
             provider: ProviderKind::FourKHdHub,
             value: id.to_string(),

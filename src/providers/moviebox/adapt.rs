@@ -434,7 +434,10 @@ pub fn moviebox_details_json_to_media_details(
         }
     }
 
+    let has_resource = subject.get("hasResource").and_then(|v| v.as_bool());
+
     Ok(MediaDetails {
+        has_resource,
         id: ProviderMediaId {
             provider: ProviderKind::MovieBox,
             value: id_str,
@@ -1032,6 +1035,21 @@ pub fn moviebox_resource_json_to_releases(payload: &serde_json::Value) -> Vec<Re
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn test_details_parses_has_resource_flag() {
+        let payload = json!({"data": {"subject": {
+            "subjectId": "9203045611816246176",
+            "title": "12 12 12 [Hindi]",
+            "subjectType": 2,
+            "hasResource": false,
+            "seasons": {"seasons": []},
+            "dubs": [{"subjectId": "4661791271722305928", "lanName": "Original Audio"}]
+        }}});
+        let details = moviebox_details_json_to_media_details(&payload).unwrap();
+        assert_eq!(details.has_resource, Some(false));
+        assert!(details.has_languages());
+    }
 
     #[test]
     fn test_resource_position_reports_recovered_file_size() {

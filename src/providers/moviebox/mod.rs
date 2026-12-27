@@ -4,7 +4,7 @@ pub mod crypto;
 pub mod session;
 pub mod title;
 
-pub use title::clean_moviebox_title;
+pub use title::{clean_moviebox_title, moviebox_title_bracket_tag};
 
 pub const STREAM_REFERER: &str = "https://sportslive.wine";
 use crate::providers::Provider;

@@ -176,6 +176,21 @@ pub fn language_to_code(name: &str) -> Option<&'static str> {
     }
 }
 
+pub fn moviebox_title_bracket_tag(raw_title: &str) -> Option<String> {
+    let mut rest = raw_title.trim();
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let close = after.find(']')?;
+        let tag = after[..close].trim();
+        let is_year = tag.len() == 4 && tag.chars().all(|c| c.is_ascii_digit());
+        if !tag.is_empty() && !is_year {
+            return Some(tag.to_string());
+        }
+        rest = &after[close + 1..];
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +237,24 @@ mod tests {
         );
         assert_eq!(clean_moviebox_title("Interstellar_1080P"), "Interstellar");
     }
+    #[test]
+    fn test_moviebox_title_bracket_tag() {
+        assert_eq!(
+            moviebox_title_bracket_tag("12 12 12 [Hindi]"),
+            Some("Hindi".to_string())
+        );
+        assert_eq!(
+            moviebox_title_bracket_tag("[English] Show"),
+            Some("English".to_string())
+        );
+        assert_eq!(moviebox_title_bracket_tag("12 12 12"), None);
+        assert_eq!(moviebox_title_bracket_tag("Dune [2021]"), None);
+        assert_eq!(
+            moviebox_title_bracket_tag("Show [2024] [Tamil]"),
+            Some("Tamil".to_string())
+        );
+    }
+
     #[test]
     fn test_clean_moviebox_title_empty_and_whitespace() {
         assert_eq!(clean_moviebox_title(""), "");

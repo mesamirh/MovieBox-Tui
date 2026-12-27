@@ -314,6 +314,7 @@ impl DhakaFlixClient {
         let (clean_title, year) = parse_title_and_year(&title);
 
         Ok(MediaDetails {
+            has_resource: None,
             id: ProviderMediaId {
                 provider: ProviderKind::BdixDhakaFlix,
                 value: id.to_string(),

@@ -175,6 +175,7 @@ impl CircleFtpClient {
         .map(|(_, v)| v.to_string());
 
         Ok(MediaDetails {
+            has_resource: None,
             id: ProviderMediaId {
                 provider: ProviderKind::BdixCircleFtp,
                 value: id.to_string(),
