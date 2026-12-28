@@ -21,8 +21,11 @@ const HOST_POOL: &[&str] = &[
 
 const RETRY_STATUS_CODES: &[u16] = &[406, 407, 429, 500, 502, 503, 504];
 
-fn viewer_address_attempts(prefer_withheld: bool) -> [Option<&'static str>; 2] {
-    if prefer_withheld {
+fn viewer_address_attempts(
+    prefer_withheld: bool,
+    use_minimal_identity: bool,
+) -> [Option<&'static str>; 2] {
+    if prefer_withheld || use_minimal_identity {
         [Some(DEFAULT_VIEWER_ADDRESS), None]
     } else {
         [None, Some(DEFAULT_VIEWER_ADDRESS)]
@@ -318,7 +321,7 @@ impl MovieBoxClient {
     ) -> Result<Value, ScraperError> {
         let prefer_withheld = self.prefer_withheld_viewer.load(Ordering::Relaxed);
         let mut last_error = None;
-        for viewer_address in viewer_address_attempts(prefer_withheld) {
+        for viewer_address in viewer_address_attempts(prefer_withheld, use_minimal_identity) {
             match self
                 .request_hosts_with_viewer(
                     method,
@@ -331,10 +334,12 @@ impl MovieBoxClient {
                 .await
             {
                 Ok(val) => {
-                    let used_withheld = viewer_address.is_some();
-                    if used_withheld != prefer_withheld {
-                        self.prefer_withheld_viewer
-                            .store(used_withheld, Ordering::Relaxed);
+                    if !use_minimal_identity {
+                        let used_withheld = viewer_address.is_some();
+                        if used_withheld != prefer_withheld {
+                            self.prefer_withheld_viewer
+                                .store(used_withheld, Ordering::Relaxed);
+                        }
                     }
                     return Ok(val);
                 }
@@ -496,8 +501,22 @@ mod tests {
 
     #[test]
     fn test_viewer_attempts_try_stock_first_with_sticky_fallback() {
-        assert_eq!(viewer_address_attempts(false), [None, Some("0.0.0.0:443")]);
-        assert_eq!(viewer_address_attempts(true), [Some("0.0.0.0:443"), None]);
+        assert_eq!(
+            viewer_address_attempts(false, false),
+            [None, Some("0.0.0.0:443")]
+        );
+        assert_eq!(
+            viewer_address_attempts(true, false),
+            [Some("0.0.0.0:443"), None]
+        );
+        assert_eq!(
+            viewer_address_attempts(false, true),
+            [Some("0.0.0.0:443"), None]
+        );
+        assert_eq!(
+            viewer_address_attempts(true, true),
+            [Some("0.0.0.0:443"), None]
+        );
     }
 
     #[test]
