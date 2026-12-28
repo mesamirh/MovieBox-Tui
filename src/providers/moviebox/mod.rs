@@ -244,8 +244,9 @@ impl MovieBoxClient {
                 episode
             )
         };
-        self.get(&path).await
+        self.get_with_minimal_identity(&path).await
     }
+
     pub async fn search(&self, query: &str, page: usize) -> Result<Value, ScraperError> {
         let payload = json!({
             "keyword": query,
