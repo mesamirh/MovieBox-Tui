@@ -997,26 +997,7 @@ fn play_info_is_limited(payload: &Value, known_duration: u64) -> bool {
     {
         return true;
     }
-    let Some(streams) = data.get("streams").and_then(Value::as_array) else {
-        return false;
-    };
-    for stream in streams {
-        let url = stream.get("url").and_then(Value::as_str).unwrap_or("");
-        if url.contains("/preview/") {
-            return true;
-        }
-        let sign_cookie = stream
-            .get("signCookie")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if let Some(manifest) = adapt::resolve_dash_manifest_from_policy(sign_cookie) {
-            if manifest.contains("/preview/") {
-                return true;
-            }
-        }
-    }
-    let max_duration = max_stream_duration(payload);
-    adapt::duration_far_below_expected(max_duration, known_duration)
+    play_info_is_preview(payload, known_duration)
 }
 
 fn play_info_is_preview(payload: &Value, known_duration: u64) -> bool {
