@@ -526,9 +526,9 @@ fn compute_notification_cards<'a>(
     let (max_visible, max_card_w, max_msg_lines) = if area.height < 20 {
         (1, 42.min(area.width.saturating_sub(4) as usize), 1)
     } else if area.width < 65 {
-        (1, 42.min(area.width.saturating_sub(4) as usize), 2)
+        (1, 42.min(area.width.saturating_sub(4) as usize), 3)
     } else if area.height < 30 {
-        (2, 56.min(area.width.saturating_sub(4) as usize), 2)
+        (2, 56.min(area.width.saturating_sub(4) as usize), 3)
     } else {
         (3, 64.min(area.width.saturating_sub(4) as usize), 3)
     };

@@ -353,7 +353,7 @@ pub(crate) fn minimal_client_info_and_ua(full_client_info: &str) -> (String, Str
     (user_agent, client_info)
 }
 
-fn random_hex(len: usize) -> String {
+pub(crate) fn random_hex(len: usize) -> String {
     use rand::RngExt;
     let mut rng = rand::rng();
     (0..len)
@@ -361,7 +361,7 @@ fn random_hex(len: usize) -> String {
         .collect()
 }
 
-fn random_uuid() -> String {
+pub(crate) fn random_uuid() -> String {
     format!(
         "{}-{}-{}-{}-{}",
         random_hex(8),

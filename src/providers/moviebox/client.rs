@@ -1,5 +1,6 @@
 use crate::providers::moviebox::crypto::{
     DEFAULT_VIEWER_ADDRESS, build_signed_headers_with_viewer, minimal_client_info_and_ua,
+    random_hex, random_uuid,
 };
 use crate::providers::moviebox::session::{
     MovieBoxSession, clear_persisted_session, load_persisted_session, save_session,
@@ -30,6 +31,14 @@ fn viewer_address_attempts(
     } else {
         [None, Some(DEFAULT_VIEWER_ADDRESS)]
     }
+}
+
+fn tv_client_info() -> String {
+    format!(
+        r#"{{"device_id":"{}","os_version":"13","gaid":"{}","package_name":"com.community.mbox.tv","version_code":50040023}}"#,
+        random_hex(32),
+        random_uuid()
+    )
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -259,6 +268,85 @@ impl MovieBoxClient {
     ) -> Result<Value, ScraperError> {
         self.request_with_identity("GET", path_and_query, None, true)
             .await
+    }
+
+    pub async fn get_with_minimal_viewer(
+        &self,
+        path_and_query: &str,
+        viewer_address: Option<&str>,
+    ) -> Result<Value, ScraperError> {
+        let token = self.ensure_session().await?;
+        match self
+            .request_hosts_with_viewer(
+                "GET",
+                path_and_query,
+                None,
+                Some(&token),
+                viewer_address,
+                true,
+            )
+            .await
+        {
+            Err(ScraperError::ApiStatus(403)) => {
+                self.invalidate_if_matches(&token);
+                let fresh_token = self.ensure_session().await?;
+                self.request_hosts_with_viewer(
+                    "GET",
+                    path_and_query,
+                    None,
+                    Some(&fresh_token),
+                    viewer_address,
+                    true,
+                )
+                .await
+            }
+            result => result,
+        }
+    }
+
+    pub async fn get_tv_play_info(&self, path_and_query: &str) -> Result<Value, ScraperError> {
+        let info = tv_client_info();
+        let login_url = "https://tv.aoneroom.com/wefeed-tv-bff/user/visitor-login";
+        let login_val = self
+            .tv_request("POST", login_url, Some("{}"), None, &info)
+            .await?;
+        let token = login_val
+            .get("token")
+            .and_then(|t| t.as_str())
+            .filter(|t| !t.trim().is_empty())
+            .ok_or(ScraperError::MissingToken)?;
+        let url = format!("https://tv.aoneroom.com{path_and_query}");
+        self.tv_request("GET", &url, None, Some(token), &info).await
+    }
+
+    async fn tv_request(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        auth_token: Option<&str>,
+        client_info: &str,
+    ) -> Result<Value, ScraperError> {
+        let headers = build_signed_headers_with_viewer(
+            method,
+            url,
+            body,
+            auth_token,
+            &self.user_agent,
+            client_info,
+            "unknown",
+            None,
+        );
+        let mut builder = match method {
+            "POST" => self.client.post(url),
+            _ => self.client.get(url),
+        };
+        builder = builder.headers(headers);
+        if let Some(b) = body {
+            builder = builder.body(b.to_string());
+        }
+        let resp = builder.send().await?;
+        self.parse_response(resp).await
     }
 
     pub async fn post(&self, path_and_query: &str, body: &Value) -> Result<Value, ScraperError> {
