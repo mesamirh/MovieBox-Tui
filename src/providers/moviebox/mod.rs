@@ -83,6 +83,7 @@ impl Provider for client::MovieBoxClient {
         let mut placeholders = 0;
         let mut play_info_error = None;
         let mut play_info_limited = false;
+        let mut preview_dropped = false;
         let mut play_duration = 0u64;
 
         match play_info_res {
@@ -104,15 +105,30 @@ impl Provider for client::MovieBoxClient {
                 play_info_limited = play_info_is_limited(&json, known_duration);
                 play_duration = max_stream_duration(&json);
                 placeholders += placeholder_stream_count(&json);
-                let heights = self.play_info_actual_heights(&json).await;
-                for rel in adapt::moviebox_play_info_json_to_releases_with_heights(
-                    &json,
-                    season,
-                    episode,
-                    self.user_agent(),
-                    &heights,
-                ) {
-                    push_unique_release(&mut releases, &mut seen_urls, rel);
+                if play_info_is_preview(&json, known_duration) {
+                    preview_dropped = true;
+                } else {
+                    let heights = self.play_info_actual_heights(&json).await;
+                    let play_releases = adapt::moviebox_play_info_json_to_releases_with_heights(
+                        &json,
+                        season,
+                        episode,
+                        self.user_agent(),
+                        &heights,
+                    );
+                    for rel in play_releases {
+                        let is_dash = rel
+                            .direct_url()
+                            .is_some_and(|u| crate::player::is_dash_url(u));
+                        let probed = rel
+                            .resource_id
+                            .as_deref()
+                            .and_then(|id| heights.get(id))
+                            .is_some_and(|hs| hs.contains(&rel.resolution_u64()));
+                        if rel.size_bytes.is_some() || !is_dash || probed {
+                            push_unique_release(&mut releases, &mut seen_urls, rel);
+                        }
+                    }
                 }
             }
             Err(error) => {
@@ -275,7 +291,7 @@ impl Provider for client::MovieBoxClient {
             .map(|r| r.resolution_u64())
             .max()
             .unwrap_or(0);
-        if releases.is_empty() || max_height < 1080 {
+        if releases.is_empty() || max_height < 1080 || preview_dropped {
             let mut present: std::collections::HashSet<u64> = releases
                 .iter()
                 .map(|r| r.resolution_u64())
@@ -406,6 +422,77 @@ impl MovieBoxClient {
     ) -> Result<Value, ScraperError> {
         let path = play_info_path(subject_id, season, episode);
         self.get_with_minimal_viewer(&path, viewer_address).await
+    }
+
+    async fn verified_dash_releases(
+        &self,
+        releases: Vec<crate::providers::models::Release>,
+    ) -> Vec<crate::providers::models::Release> {
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for rel in &releases {
+            if let Some(url) = rel.direct_url() {
+                if crate::player::is_dash_url(url) {
+                    let base = url.split('?').next().unwrap_or(url).to_string();
+                    *counts.entry(base).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut probed: std::collections::HashMap<String, Vec<u64>> =
+            std::collections::HashMap::new();
+        let mut fetched = 0usize;
+        for rel in &releases {
+            if fetched >= 3 {
+                break;
+            }
+            let Some(url) = rel.direct_url() else {
+                continue;
+            };
+            if !crate::player::is_dash_url(url) {
+                continue;
+            }
+            let base = url.split('?').next().unwrap_or(url).to_string();
+            if counts.get(&base).copied().unwrap_or(0) < 2 || probed.contains_key(&base) {
+                continue;
+            }
+            fetched += 1;
+            let mut builder = self.http_client().get(url);
+            if let Some(mirror) = rel.mirrors.first() {
+                for (name, value) in &mirror.headers {
+                    builder = builder.header(name.as_str(), value.as_str());
+                }
+            }
+            if let Ok(resp) = builder.send().await {
+                if resp.status().is_success() {
+                    if let Ok(text) = crate::net::read_capped_text(resp, 4 * 1024 * 1024).await {
+                        let heights = adapt::dash_manifest_heights(&text);
+                        if !heights.is_empty() {
+                            probed.insert(base, heights);
+                        }
+                    }
+                }
+            }
+        }
+        releases
+            .into_iter()
+            .filter(|rel| {
+                if rel.size_bytes.is_some() {
+                    return true;
+                }
+                let Some(url) = rel.direct_url() else {
+                    return true;
+                };
+                if !crate::player::is_dash_url(url) {
+                    return true;
+                }
+                let base = url.split('?').next().unwrap_or(url);
+                if counts.get(base).copied().unwrap_or(0) < 2 {
+                    return true;
+                }
+                probed
+                    .get(base)
+                    .is_some_and(|hs| hs.contains(&rel.resolution_u64()))
+            })
+            .collect()
     }
 
     pub async fn play_info_actual_heights(
@@ -715,7 +802,7 @@ impl MovieBoxClient {
                         known_duration,
                     );
                     if !releases.is_empty() {
-                        return releases;
+                        return self.verified_dash_releases(releases).await;
                     }
                 }
                 if !refused {
@@ -912,6 +999,30 @@ fn play_info_is_limited(payload: &Value, known_duration: u64) -> bool {
     {
         return true;
     }
+    let Some(streams) = data.get("streams").and_then(Value::as_array) else {
+        return false;
+    };
+    for stream in streams {
+        let url = stream.get("url").and_then(Value::as_str).unwrap_or("");
+        if url.contains("/preview/") {
+            return true;
+        }
+        let sign_cookie = stream
+            .get("signCookie")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if let Some(manifest) = adapt::resolve_dash_manifest_from_policy(sign_cookie) {
+            if manifest.contains("/preview/") {
+                return true;
+            }
+        }
+    }
+    let max_duration = max_stream_duration(payload);
+    adapt::duration_far_below_expected(max_duration, known_duration)
+}
+
+fn play_info_is_preview(payload: &Value, known_duration: u64) -> bool {
+    let data = payload.get("data").unwrap_or(payload);
     let Some(streams) = data.get("streams").and_then(Value::as_array) else {
         return false;
     };
@@ -1393,6 +1504,36 @@ mod tests {
         });
         assert!(!play_info_is_limited(&full, 8086));
         assert!(!play_info_is_limited(&full, 0));
+    }
+
+    #[test]
+    fn test_play_info_preview_detection() {
+        let preview = json!({
+            "streams": [{
+                "url": "https://sbcdn.example.com/preview/1/index.mpd",
+                "duration": 900,
+                "resolutions": "1080,720,480"
+            }]
+        });
+        assert!(play_info_is_preview(&preview, 8536));
+        assert!(play_info_is_preview(&preview, 0));
+        let shortened = json!({
+            "streams": [{
+                "url": "https://cdn.example.com/dash/x/index.mpd",
+                "duration": 900
+            }]
+        });
+        assert!(play_info_is_preview(&shortened, 8536));
+        assert!(!play_info_is_preview(&shortened, 0));
+        let full = json!({
+            "cdnThrottleLevel": 0,
+            "streams": [{
+                "url": "https://sbcdn.example.com/low/480p/1/index.mpd",
+                "duration": 8536
+            }]
+        });
+        assert!(!play_info_is_preview(&full, 8536));
+        assert!(!play_info_is_preview(&full, 0));
     }
 
     #[test]
