@@ -117,9 +117,7 @@ impl Provider for client::MovieBoxClient {
                         &heights,
                     );
                     for rel in play_releases {
-                        let is_dash = rel
-                            .direct_url()
-                            .is_some_and(|u| crate::player::is_dash_url(u));
+                        let is_dash = rel.direct_url().is_some_and(crate::player::is_dash_url);
                         let probed = rel
                             .resource_id
                             .as_deref()
