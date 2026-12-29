@@ -1078,13 +1078,10 @@ fn moviebox_play_info_inner(
                 direct_file: true,
             };
 
-            let scaled_size = size_bytes.map(|total| match res_opt {
-                Some(res) if highest_res > 0.0 && (res as f64) < highest_res => {
-                    let scale = (res as f64 / highest_res).powf(1.6);
-                    (total as f64 * scale.clamp(0.15, 1.0)) as u64
-                }
-                _ => total,
-            });
+            let reported_size = match res_opt {
+                Some(res) if highest_res > 0.0 && (res as f64) < highest_res => None,
+                _ => size_bytes,
+            };
 
             releases.push(Release {
                 provider: ProviderKind::MovieBox,
@@ -1096,7 +1093,7 @@ fn moviebox_play_info_inner(
                 },
                 codec: codec.clone(),
                 language: None,
-                size_bytes: scaled_size,
+                size_bytes: reported_size,
                 season: if season > 0 { Some(season) } else { None },
                 episode: if episode > 0 { Some(episode) } else { None },
                 mirrors: vec![mirror],
@@ -1416,20 +1413,17 @@ pub fn moviebox_website_play_json_to_releases(
                 } else {
                     format!("{title_prefix} {label_parts}")
                 };
-                let scaled_size = size_bytes.map(|total| match res_opt {
-                    Some(res) if highest > 0.0 && (res as f64) < highest => {
-                        let scale = (res as f64 / highest).powf(1.6);
-                        (total as f64 * scale.clamp(0.15, 1.0)) as u64
-                    }
-                    _ => total,
-                });
+                let reported_size = match res_opt {
+                    Some(res) if highest > 0.0 && (res as f64) < highest => None,
+                    _ => size_bytes,
+                };
                 releases.push(Release {
                     provider: ProviderKind::MovieBox,
                     filename,
                     quality: res_opt.map(|r| format!("{r}p")),
                     codec: codec.clone(),
                     language: None,
-                    size_bytes: scaled_size,
+                    size_bytes: reported_size,
                     season: if season > 0 { Some(season) } else { None },
                     episode: if episode > 0 { Some(episode) } else { None },
                     mirrors: vec![SourceMirror {

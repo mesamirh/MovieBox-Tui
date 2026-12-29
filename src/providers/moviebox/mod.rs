@@ -148,11 +148,6 @@ impl Provider for client::MovieBoxClient {
             }
             Err(error) if releases.is_empty() => {
                 log::warn!("moviebox resource listing failed: {error}");
-                let page = episode.saturating_sub(1) / 20 + 1;
-                let _ = self
-                    .fetch_resource_page(id, season, episode, 0, page)
-                    .await
-                    .map_err(ProviderError::from)?;
             }
             Err(error) => {
                 log::warn!("moviebox resource listing failed: {error}");
@@ -235,7 +230,7 @@ impl Provider for client::MovieBoxClient {
                 if recovered.is_none() {
                     if let Some(rid) = resource_id
                         .as_deref()
-                        .filter(|r| !r.is_empty() && *r != "0")
+                        .filter(|r| is_positive_resource_id(r))
                     {
                         recovered = self.recover_via_position(id, &rel, rid, "").await;
                     }
@@ -486,6 +481,9 @@ impl MovieBoxClient {
         resource_id: &str,
         failed_url: &str,
     ) -> Option<crate::providers::models::Release> {
+        if !is_positive_resource_id(resource_id) {
+            return None;
+        }
         if let Ok(payload) = self
             .get_resource_position(subject_id, resource_id, failed_url)
             .await
@@ -1145,6 +1143,10 @@ fn enc_id(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
+fn is_positive_resource_id(resource_id: &str) -> bool {
+    matches!(resource_id.parse::<i64>(), Ok(value) if value > 0)
+}
+
 fn resource_position_query(subject_id: &str, resource_id: &str, failed_url: &str) -> String {
     url::form_urlencoded::Serializer::new(String::new())
         .append_pair("subjectId", subject_id)
@@ -1270,6 +1272,14 @@ mod tests {
             assert_eq!(params["epTo"], episode.to_string());
             assert_eq!(params["page"], "1");
         }
+    }
+
+    #[test]
+    fn test_is_positive_resource_id() {
+        assert!(is_positive_resource_id("4124147181320290752"));
+        assert!(!is_positive_resource_id("0"));
+        assert!(!is_positive_resource_id("-3048411739470527815"));
+        assert!(!is_positive_resource_id(""));
     }
 
     #[test]

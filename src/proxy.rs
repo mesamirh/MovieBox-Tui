@@ -21,6 +21,10 @@ const PREFETCH_LOOKAHEAD: u32 = 3;
 const CDN_OPEN_MAX_ATTEMPTS: usize = 5;
 const CDN_OPEN_RETRY_DELAY: Duration = Duration::from_secs(2);
 
+pub(crate) fn retryable_open_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 425 | 429) || status.is_server_error()
+}
+
 type CachedSegment = (String, String, Arc<[u8]>);
 type CachedManifest = (String, Arc<[u8]>);
 
@@ -667,6 +671,7 @@ async fn handle_connection(
                     if res.status().is_success()
                         || res.status().is_redirection()
                         || method == "HEAD"
+                        || !retryable_open_status(res.status())
                         || attempt >= CDN_OPEN_MAX_ATTEMPTS =>
                 {
                     if !res.status().is_success() && !res.status().is_redirection() {
@@ -1119,6 +1124,7 @@ async fn send_segment_open(
                 let status = res.status();
                 if status.is_success()
                     || status.is_redirection()
+                    || !retryable_open_status(status)
                     || attempt >= CDN_OPEN_MAX_ATTEMPTS
                 {
                     if !status.is_success() && !status.is_redirection() {
@@ -2198,6 +2204,20 @@ mod tests {
             }
         });
         (format!("http://127.0.0.1:{port}/video.mp4"), hits, server)
+    }
+
+    #[test]
+    fn test_retryable_open_status_only_transient() {
+        for code in [408u16, 425, 429, 500, 503] {
+            assert!(retryable_open_status(
+                reqwest::StatusCode::from_u16(code).unwrap()
+            ));
+        }
+        for code in [400u16, 403, 404, 410, 426] {
+            assert!(!retryable_open_status(
+                reqwest::StatusCode::from_u16(code).unwrap()
+            ));
+        }
     }
 
     #[tokio::test]

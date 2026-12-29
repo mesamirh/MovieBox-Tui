@@ -1053,7 +1053,7 @@ async fn probe_stream_open(
                     let _ = res.bytes().await;
                     return Ok(());
                 }
-                if attempt >= MAX_ATTEMPTS {
+                if attempt >= MAX_ATTEMPTS || !crate::proxy::retryable_open_status(status) {
                     return Err(format!("HTTP {}", status.as_u16()));
                 }
                 log::warn!(
@@ -1983,6 +1983,20 @@ mod tests {
             super::stream_open_failed_message("error sending request"),
             "Stream failed to open.\nCould not reach the server.\nCheck your connection, then retry."
         );
+    }
+
+    #[test]
+    fn test_probe_retryable_status_matches_cdn_open_policy() {
+        for code in [408u16, 425, 429, 500, 503] {
+            assert!(crate::proxy::retryable_open_status(
+                reqwest::StatusCode::from_u16(code).unwrap()
+            ));
+        }
+        for code in [400u16, 403, 404, 410, 426] {
+            assert!(!crate::proxy::retryable_open_status(
+                reqwest::StatusCode::from_u16(code).unwrap()
+            ));
+        }
     }
 
     #[tokio::test]
