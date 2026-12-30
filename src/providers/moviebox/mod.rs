@@ -776,12 +776,7 @@ impl MovieBoxClient {
         );
 
         for (origin, page) in combos {
-            let base = format!(
-                "{origin}/wefeed-h5api-bff/subject/play?subjectId={}&se={}&ep={}",
-                enc_id(subject_id),
-                season,
-                episode
-            );
+            let base = website_play_base_url(&origin, subject_id, season, episode);
             let player = format!(
                 "{base}&detailPath={}&streamSignType=1",
                 enc_id(&detail_segment(&page))
@@ -1111,6 +1106,15 @@ fn insert_header_lossy(map: &mut reqwest::header::HeaderMap, name: &str, value: 
     }
 }
 
+fn website_play_base_url(origin: &str, subject_id: &str, season: usize, episode: usize) -> String {
+    format!(
+        "{origin}/wefeed-h5api-bff/subject/play?seep=all&subjectId={}&se={}&ep={}",
+        enc_id(subject_id),
+        season,
+        episode
+    )
+}
+
 fn website_player_headers(play_url: &str, page_url: &str) -> reqwest::header::HeaderMap {
     let mut map = reqwest::header::HeaderMap::new();
     let same_origin = origin_of(play_url) == origin_of(page_url);
@@ -1148,6 +1152,7 @@ fn website_player_headers(play_url: &str, page_url: &str) -> reqwest::header::He
     insert_header_lossy(&mut map, "x-vip-restrict", "0");
     insert_header_lossy(&mut map, "x-fetc-url", "h5sec\u{a0}");
     insert_header_lossy(&mut map, "x-fetch-thief", "everyday\u{a0}");
+    insert_header_lossy(&mut map, "x-fetch-thief1", "everyday1\u{a0}");
     if !same_origin {
         insert_header_lossy(&mut map, "origin", &origin_of(page_url));
     }
@@ -1161,6 +1166,7 @@ fn website_required_headers(page_url: &str) -> reqwest::header::HeaderMap {
     insert_header_lossy(&mut map, "user-agent", adapt::WEB_USER_AGENT);
     insert_header_lossy(&mut map, "x-fetc-url", "h5sec\u{a0}");
     insert_header_lossy(&mut map, "x-fetch-thief", "everyday\u{a0}");
+    insert_header_lossy(&mut map, "x-fetch-thief1", "everyday1\u{a0}");
     map
 }
 
@@ -1434,6 +1440,30 @@ mod tests {
         ]}});
         assert_eq!(placeholder_stream_count(&payload), 1);
         assert_eq!(placeholder_stream_count(&json!({})), 0);
+    }
+
+    #[test]
+    fn test_website_headers_include_fetch_thief1() {
+        let page = "https://moviebox01.com/detail/0GZltla0ZUa";
+        let player = website_player_headers(
+            "https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/play?subjectId=1&se=0&ep=0",
+            page,
+        );
+        let required = website_required_headers(page);
+        for headers in [&player, &required] {
+            assert_eq!(
+                headers.get("x-fetch-thief1").map(|value| value.as_bytes()),
+                Some("everyday1\u{a0}".as_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn test_website_play_url_includes_seep_all() {
+        assert_eq!(
+            website_play_base_url("https://h5-api.aoneroom.com", "1", 0, 0),
+            "https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/play?seep=all&subjectId=1&se=0&ep=0"
+        );
     }
 
     #[test]
