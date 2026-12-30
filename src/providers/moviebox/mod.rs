@@ -273,7 +273,7 @@ impl Provider for client::MovieBoxClient {
                     episode,
                     self.user_agent(),
                     known_duration,
-                    play_duration,
+                    if preview_dropped { play_duration } else { 0 },
                 ) {
                     let h = rel.resolution_u64();
                     if h > 0 && existing.contains(&h) {
@@ -284,36 +284,29 @@ impl Provider for client::MovieBoxClient {
             }
         }
 
-        let max_height = releases
+        let mut present: std::collections::HashSet<u64> = releases
             .iter()
             .map(|r| r.resolution_u64())
-            .max()
-            .unwrap_or(0);
-        if releases.is_empty() || max_height < 1080 || preview_dropped {
-            let mut present: std::collections::HashSet<u64> = releases
-                .iter()
-                .map(|r| r.resolution_u64())
-                .filter(|h| *h > 0)
-                .collect();
-            let web_releases = self
-                .website_releases(
-                    id,
-                    season,
-                    episode,
-                    detail_url_hint.as_deref(),
-                    known_duration,
-                )
-                .await;
-            for rel in web_releases {
-                let h = rel.resolution_u64();
-                if h > 0 && present.contains(&h) {
-                    continue;
-                }
-                if h > 0 {
-                    present.insert(h);
-                }
-                push_unique_release(&mut releases, &mut seen_urls, rel);
+            .filter(|h| *h > 0)
+            .collect();
+        let web_releases = self
+            .website_releases(
+                id,
+                season,
+                episode,
+                detail_url_hint.as_deref(),
+                known_duration,
+            )
+            .await;
+        for rel in web_releases {
+            let h = rel.resolution_u64();
+            if h > 0 && present.contains(&h) {
+                continue;
             }
+            if h > 0 {
+                present.insert(h);
+            }
+            push_unique_release(&mut releases, &mut seen_urls, rel);
         }
 
         if releases.is_empty() {
@@ -696,6 +689,9 @@ impl MovieBoxClient {
     }
 
     async fn follow_page_redirects(&self, page_url: &str) -> String {
+        if !crate::proxy::is_safe_proxy_url(page_url) {
+            return String::new();
+        }
         let mut current = page_url.to_string();
         for _ in 0..3 {
             let Ok(resp) = self.http_client().get(&current).send().await else {
@@ -717,7 +713,12 @@ impl MovieBoxClient {
                 .and_then(|base| base.join(&location).ok())
                 .map(|joined| joined.to_string());
             match next {
-                Some(joined) => current = joined,
+                Some(joined) => {
+                    if !crate::proxy::is_safe_proxy_url(&joined) {
+                        return String::new();
+                    }
+                    current = joined;
+                }
                 None => break,
             }
         }
@@ -733,7 +734,7 @@ impl MovieBoxClient {
         known_duration: u64,
     ) -> Vec<crate::providers::models::Release> {
         let listed = detail_url_hint
-            .filter(|u| !u.trim().is_empty() && u.starts_with("http"))
+            .filter(|u| crate::proxy::is_safe_proxy_url(u))
             .map(|u| u.to_string())
             .or_else(|| site_detail_url_for_id(subject_id))
             .unwrap_or_default();
@@ -741,9 +742,16 @@ impl MovieBoxClient {
             return Vec::new();
         }
         let current = self.follow_page_redirects(&listed).await;
+        if current.is_empty() || !crate::proxy::is_safe_proxy_url(&current) {
+            return Vec::new();
+        }
         let mut combos: Vec<(String, String)> = Vec::new();
         let push_combo = |origin: String, page: String, combos: &mut Vec<(String, String)>| {
-            if !origin.is_empty() && !combos.iter().any(|(o, pg)| *o == origin && *pg == page) {
+            if !origin.is_empty()
+                && !page.is_empty()
+                && crate::proxy::is_safe_proxy_url(&origin)
+                && !combos.iter().any(|(o, pg)| *o == origin && *pg == page)
+            {
                 combos.push((origin, page));
             }
         };

@@ -1050,7 +1050,6 @@ async fn probe_stream_open(
             Ok(res) => {
                 let status = res.status();
                 if status.is_success() || status.is_redirection() {
-                    let _ = res.bytes().await;
                     return Ok(());
                 }
                 if attempt >= MAX_ATTEMPTS || !crate::proxy::retryable_open_status(status) {
