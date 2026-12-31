@@ -1,5 +1,6 @@
 use crate::providers::moviebox::crypto::{
-    DEFAULT_VIEWER_ADDRESS, build_signed_headers_with_viewer,
+    DEFAULT_VIEWER_ADDRESS, build_signed_headers_with_viewer, minimal_client_info_and_ua,
+    random_hex, random_uuid,
 };
 use crate::providers::moviebox::session::{
     MovieBoxSession, clear_persisted_session, load_persisted_session, save_session,
@@ -21,12 +22,23 @@ const HOST_POOL: &[&str] = &[
 
 const RETRY_STATUS_CODES: &[u16] = &[406, 407, 429, 500, 502, 503, 504];
 
-fn viewer_address_attempts(prefer_withheld: bool) -> [Option<&'static str>; 2] {
-    if prefer_withheld {
+fn viewer_address_attempts(
+    prefer_withheld: bool,
+    use_minimal_identity: bool,
+) -> [Option<&'static str>; 2] {
+    if prefer_withheld || use_minimal_identity {
         [Some(DEFAULT_VIEWER_ADDRESS), None]
     } else {
         [None, Some(DEFAULT_VIEWER_ADDRESS)]
     }
+}
+
+fn tv_client_info() -> String {
+    format!(
+        r#"{{"device_id":"{}","os_version":"13","gaid":"{}","package_name":"com.community.mbox.tv","version_code":50040023}}"#,
+        random_hex(32),
+        random_uuid()
+    )
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -52,6 +64,8 @@ pub struct MovieBoxClient {
     prefer_withheld_viewer: Arc<AtomicBool>,
     user_agent: String,
     client_info: String,
+    minimal_user_agent: String,
+    minimal_client_info: String,
     spoofed_ip: String,
 }
 
@@ -75,6 +89,7 @@ impl MovieBoxClient {
 
         let (user_agent, client_info) =
             crate::providers::moviebox::crypto::generate_client_info_and_ua();
+        let (minimal_user_agent, minimal_client_info) = minimal_client_info_and_ua(&client_info);
         let spoofed_ip = crate::providers::moviebox::crypto::random_spoofed_ip();
 
         Self {
@@ -85,6 +100,8 @@ impl MovieBoxClient {
             prefer_withheld_viewer: Arc::new(AtomicBool::new(false)),
             user_agent,
             client_info,
+            minimal_user_agent,
+            minimal_client_info,
             spoofed_ip,
         }
     }
@@ -95,6 +112,14 @@ impl MovieBoxClient {
 
     pub fn user_agent(&self) -> &str {
         &self.user_agent
+    }
+
+    fn request_identity(&self, use_minimal_identity: bool) -> (&str, &str) {
+        if use_minimal_identity {
+            (&self.minimal_user_agent, &self.minimal_client_info)
+        } else {
+            (&self.user_agent, &self.client_info)
+        }
     }
 
     pub async fn init(&self) -> Result<(), ScraperError> {
@@ -148,7 +173,7 @@ impl MovieBoxClient {
         let path = "/wefeed-mobile-bff/user-api/visitor-login";
         let body_str = "{}";
         let val = self
-            .request_hosts("POST", path, Some(body_str), None)
+            .request_hosts("POST", path, Some(body_str), None, false)
             .await?;
 
         let token = val
@@ -237,6 +262,93 @@ impl MovieBoxClient {
         self.request("GET", path_and_query, None).await
     }
 
+    pub async fn get_with_minimal_identity(
+        &self,
+        path_and_query: &str,
+    ) -> Result<Value, ScraperError> {
+        self.request_with_identity("GET", path_and_query, None, true)
+            .await
+    }
+
+    pub async fn get_with_minimal_viewer(
+        &self,
+        path_and_query: &str,
+        viewer_address: Option<&str>,
+    ) -> Result<Value, ScraperError> {
+        let token = self.ensure_session().await?;
+        match self
+            .request_hosts_with_viewer(
+                "GET",
+                path_and_query,
+                None,
+                Some(&token),
+                viewer_address,
+                true,
+            )
+            .await
+        {
+            Err(ScraperError::ApiStatus(403)) => {
+                self.invalidate_if_matches(&token);
+                let fresh_token = self.ensure_session().await?;
+                self.request_hosts_with_viewer(
+                    "GET",
+                    path_and_query,
+                    None,
+                    Some(&fresh_token),
+                    viewer_address,
+                    true,
+                )
+                .await
+            }
+            result => result,
+        }
+    }
+
+    pub async fn get_tv_play_info(&self, path_and_query: &str) -> Result<Value, ScraperError> {
+        let info = tv_client_info();
+        let login_url = "https://tv.aoneroom.com/wefeed-tv-bff/user/visitor-login";
+        let login_val = self
+            .tv_request("POST", login_url, Some("{}"), None, &info)
+            .await?;
+        let token = login_val
+            .get("token")
+            .and_then(|t| t.as_str())
+            .filter(|t| !t.trim().is_empty())
+            .ok_or(ScraperError::MissingToken)?;
+        let url = format!("https://tv.aoneroom.com{path_and_query}");
+        self.tv_request("GET", &url, None, Some(token), &info).await
+    }
+
+    async fn tv_request(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        auth_token: Option<&str>,
+        client_info: &str,
+    ) -> Result<Value, ScraperError> {
+        let headers = build_signed_headers_with_viewer(
+            method,
+            url,
+            body,
+            auth_token,
+            &self.user_agent,
+            client_info,
+            "unknown",
+            None,
+        );
+        let mut builder = match method {
+            "POST" => self.client.post(url),
+            _ => self.client.get(url),
+        };
+        builder = builder.headers(headers);
+        if let Some(b) = body {
+            builder = builder.body(b.to_string());
+        }
+        let resp = builder.send().await?;
+        self.parse_response(resp).await
+    }
+
     pub async fn post(&self, path_and_query: &str, body: &Value) -> Result<Value, ScraperError> {
         let body_str = serde_json::to_string(body)?;
         self.request("POST", path_and_query, Some(&body_str)).await
@@ -248,17 +360,40 @@ impl MovieBoxClient {
         path_and_query: &str,
         body: Option<&str>,
     ) -> Result<Value, ScraperError> {
+        self.request_with_identity(method, path_and_query, body, false)
+            .await
+    }
+
+    async fn request_with_identity(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Option<&str>,
+        use_minimal_identity: bool,
+    ) -> Result<Value, ScraperError> {
         let token = self.ensure_session().await?;
 
         match self
-            .request_hosts(method, path_and_query, body, Some(&token))
+            .request_hosts(
+                method,
+                path_and_query,
+                body,
+                Some(&token),
+                use_minimal_identity,
+            )
             .await
         {
             Err(ScraperError::ApiStatus(401 | 403)) => {
                 self.invalidate_if_matches(&token);
                 let fresh_token = self.ensure_session().await?;
-                self.request_hosts(method, path_and_query, body, Some(&fresh_token))
-                    .await
+                self.request_hosts(
+                    method,
+                    path_and_query,
+                    body,
+                    Some(&fresh_token),
+                    use_minimal_identity,
+                )
+                .await
             }
             result => result,
         }
@@ -270,19 +405,29 @@ impl MovieBoxClient {
         path_and_query: &str,
         body: Option<&str>,
         auth_token: Option<&str>,
+        use_minimal_identity: bool,
     ) -> Result<Value, ScraperError> {
         let prefer_withheld = self.prefer_withheld_viewer.load(Ordering::Relaxed);
         let mut last_error = None;
-        for viewer_address in viewer_address_attempts(prefer_withheld) {
+        for viewer_address in viewer_address_attempts(prefer_withheld, use_minimal_identity) {
             match self
-                .request_hosts_with_viewer(method, path_and_query, body, auth_token, viewer_address)
+                .request_hosts_with_viewer(
+                    method,
+                    path_and_query,
+                    body,
+                    auth_token,
+                    viewer_address,
+                    use_minimal_identity,
+                )
                 .await
             {
                 Ok(val) => {
-                    let used_withheld = viewer_address.is_some();
-                    if used_withheld != prefer_withheld {
-                        self.prefer_withheld_viewer
-                            .store(used_withheld, Ordering::Relaxed);
+                    if !use_minimal_identity {
+                        let used_withheld = viewer_address.is_some();
+                        if used_withheld != prefer_withheld {
+                            self.prefer_withheld_viewer
+                                .store(used_withheld, Ordering::Relaxed);
+                        }
                     }
                     return Ok(val);
                 }
@@ -300,6 +445,7 @@ impl MovieBoxClient {
         body: Option<&str>,
         auth_token: Option<&str>,
         viewer_address: Option<&str>,
+        use_minimal_identity: bool,
     ) -> Result<Value, ScraperError> {
         let start_idx = self.active_base_idx.load(Ordering::Relaxed);
         let mut backoff_ms: u64 = 50;
@@ -313,13 +459,15 @@ impl MovieBoxClient {
             let base = HOST_POOL[idx];
             let url = format!("{}{}", base, path_and_query);
 
+            let (request_user_agent, request_client_info) =
+                self.request_identity(use_minimal_identity);
             let headers = build_signed_headers_with_viewer(
                 method,
                 &url,
                 body,
                 auth_token,
-                &self.user_agent,
-                &self.client_info,
+                request_user_agent,
+                request_client_info,
                 &self.spoofed_ip,
                 viewer_address,
             );
@@ -441,8 +589,83 @@ mod tests {
 
     #[test]
     fn test_viewer_attempts_try_stock_first_with_sticky_fallback() {
-        assert_eq!(viewer_address_attempts(false), [None, Some("0.0.0.0:443")]);
-        assert_eq!(viewer_address_attempts(true), [Some("0.0.0.0:443"), None]);
+        assert_eq!(
+            viewer_address_attempts(false, false),
+            [None, Some("0.0.0.0:443")]
+        );
+        assert_eq!(
+            viewer_address_attempts(true, false),
+            [Some("0.0.0.0:443"), None]
+        );
+        assert_eq!(
+            viewer_address_attempts(false, true),
+            [Some("0.0.0.0:443"), None]
+        );
+        assert_eq!(
+            viewer_address_attempts(true, true),
+            [Some("0.0.0.0:443"), None]
+        );
+    }
+
+    #[test]
+    fn test_request_identity_selects_minimal_only_when_flagged() {
+        let client = MovieBoxClient::new();
+        let (full_ua, full_info) = client.request_identity(false);
+        assert_eq!(full_ua, client.user_agent.as_str());
+        assert_eq!(full_info, client.client_info.as_str());
+
+        let (minimal_ua, minimal_info) = client.request_identity(true);
+        assert_eq!(minimal_ua, client.minimal_user_agent.as_str());
+        assert_eq!(minimal_info, client.minimal_client_info.as_str());
+        assert_ne!(minimal_info, full_info);
+
+        let full_parsed: Value = serde_json::from_str(full_info).expect("valid full JSON");
+        let minimal_parsed: Value = serde_json::from_str(minimal_info).expect("valid minimal JSON");
+        assert_eq!(minimal_parsed["version_code"], full_parsed["version_code"]);
+        assert_eq!(minimal_parsed["os_version"], full_parsed["os_version"]);
+        assert_eq!(minimal_parsed["device_id"], full_parsed["device_id"]);
+        assert_eq!(minimal_parsed["gaid"], full_parsed["gaid"]);
+        for dropped in ["version_name", "model", "sp_code", "X-Play-Mode"] {
+            assert!(
+                minimal_parsed.get(dropped).is_none(),
+                "unexpected field {dropped}"
+            );
+            assert!(
+                full_parsed.get(dropped).is_some(),
+                "missing field {dropped}"
+            );
+        }
+
+        for (use_minimal, expect_version_name) in [(false, true), (true, false)] {
+            let (ua, info) = client.request_identity(use_minimal);
+            let headers = build_signed_headers_with_viewer(
+                "GET",
+                "https://api.example.com/path",
+                None,
+                Some("tok"),
+                ua,
+                info,
+                &client.spoofed_ip,
+                Some(DEFAULT_VIEWER_ADDRESS),
+            );
+            assert_eq!(
+                headers
+                    .get(reqwest::header::USER_AGENT)
+                    .and_then(|v| v.to_str().ok()),
+                Some(ua)
+            );
+            let wire_info = headers
+                .get("x-client-info")
+                .and_then(|v| v.to_str().ok())
+                .expect("x-client-info header present");
+            let wire_parsed: Value = serde_json::from_str(wire_info).expect("valid wire JSON");
+            assert_eq!(wire_parsed["version_code"], full_parsed["version_code"]);
+            assert_eq!(wire_parsed["os_version"], full_parsed["os_version"]);
+            assert_eq!(
+                wire_parsed.get("version_name").is_some(),
+                expect_version_name
+            );
+        }
     }
 
     #[tokio::test]

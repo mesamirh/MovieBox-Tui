@@ -18,6 +18,33 @@ const MAX_CACHED_SEGMENTS: usize = 24;
 const MAX_SEGMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FULL_SEGMENT_BYTES: usize = 128 * 1024 * 1024;
 const PREFETCH_LOOKAHEAD: u32 = 3;
+const CDN_OPEN_MAX_ATTEMPTS: usize = 5;
+const CDN_OPEN_RETRY_DELAY: Duration = Duration::from_secs(2);
+
+pub(crate) fn retryable_open_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 425 | 429) || status.is_server_error()
+}
+
+pub(crate) fn safe_reqwest_error(err: &reqwest::Error, url: &str) -> String {
+    let what = if err.is_timeout() {
+        "timed out"
+    } else if err.is_connect() {
+        "could not connect"
+    } else if err.is_redirect() {
+        "redirect failed"
+    } else if let Some(status) = err.status() {
+        return format!(
+            "HTTP {} for {}",
+            status.as_u16(),
+            crate::logging::sanitize_url(url)
+        );
+    } else if err.is_body() || err.is_decode() {
+        "response read failed"
+    } else {
+        "request failed"
+    };
+    format!("{what} for {}", crate::logging::sanitize_url(url))
+}
 
 type CachedSegment = (String, String, Arc<[u8]>);
 type CachedManifest = (String, Arc<[u8]>);
@@ -653,20 +680,54 @@ async fn handle_connection(
                 req = req.header(name.as_str(), val.as_str());
             }
         }
-        if let Some(range) = range_header {
-            req = req.header("Range", range);
+        if let Some(range) = &range_header {
+            req = req.header("Range", range.as_str());
         }
-        let upstream_res = match req.send().await {
-            Ok(res) => res,
-            Err(e) => {
-                let body = format!("Gateway Error: {e}");
-                let response = format!(
-                    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                writer.write_all(response.as_bytes()).await?;
-                writer.flush().await?;
-                return Ok(());
+        let mut attempt = 0usize;
+        let upstream_res = loop {
+            attempt += 1;
+            let req = req.try_clone().expect("request without body");
+            match req.send().await {
+                Ok(res)
+                    if res.status().is_success()
+                        || res.status().is_redirection()
+                        || method == "HEAD"
+                        || !retryable_open_status(res.status())
+                        || attempt >= CDN_OPEN_MAX_ATTEMPTS =>
+                {
+                    if !res.status().is_success() && !res.status().is_redirection() {
+                        log::warn!(
+                            "cdn open gave up after {attempt} tries: HTTP {}",
+                            res.status().as_u16()
+                        );
+                    }
+                    break res;
+                }
+                Ok(res) => {
+                    log::warn!(
+                        "cdn open try {attempt} returned HTTP {}; retrying",
+                        res.status().as_u16()
+                    );
+                    tokio::time::sleep(CDN_OPEN_RETRY_DELAY).await;
+                }
+                Err(e) => {
+                    if attempt >= CDN_OPEN_MAX_ATTEMPTS {
+                        let body =
+                            format!("Gateway Error: {}", safe_reqwest_error(&e, &target_url));
+                        let response = format!(
+                            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        writer.write_all(response.as_bytes()).await?;
+                        writer.flush().await?;
+                        return Ok(());
+                    }
+                    log::warn!(
+                        "cdn open try {attempt} errored ({}); retrying",
+                        safe_reqwest_error(&e, &target_url)
+                    );
+                    tokio::time::sleep(CDN_OPEN_RETRY_DELAY).await;
+                }
             }
         };
 
@@ -1063,15 +1124,77 @@ fn build_segment_request(
     req
 }
 
+async fn send_segment_open(
+    client: &reqwest::Client,
+    url: &str,
+    range: Option<String>,
+    auth_headers: &[(String, String)],
+    forward_all_headers: bool,
+    retry_delay: Duration,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut attempt = 0usize;
+    loop {
+        attempt += 1;
+        let send_res = build_segment_request(
+            client,
+            url,
+            range.clone(),
+            auth_headers,
+            forward_all_headers,
+        )
+        .send()
+        .await;
+        match send_res {
+            Ok(res) => {
+                let status = res.status();
+                if status.is_success()
+                    || status.is_redirection()
+                    || !retryable_open_status(status)
+                    || attempt >= CDN_OPEN_MAX_ATTEMPTS
+                {
+                    if !status.is_success() && !status.is_redirection() {
+                        log::warn!(
+                            "cdn segment open gave up after {attempt} tries: HTTP {}",
+                            status.as_u16()
+                        );
+                    }
+                    return Ok(res);
+                }
+                log::warn!(
+                    "cdn segment open try {attempt} returned HTTP {}; retrying",
+                    status.as_u16()
+                );
+                tokio::time::sleep(retry_delay).await;
+            }
+            Err(e) => {
+                if attempt >= CDN_OPEN_MAX_ATTEMPTS {
+                    return Err(e);
+                }
+                log::warn!(
+                    "cdn segment open try {attempt} errored ({}); retrying",
+                    safe_reqwest_error(&e, url)
+                );
+                tokio::time::sleep(retry_delay).await;
+            }
+        }
+    }
+}
+
 async fn fetch_segment_full(
     client: &reqwest::Client,
     url: &str,
     auth_headers: &[(String, String)],
     forward_all_headers: bool,
 ) -> SegmentResult {
-    let res = build_segment_request(client, url, None, auth_headers, forward_all_headers)
-        .send()
-        .await?;
+    let res = send_segment_open(
+        client,
+        url,
+        None,
+        auth_headers,
+        forward_all_headers,
+        CDN_OPEN_RETRY_DELAY,
+    )
+    .await?;
     let status = res.status();
     let content_type = res
         .headers()
@@ -1104,14 +1227,14 @@ async fn fetch_m4s_chunked(
     forward_all_headers: bool,
 ) -> SegmentResult {
     let first_end = DASH_RANGE_CHUNK_BYTES - 1;
-    let res = build_segment_request(
+    let res = send_segment_open(
         client,
         url,
         Some(format!("bytes=0-{first_end}")),
         auth_headers,
         forward_all_headers,
+        CDN_OPEN_RETRY_DELAY,
     )
-    .send()
     .await?;
     let status = res.status();
     let content_type = res
@@ -2077,6 +2200,83 @@ mod tests {
             next_dash_segment_urls("https://sbcdn3.hakunaymatata.com/dash/123/init.m4s", 3)
                 .is_empty()
         );
+    }
+
+    async fn spawn_cdn_open_server(
+        failures: usize,
+    ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let srv_hits = Arc::clone(&hits);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits = Arc::clone(&srv_hits);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let Ok(_n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let hit = hits.fetch_add(1, Ordering::Relaxed) + 1;
+                    let resp = if hit <= failures {
+                        "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/1\r\nConnection: close\r\n\r\nx"
+                    };
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{port}/video.mp4"), hits, server)
+    }
+
+    #[test]
+    fn test_retryable_open_status_only_transient() {
+        for code in [408u16, 425, 429, 500, 503] {
+            assert!(retryable_open_status(
+                reqwest::StatusCode::from_u16(code).unwrap()
+            ));
+        }
+        for code in [400u16, 403, 404, 410, 426] {
+            assert!(!retryable_open_status(
+                reqwest::StatusCode::from_u16(code).unwrap()
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_send_segment_open_retries_then_succeeds() {
+        let (url, hits, server) = spawn_cdn_open_server(2).await;
+        let client = crate::net::http_client_builder_base().build().unwrap();
+        let res = send_segment_open(
+            &client,
+            &url,
+            Some("bytes=0-0".to_string()),
+            &[],
+            true,
+            Duration::from_millis(1),
+        )
+        .await
+        .unwrap();
+        assert!(res.status().is_success());
+        assert_eq!(hits.load(Ordering::Relaxed), 3);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_send_segment_open_surfaces_error_after_all_attempts() {
+        let (url, hits, server) = spawn_cdn_open_server(usize::MAX).await;
+        let client = crate::net::http_client_builder_base().build().unwrap();
+        let res = send_segment_open(&client, &url, None, &[], true, Duration::from_millis(1))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(hits.load(Ordering::Relaxed), CDN_OPEN_MAX_ATTEMPTS);
+        server.abort();
     }
 
     #[tokio::test]

@@ -655,6 +655,27 @@ impl App {
                 (link.clone(), local_subtitle.clone())
             };
 
+            if sidecar_child.is_none()
+                && let Err(err) = probe_stream_open(
+                    service.http_client(),
+                    &effective_link,
+                    &headers,
+                    std::time::Duration::from_secs(2),
+                )
+                .await
+            {
+                log::error!("stream failed to open after retries: {err}");
+                if let Some(path) = temporary_subtitle {
+                    let _ = tokio::fs::remove_file(path).await;
+                }
+                let _ = sender.send(Action::PlayerCrashed(
+                    None,
+                    stream_open_failed_message(&err),
+                ));
+                let _ = sender.send(Action::PlayerExited);
+                return;
+            }
+
             let log_dir = std::env::temp_dir().join("moviebox-tui").join("subs");
             let _ = std::fs::create_dir_all(&log_dir);
             let log_stamp = std::time::SystemTime::now()
@@ -986,6 +1007,74 @@ impl App {
         });
     }
 }
+fn stream_open_failed_message(err: &str) -> String {
+    if let Some(code) = err
+        .strip_prefix("HTTP ")
+        .and_then(|s| s.trim().parse::<u16>().ok())
+    {
+        let what = match code {
+            403 | 426 | 429 => "The server blocked/throttled it.",
+            404 | 410 => "This link is gone or expired.",
+            500..=599 => "The server kept failing.",
+            _ => "The server refused this stream.",
+        };
+        let guide = if matches!(code, 404 | 410) {
+            "Pick another quality or language."
+        } else {
+            "Wait, retry, or try lower quality."
+        };
+        format!("Stream failed to open (HTTP {code}).\n{what}\n{guide}")
+    } else {
+        "Stream failed to open.\nCould not reach the server.\nCheck your connection, then retry."
+            .to_string()
+    }
+}
+
+async fn probe_stream_open(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    retry_delay: std::time::Duration,
+) -> Result<(), String> {
+    const MAX_ATTEMPTS: usize = 5;
+    let mut attempt = 0usize;
+    loop {
+        attempt += 1;
+        let mut req = client.get(url).header("Range", "bytes=0-0");
+        for (name, val) in headers {
+            if !name.eq_ignore_ascii_case("range") {
+                req = req.header(name.as_str(), val.as_str());
+            }
+        }
+        match req.send().await {
+            Ok(res) => {
+                let status = res.status();
+                if status.is_success() || status.is_redirection() {
+                    return Ok(());
+                }
+                if attempt >= MAX_ATTEMPTS || !crate::proxy::retryable_open_status(status) {
+                    return Err(format!("HTTP {}", status.as_u16()));
+                }
+                log::warn!(
+                    "stream open try {attempt} returned HTTP {}; retrying",
+                    status.as_u16()
+                );
+                tokio::time::sleep(retry_delay).await;
+            }
+            Err(e) => {
+                if attempt >= MAX_ATTEMPTS {
+                    return Err(crate::proxy::safe_reqwest_error(&e, url));
+                }
+                log::warn!(
+                    "stream open try {attempt} errored ({}); retrying",
+                    crate::proxy::safe_reqwest_error(&e, url)
+                );
+                tokio::time::sleep(retry_delay).await;
+            }
+        }
+    }
+}
+
 fn is_vlc_normal_exit(
     kind: crate::tui::state::PlayerKind,
     code: Option<i32>,
@@ -1833,6 +1922,107 @@ mod tests {
             super::PlaybackResolution::Available(crate::tui::state::PlayerKind::Vlc)
         );
     }
+    async fn spawn_stream_probe_server(
+        failures: usize,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let srv_hits = std::sync::Arc::clone(&hits);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits = std::sync::Arc::clone(&srv_hits);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let Ok(_n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let hit = hits.fetch_add(1, Ordering::Relaxed) + 1;
+                    let resp = if hit <= failures {
+                        "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/1\r\nConnection: close\r\n\r\nx"
+                    };
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{port}/video.mp4"), hits, server)
+    }
+
+    #[test]
+    fn test_stream_open_failed_message_blocked() {
+        assert_eq!(
+            super::stream_open_failed_message("HTTP 426"),
+            "Stream failed to open (HTTP 426).\nThe server blocked/throttled it.\nWait, retry, or try lower quality."
+        );
+        assert_eq!(
+            super::stream_open_failed_message("HTTP 429"),
+            "Stream failed to open (HTTP 429).\nThe server blocked/throttled it.\nWait, retry, or try lower quality."
+        );
+    }
+
+    #[test]
+    fn test_stream_open_failed_message_gone() {
+        assert_eq!(
+            super::stream_open_failed_message("HTTP 404"),
+            "Stream failed to open (HTTP 404).\nThis link is gone or expired.\nPick another quality or language."
+        );
+    }
+
+    #[test]
+    fn test_stream_open_failed_message_transport() {
+        assert_eq!(
+            super::stream_open_failed_message("error sending request"),
+            "Stream failed to open.\nCould not reach the server.\nCheck your connection, then retry."
+        );
+    }
+
+    #[test]
+    fn test_probe_retryable_status_matches_cdn_open_policy() {
+        for code in [408u16, 425, 429, 500, 503] {
+            assert!(crate::proxy::retryable_open_status(
+                reqwest::StatusCode::from_u16(code).unwrap()
+            ));
+        }
+        for code in [400u16, 403, 404, 410, 426] {
+            assert!(!crate::proxy::retryable_open_status(
+                reqwest::StatusCode::from_u16(code).unwrap()
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_probe_stream_open_retries_then_succeeds() {
+        let (url, hits, server) = spawn_stream_probe_server(2).await;
+        let client = reqwest::Client::new();
+        let res =
+            super::probe_stream_open(&client, &url, &[], std::time::Duration::from_millis(1)).await;
+        assert!(res.is_ok());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 3);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_probe_stream_open_surfaces_error_after_all_attempts() {
+        let (url, hits, server) = spawn_stream_probe_server(usize::MAX).await;
+        let client = reqwest::Client::new();
+        let res =
+            super::probe_stream_open(&client, &url, &[], std::time::Duration::from_millis(1)).await;
+        assert_eq!(res.unwrap_err(), "HTTP 429");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 5);
+        server.abort();
+    }
+
     #[tokio::test]
     async fn test_playback_resolving_lock_resets_on_player_crash() {
         let mut app = crate::tui::app::App::new();

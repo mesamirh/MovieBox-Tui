@@ -303,7 +303,57 @@ pub(crate) fn generate_client_info_and_ua() -> (String, String) {
     (user_agent, client_info)
 }
 
-fn random_hex(len: usize) -> String {
+pub(crate) fn minimal_client_info_and_ua(full_client_info: &str) -> (String, String) {
+    let parsed: serde_json::Value =
+        serde_json::from_str(full_client_info).unwrap_or(serde_json::Value::Null);
+    let device_id = parsed
+        .get("device_id")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| random_hex(32));
+    let gaid = parsed
+        .get("gaid")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string())
+        .unwrap_or_else(random_uuid);
+    let version_code = parsed
+        .get("version_code")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(50020133);
+    let os_version = parsed
+        .get("os_version")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .unwrap_or("13");
+    let model = parsed
+        .get("model")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .unwrap_or("23078RKD5C");
+    let build = match os_version {
+        "9" => "PQ3A.190605.03081104",
+        "10" => "QP1A.191005.007.A3",
+        "11" => "RP1A.200720.011",
+        "12" => "S1B.220414.015",
+        _ => "TQ2A.230405.003",
+    };
+
+    let user_agent = format!(
+        "com.community.oneroom/{} (Linux; U; Android {}; en_US; {}; Build/{}; Cronet/135.0.7012.3)",
+        version_code, os_version, model, build
+    );
+
+    let client_info = format!(
+        r#"{{"package_name":"com.community.oneroom","version_code":{},"os_version":"{}","device_id":"{}","gaid":"{}"}}"#,
+        version_code, os_version, device_id, gaid
+    );
+
+    (user_agent, client_info)
+}
+
+pub(crate) fn random_hex(len: usize) -> String {
     use rand::RngExt;
     let mut rng = rand::rng();
     (0..len)
@@ -311,7 +361,7 @@ fn random_hex(len: usize) -> String {
         .collect()
 }
 
-fn random_uuid() -> String {
+pub(crate) fn random_uuid() -> String {
     format!(
         "{}-{}-{}-{}-{}",
         random_hex(8),
@@ -391,6 +441,50 @@ mod tests {
         assert!((50020117..=50020121).contains(&code));
         assert_eq!(parsed["sp_code"], "40401");
         assert_eq!(parsed["X-Play-Mode"], "2");
+    }
+
+    #[test]
+    fn test_minimal_client_info_and_ua_keeps_device_identity() {
+        let full = r#"{"package_name":"com.community.oneroom","version_name":"4.0.01.0813.03","version_code":50020119,"os_version":"12","device_id":"0123456789abcdef0123456789abcdef","gaid":"123e4567-e89b-12d3-a456-426614174000","brand":"Redmi","model":"2201117TY"}"#;
+        let (ua, client_info) = minimal_client_info_and_ua(full);
+        assert_eq!(
+            ua,
+            "com.community.oneroom/50020119 (Linux; U; Android 12; en_US; 2201117TY; Build/S1B.220414.015; Cronet/135.0.7012.3)"
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&client_info).expect("valid JSON client_info");
+        assert_eq!(parsed["package_name"], "com.community.oneroom");
+        assert_eq!(parsed["version_code"], 50020119);
+        assert_eq!(parsed["os_version"], "12");
+        assert_eq!(parsed["device_id"], "0123456789abcdef0123456789abcdef");
+        assert_eq!(parsed["gaid"], "123e4567-e89b-12d3-a456-426614174000");
+        let (fallback_ua, fallback_info) = minimal_client_info_and_ua(
+            r#"{"device_id":"0123456789abcdef0123456789abcdef","gaid":"123e4567-e89b-12d3-a456-426614174000"}"#,
+        );
+        assert_eq!(
+            fallback_ua,
+            "com.community.oneroom/50020133 (Linux; U; Android 13; en_US; 23078RKD5C; Build/TQ2A.230405.003; Cronet/135.0.7012.3)"
+        );
+        let fallback_parsed: serde_json::Value =
+            serde_json::from_str(&fallback_info).expect("valid JSON client_info");
+        assert_eq!(fallback_parsed["version_code"], 50020133);
+        assert_eq!(fallback_parsed["os_version"], "13");
+        for dropped in [
+            "version_name",
+            "os",
+            "install_ch",
+            "install_store",
+            "brand",
+            "model",
+            "system_language",
+            "net",
+            "region",
+            "timezone",
+            "sp_code",
+            "X-Play-Mode",
+        ] {
+            assert!(parsed.get(dropped).is_none(), "unexpected field {dropped}");
+        }
     }
 
     fn test_cert_hex() -> String {

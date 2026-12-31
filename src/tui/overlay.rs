@@ -528,7 +528,7 @@ fn compute_notification_cards<'a>(
     } else if area.width < 65 {
         (1, 42.min(area.width.saturating_sub(4) as usize), 2)
     } else if area.height < 30 {
-        (2, 56.min(area.width.saturating_sub(4) as usize), 2)
+        (2, 56.min(area.width.saturating_sub(4) as usize), 3)
     } else {
         (3, 64.min(area.width.saturating_sub(4) as usize), 3)
     };
@@ -1155,6 +1155,19 @@ mod tests {
         let rects = notification_rects(mobile_portrait, &queue, false, false);
         assert_eq!(rects.len(), 1);
         assert!(rects[0].1.height >= 5);
+    }
+    #[test]
+    fn test_notification_rects_compact_caps_message_at_two_lines() {
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(Notification::new(
+            NotificationKind::Error,
+            "Title",
+            "one two three four five six seven eight nine ten eleven twelve",
+        ));
+        let compact = Rect::new(0, 0, 60, 24);
+        let rects = notification_rects(compact, &queue, false, false);
+        assert_eq!(rects.len(), 1);
+        assert!(rects[0].1.height <= 5, "height {:?}", rects[0].1.height);
     }
     #[test]
     fn test_notification_rects_multiline_width_scales_to_longest_line() {
