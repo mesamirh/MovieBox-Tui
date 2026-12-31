@@ -25,6 +25,27 @@ pub(crate) fn retryable_open_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 408 | 425 | 429) || status.is_server_error()
 }
 
+pub(crate) fn safe_reqwest_error(err: &reqwest::Error, url: &str) -> String {
+    let what = if err.is_timeout() {
+        "timed out"
+    } else if err.is_connect() {
+        "could not connect"
+    } else if err.is_redirect() {
+        "redirect failed"
+    } else if let Some(status) = err.status() {
+        return format!(
+            "HTTP {} for {}",
+            status.as_u16(),
+            crate::logging::sanitize_url(url)
+        );
+    } else if err.is_body() || err.is_decode() {
+        "response read failed"
+    } else {
+        "request failed"
+    };
+    format!("{what} for {}", crate::logging::sanitize_url(url))
+}
+
 type CachedSegment = (String, String, Arc<[u8]>);
 type CachedManifest = (String, Arc<[u8]>);
 
@@ -691,7 +712,8 @@ async fn handle_connection(
                 }
                 Err(e) => {
                     if attempt >= CDN_OPEN_MAX_ATTEMPTS {
-                        let body = format!("Gateway Error: {e}");
+                        let body =
+                            format!("Gateway Error: {}", safe_reqwest_error(&e, &target_url));
                         let response = format!(
                             "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
@@ -700,7 +722,10 @@ async fn handle_connection(
                         writer.flush().await?;
                         return Ok(());
                     }
-                    log::warn!("cdn open try {attempt} errored ({e}); retrying");
+                    log::warn!(
+                        "cdn open try {attempt} errored ({}); retrying",
+                        safe_reqwest_error(&e, &target_url)
+                    );
                     tokio::time::sleep(CDN_OPEN_RETRY_DELAY).await;
                 }
             }
@@ -1145,7 +1170,10 @@ async fn send_segment_open(
                 if attempt >= CDN_OPEN_MAX_ATTEMPTS {
                     return Err(e);
                 }
-                log::warn!("cdn segment open try {attempt} errored ({e}); retrying");
+                log::warn!(
+                    "cdn segment open try {attempt} errored ({}); retrying",
+                    safe_reqwest_error(&e, url)
+                );
                 tokio::time::sleep(retry_delay).await;
             }
         }

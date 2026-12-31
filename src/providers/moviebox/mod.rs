@@ -118,12 +118,10 @@ impl Provider for client::MovieBoxClient {
                     );
                     for rel in play_releases {
                         let is_dash = rel.direct_url().is_some_and(crate::player::is_dash_url);
-                        let probed = rel
-                            .resource_id
-                            .as_deref()
-                            .and_then(|id| heights.get(id))
-                            .is_some_and(|hs| hs.contains(&rel.resolution_u64()));
-                        if rel.size_bytes.is_some() || !is_dash || probed {
+                        let known_heights =
+                            rel.resource_id.as_deref().and_then(|id| heights.get(id));
+                        let ruled_out = dash_height_ruled_out(known_heights, rel.resolution_u64());
+                        if rel.size_bytes.is_some() || !is_dash || !ruled_out {
                             push_unique_release(&mut releases, &mut seen_urls, rel);
                         }
                     }
@@ -257,16 +255,13 @@ impl Provider for client::MovieBoxClient {
             push_unique_release(&mut releases, &mut seen_urls, rel);
         }
 
+        let mut alt_keys: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
         if play_info_limited {
             if let Ok(tv_payload) = self
                 .get_tv_play_info(&tv_play_info_path(id, season, episode))
                 .await
             {
-                let existing: std::collections::HashSet<u64> = releases
-                    .iter()
-                    .map(|r| r.resolution_u64())
-                    .filter(|h| *h > 0)
-                    .collect();
                 for rel in adapt::moviebox_tv_play_info_json_to_releases(
                     &tv_payload,
                     season,
@@ -275,39 +270,43 @@ impl Provider for client::MovieBoxClient {
                     known_duration,
                     if preview_dropped { play_duration } else { 0 },
                 ) {
-                    let h = rel.resolution_u64();
-                    if h > 0 && existing.contains(&h) {
-                        continue;
+                    if push_unique_release(&mut releases, &mut seen_urls, rel.clone())
+                        && rel.direct_url().is_some_and(|url| !url.is_empty())
+                    {
+                        alt_keys.insert(alt_release_key(&rel));
                     }
-                    push_unique_release(&mut releases, &mut seen_urls, rel);
                 }
             }
         }
 
-        let mut present: std::collections::HashSet<u64> = releases
-            .iter()
-            .map(|r| r.resolution_u64())
-            .filter(|h| *h > 0)
-            .collect();
-        let web_releases = self
-            .website_releases(
+        let web_releases = match tokio::time::timeout(
+            std::time::Duration::from_secs(WEBSITE_LOOKUP_DEADLINE_SECS),
+            self.website_releases(
                 id,
                 season,
                 episode,
                 detail_url_hint.as_deref(),
                 known_duration,
-            )
-            .await;
+            ),
+        )
+        .await
+        {
+            Ok(releases) => releases,
+            Err(_) => {
+                log::warn!("moviebox website lookup timed out; using collected streams");
+                Vec::new()
+            }
+        };
         for rel in web_releases {
-            let h = rel.resolution_u64();
-            if h > 0 && present.contains(&h) {
-                continue;
+            if push_unique_release(&mut releases, &mut seen_urls, rel.clone())
+                && rel.direct_url().is_some_and(|url| !url.is_empty())
+            {
+                alt_keys.insert(alt_release_key(&rel));
             }
-            if h > 0 {
-                present.insert(h);
-            }
-            push_unique_release(&mut releases, &mut seen_urls, rel);
         }
+
+        let survivors = self.hide_unplayable_streams(releases).await;
+        let mut releases = dedupe_alt_releases_by_height(survivors, &alt_keys);
 
         if releases.is_empty() {
             log::warn!(
@@ -339,7 +338,7 @@ fn push_unique_release(
     releases: &mut Vec<crate::providers::models::Release>,
     seen_urls: &mut std::collections::HashSet<String>,
     rel: crate::providers::models::Release,
-) {
+) -> bool {
     let _ = seen_urls;
     if let Some(url) = rel.direct_url() {
         let base = url.split('?').next().unwrap_or(url).to_string();
@@ -359,11 +358,139 @@ fn push_unique_release(
                 if has_cookie_header(&rel) && !has_cookie_header(&releases[idx]) {
                     releases[idx] = rel;
                 }
-                return;
+                return false;
             }
         }
     }
     releases.push(rel);
+    true
+}
+
+const STREAM_OPEN_PROBE_TIMEOUT_SECS: u64 = 3;
+const STREAM_OPEN_PROBE_CONCURRENCY: usize = 4;
+const STREAM_OPEN_PROBE_MAX_URLS: usize = 16;
+const WEBSITE_LOOKUP_DEADLINE_SECS: u64 = 6;
+const WEBSITE_PLAY_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+fn dash_height_ruled_out(known_heights: Option<&Vec<u64>>, height: u64) -> bool {
+    known_heights.is_some_and(|heights| !heights.contains(&height))
+}
+
+fn alt_release_key(rel: &crate::providers::models::Release) -> (String, String) {
+    (
+        rel.direct_url().unwrap_or_default().to_string(),
+        rel.quality.clone().unwrap_or_default(),
+    )
+}
+
+fn dedupe_alt_releases_by_height(
+    releases: Vec<crate::providers::models::Release>,
+    alt_keys: &std::collections::HashSet<(String, String)>,
+) -> Vec<crate::providers::models::Release> {
+    if alt_keys.is_empty() {
+        return releases;
+    }
+    let base_heights: std::collections::HashSet<u64> = releases
+        .iter()
+        .filter(|rel| !alt_keys.contains(&alt_release_key(rel)))
+        .map(|rel| rel.resolution_u64())
+        .filter(|height| *height > 0)
+        .collect();
+    let mut seen_alt_heights: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    releases
+        .into_iter()
+        .filter(|rel| {
+            if !alt_keys.contains(&alt_release_key(rel)) {
+                return true;
+            }
+            let height = rel.resolution_u64();
+            height == 0 || (!base_heights.contains(&height) && seen_alt_heights.insert(height))
+        })
+        .collect()
+}
+
+fn stream_probe_groups(
+    releases: &[crate::providers::models::Release],
+) -> Vec<(String, Vec<(String, String)>)> {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut groups = Vec::new();
+    for release in releases {
+        let Some(mirror) = release.mirrors.first() else {
+            continue;
+        };
+        let url = mirror.resolver_url.trim();
+        if url.is_empty() || !crate::proxy::is_safe_proxy_url(url) {
+            continue;
+        }
+        if seen.insert(url.to_string()) {
+            groups.push((url.to_string(), mirror.headers.clone()));
+        }
+    }
+    groups
+}
+
+fn stream_probe_status_is_dead(status: u16) -> bool {
+    (400..500).contains(&status) && !matches!(status, 408 | 425 | 426 | 429)
+}
+
+fn stream_probe_outcome_is_dead(status: Option<u16>, timed_out: bool) -> bool {
+    match status {
+        Some(status) => stream_probe_status_is_dead(status),
+        None => !timed_out,
+    }
+}
+
+async fn probe_stream_url_dead(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+) -> bool {
+    let mut builder = client.get(url).header("Range", "bytes=0-0");
+    for (name, value) in headers {
+        if !name.eq_ignore_ascii_case("range") {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+    }
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(STREAM_OPEN_PROBE_TIMEOUT_SECS),
+        builder.send(),
+    )
+    .await
+    {
+        Ok(Ok(resp)) => {
+            let status = resp.status().as_u16();
+            stream_probe_outcome_is_dead(Some(status), false)
+        }
+        Ok(Err(err)) => stream_probe_outcome_is_dead(None, err.is_timeout()),
+        Err(_) => false,
+    }
+}
+
+fn filter_dead_stream_rows(
+    releases: Vec<crate::providers::models::Release>,
+    dead_urls: &std::collections::HashSet<String>,
+) -> Vec<crate::providers::models::Release> {
+    if dead_urls.is_empty() {
+        return releases;
+    }
+    let kept: Vec<crate::providers::models::Release> = releases
+        .iter()
+        .filter(|release| {
+            !release
+                .direct_url()
+                .is_some_and(|url| dead_urls.contains(url))
+        })
+        .cloned()
+        .collect();
+    if kept.is_empty() {
+        log::warn!("moviebox stream open probe failed for every row; keeping original list");
+        return releases;
+    }
+    log::warn!(
+        "moviebox hid {} stream row(s) that could not be opened",
+        releases.len() - kept.len()
+    );
+    kept
 }
 
 use client::{MovieBoxClient, ScraperError};
@@ -456,9 +583,7 @@ impl MovieBoxClient {
                 if resp.status().is_success() {
                     if let Ok(text) = crate::net::read_capped_text(resp, 4 * 1024 * 1024).await {
                         let heights = adapt::dash_manifest_heights(&text);
-                        if !heights.is_empty() {
-                            probed.insert(base, heights);
-                        }
+                        probed.insert(base, heights);
                     }
                 }
             }
@@ -479,9 +604,7 @@ impl MovieBoxClient {
                 if counts.get(base).copied().unwrap_or(0) < 2 {
                     return true;
                 }
-                probed
-                    .get(base)
-                    .is_some_and(|hs| hs.contains(&rel.resolution_u64()))
+                !dash_height_ruled_out(probed.get(base), rel.resolution_u64())
             })
             .collect()
     }
@@ -542,14 +665,45 @@ impl MovieBoxClient {
                 if resp.status().is_success() {
                     if let Ok(text) = crate::net::read_capped_text(resp, 4 * 1024 * 1024).await {
                         let heights = adapt::dash_manifest_heights(&text);
-                        if !heights.is_empty() {
-                            map.insert(stream_id, heights);
-                        }
+                        map.insert(stream_id, heights);
                     }
                 }
             }
         }
         map
+    }
+
+    async fn hide_unplayable_streams(
+        &self,
+        releases: Vec<crate::providers::models::Release>,
+    ) -> Vec<crate::providers::models::Release> {
+        if releases.len() <= 1 {
+            return releases;
+        }
+        let mut groups = stream_probe_groups(&releases);
+        if groups.is_empty() {
+            return releases;
+        }
+        groups.truncate(STREAM_OPEN_PROBE_MAX_URLS);
+
+        use futures::StreamExt;
+        let client = self.http_client().clone();
+        let mut probes = futures::stream::iter(groups)
+            .map(|(url, headers)| {
+                let client = client.clone();
+                async move {
+                    let dead = probe_stream_url_dead(&client, &url, &headers).await;
+                    (url, dead)
+                }
+            })
+            .buffer_unordered(STREAM_OPEN_PROBE_CONCURRENCY);
+        let mut dead_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
+        while let Some((url, dead)) = probes.next().await {
+            if dead {
+                dead_urls.insert(url);
+            }
+        }
+        filter_dead_stream_rows(releases, &dead_urls)
     }
 
     async fn recover_via_position(
@@ -790,8 +944,10 @@ impl MovieBoxClient {
                     continue;
                 };
                 let status = resp.status().as_u16();
-                let bytes = resp.bytes().await.unwrap_or_default();
-                let text = String::from_utf8_lossy(&bytes).to_string();
+                let Ok(text) = crate::net::read_capped_text(resp, WEBSITE_PLAY_MAX_BYTES).await
+                else {
+                    continue;
+                };
                 let parsed: Option<Value> = serde_json::from_str(&text).ok();
                 let refused = website_is_refused(status, &text, parsed.as_ref());
                 if let Some(payload) = &parsed {
@@ -1634,5 +1790,163 @@ mod tests {
                 .iter()
                 .any(|(k, _)| k.eq_ignore_ascii_case("referer"))
         );
+    }
+
+    #[test]
+    fn test_stream_probe_classification() {
+        for status in [
+            200u16, 206, 301, 302, 307, 308, 408, 425, 426, 429, 500, 503,
+        ] {
+            assert!(
+                !stream_probe_status_is_dead(status),
+                "status {status} should be kept"
+            );
+            assert!(!stream_probe_outcome_is_dead(Some(status), false));
+        }
+        for status in [400u16, 401, 403, 404, 405, 410, 416] {
+            assert!(
+                stream_probe_status_is_dead(status),
+                "status {status} should be dead"
+            );
+        }
+        assert!(!stream_probe_outcome_is_dead(None, true));
+        assert!(stream_probe_outcome_is_dead(None, false));
+    }
+
+    #[test]
+    fn test_stream_probe_groups_dedupe_by_url() {
+        let make_dash = |quality: &str| {
+            let mut rel = adapt::moviebox_play_info_json_to_releases(
+                &json!({"streams": [{
+                    "id": "1",
+                    "url": "https://cdn.example.com/dash/x/index.mpd",
+                    "resolutions": quality.trim_end_matches('p'),
+                    "duration": 8000,
+                    "size": "1000000"
+                }]}),
+                0,
+                0,
+                "TestAgent/1.0",
+            )
+            .remove(0);
+            rel.quality = Some(quality.to_string());
+            rel
+        };
+        let mp4 = adapt::moviebox_play_info_json_to_releases(
+            &json!({"streams": [{
+                "id": "2",
+                "url": "https://cdn.example.com/files/movie.mp4",
+                "resolutions": "720",
+                "duration": 8000,
+                "size": "1000000"
+            }]}),
+            0,
+            0,
+            "TestAgent/1.0",
+        )
+        .remove(0);
+        let releases = vec![make_dash("1080p"), make_dash("720p"), mp4];
+        let groups = stream_probe_groups(&releases);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, "https://cdn.example.com/dash/x/index.mpd");
+        assert_eq!(groups[1].0, "https://cdn.example.com/files/movie.mp4");
+    }
+
+    #[test]
+    fn test_filter_dead_rows_keeps_original_when_all_dead() {
+        let make = |url: &str, quality: &str| {
+            let mut rel = adapt::moviebox_play_info_json_to_releases(
+                &json!({"streams": [{
+                    "id": "1",
+                    "url": url,
+                    "resolutions": quality.trim_end_matches('p'),
+                    "duration": 8000,
+                    "size": "1000000"
+                }]}),
+                0,
+                0,
+                "TestAgent/1.0",
+            )
+            .remove(0);
+            rel.quality = Some(quality.to_string());
+            rel
+        };
+        let dash_url = "https://cdn.example.com/dash/x/index.mpd";
+        let mp4_url = "https://cdn.example.com/files/movie.mp4";
+        let releases = vec![
+            make(dash_url, "1080p"),
+            make(dash_url, "720p"),
+            make(mp4_url, "720p"),
+        ];
+        let mut dead: std::collections::HashSet<String> = std::collections::HashSet::new();
+        dead.insert(dash_url.to_string());
+        let filtered = filter_dead_stream_rows(releases.clone(), &dead);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].direct_url(), Some(mp4_url));
+
+        dead.insert(mp4_url.to_string());
+        let kept_all = filter_dead_stream_rows(releases.clone(), &dead);
+        assert_eq!(kept_all.len(), releases.len());
+
+        let untouched =
+            filter_dead_stream_rows(releases.clone(), &std::collections::HashSet::new());
+        assert_eq!(untouched.len(), releases.len());
+    }
+
+    #[test]
+    fn test_dash_height_ruled_out_only_on_successful_read() {
+        assert!(!dash_height_ruled_out(None, 720));
+        let heights = vec![1080, 720, 480];
+        assert!(!dash_height_ruled_out(Some(&heights), 720));
+        assert!(dash_height_ruled_out(Some(&heights), 360));
+        assert!(dash_height_ruled_out(Some(&Vec::new()), 720));
+    }
+
+    #[test]
+    fn test_dedupe_alt_releases_preserves_base_choices() {
+        let make = |url: &str, quality: &str| {
+            let mut rel = adapt::moviebox_play_info_json_to_releases(
+                &json!({"streams": [{
+                    "id": "1",
+                    "url": url,
+                    "resolutions": quality.trim_end_matches('p'),
+                    "duration": 8000,
+                    "size": "1000000"
+                }]}),
+                0,
+                0,
+                "TestAgent/1.0",
+            )
+            .remove(0);
+            rel.quality = Some(quality.to_string());
+            rel
+        };
+        let mobile_1080 = "https://cdn.example.com/a/movie.mp4";
+        let resource_1080 = "https://cdn.example.com/r/movie.mp4";
+        let web_1080 = "https://cdn.example.com/b/movie.mp4";
+        let web_720 = "https://cdn.example.com/b/movie720.mp4";
+        let web_720_dup = "https://cdn.example.com/c/movie720.mp4";
+        let releases = vec![
+            make(mobile_1080, "1080p"),
+            make(resource_1080, "1080p"),
+            make(web_1080, "1080p"),
+            make(web_720, "720p"),
+            make(web_720_dup, "720p"),
+        ];
+        let mut alt_keys: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for rel in &releases[2..] {
+            alt_keys.insert(alt_release_key(rel));
+        }
+        let deduped = dedupe_alt_releases_by_height(releases.clone(), &alt_keys);
+        assert_eq!(deduped.len(), 3);
+        assert_eq!(deduped[0].direct_url(), Some(mobile_1080));
+        assert_eq!(deduped[1].direct_url(), Some(resource_1080));
+        assert_eq!(deduped[2].direct_url(), Some(web_720));
+
+        let survivors = vec![releases[2].clone(), releases[3].clone()];
+        let deduped = dedupe_alt_releases_by_height(survivors, &alt_keys);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0].direct_url(), Some(web_1080));
     }
 }

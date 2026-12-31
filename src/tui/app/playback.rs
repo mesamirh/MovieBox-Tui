@@ -1063,9 +1063,12 @@ async fn probe_stream_open(
             }
             Err(e) => {
                 if attempt >= MAX_ATTEMPTS {
-                    return Err(e.to_string());
+                    return Err(crate::proxy::safe_reqwest_error(&e, url));
                 }
-                log::warn!("stream open try {attempt} errored ({e}); retrying");
+                log::warn!(
+                    "stream open try {attempt} errored ({}); retrying",
+                    crate::proxy::safe_reqwest_error(&e, url)
+                );
                 tokio::time::sleep(retry_delay).await;
             }
         }
